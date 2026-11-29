@@ -25,6 +25,15 @@ from xml.etree import ElementTree
 from .. import native
 from ..db import _connection, module_enabled, new_id, record_activity, utc_now
 from ..errors import NotFoundError, ValidationError
+from ..parser_limits import (
+    Budget,
+    LimitExceeded,
+    Limits,
+    check_depth,
+    check_item,
+    check_string,
+    read_bounded,
+)
 from ..validation import clean_text
 from . import antivirus, document_text, email_analysis
 from .embedded_scan import scan_signatures
@@ -45,6 +54,10 @@ MAX_STRING_CHARS = 6000
 MAX_SECTIONS = 96
 MAX_IMPORTS = 80
 MAX_EXTRA_TEXT = 200_000
+
+# Optional allocation guards. The defaults in parser_limits sit above every
+# hard limit in this module, so ordinary analyses keep the same output.
+_PARSER_LIMITS = Limits()
 
 _FORMAT_LABELS = {
     "pdf": "PDF document",
@@ -308,6 +321,11 @@ def _zip_members(data: bytes) -> tuple[list[dict[str, Any]], list[str], list[dic
             for info in infos[:MAX_ARCHIVE_ENTRIES]:
                 name = info.filename.replace("\x00", "")[:300]
                 parts = Path(name.replace("\\", "/")).parts
+                try:
+                    check_depth(len(parts), _PARSER_LIMITS)
+                    check_item(len(members) + 1, _PARSER_LIMITS)
+                except LimitExceeded:
+                    flags.append("archive entry limit reached")
                 traversal = (
                     name.startswith("/")
                     or ".." in parts
@@ -410,6 +428,11 @@ def _tar_members(data: bytes) -> tuple[list[dict[str, Any]], list[str]]:
             for info in infos[:MAX_ARCHIVE_ENTRIES]:
                 name = info.name.replace("\x00", "")[:300]
                 parts = Path(name.replace("\\", "/")).parts
+                try:
+                    check_depth(len(parts), _PARSER_LIMITS)
+                    check_item(len(members) + 1, _PARSER_LIMITS)
+                except LimitExceeded:
+                    flags.append("archive entry limit reached")
                 traversal = name.startswith("/") or ".." in parts
                 members.append(
                     {
@@ -438,6 +461,30 @@ def _tar_members(data: bytes) -> tuple[list[dict[str, Any]], list[str]]:
     return members, sorted(set(flags))
 
 
+class _GzipPreviewStream:
+    """Read-only view over a DEFLATE stream that never yields more than a cap."""
+
+    def __init__(self, data: bytes, max_output: int) -> None:
+        self._decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        self._input = data
+        self._remaining = max_output
+
+    def read(self, size: int = -1) -> bytes:
+        if size <= 0 or self._remaining <= 0:
+            return b""
+        wanted = min(size, self._remaining)
+        output = self._decompressor.decompress(self._input, wanted)
+        self._input = self._decompressor.unconsumed_tail
+        self._remaining -= len(output)
+        return output
+
+    @property
+    def truncated(self) -> bool:
+        return bool(self._decompressor.unconsumed_tail) or (
+            self._remaining == 0 and not self._decompressor.eof
+        )
+
+
 def _gzip_structure(data: bytes) -> tuple[dict[str, Any], list[str]]:
     details: dict[str, Any] = {}
     flags: list[str] = []
@@ -462,11 +509,10 @@ def _gzip_structure(data: bytes) -> tuple[dict[str, Any], list[str]]:
         if end >= 0:
             offset = end + 1
     try:
-        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        preview = decompressor.decompress(data, MAX_DECOMPRESSED_PREVIEW)
-        truncated = bool(decompressor.unconsumed_tail) or (
-            len(preview) >= MAX_DECOMPRESSED_PREVIEW and not decompressor.eof
-        )
+        stream = _GzipPreviewStream(data, MAX_DECOMPRESSED_PREVIEW)
+        budget = Budget(Limits(max_expansion_bytes=MAX_DECOMPRESSED_PREVIEW))
+        preview = read_bounded(stream, budget)
+        truncated = stream.truncated
         details["decompressed_preview_bytes"] = len(preview)
         details["decompressed_preview_truncated"] = truncated
         if preview:
@@ -948,6 +994,11 @@ def _extract_strings(data: bytes) -> dict[str, Any]:
         value = match.group().decode("latin-1", errors="replace")
         if value in seen:
             continue
+        try:
+            check_string(value, _PARSER_LIMITS)
+        except LimitExceeded:
+            truncated = True
+            break
         if len(found) >= MAX_STRINGS or used + len(value) > MAX_STRING_CHARS:
             truncated = True
             break
@@ -959,6 +1010,11 @@ def _extract_strings(data: bytes) -> dict[str, Any]:
             value = match.group().decode("utf-16-le", errors="replace")
             if value in seen:
                 continue
+            try:
+                check_string(value, _PARSER_LIMITS)
+            except LimitExceeded:
+                truncated = True
+                break
             if len(found) >= MAX_STRINGS or used + len(value) > MAX_STRING_CHARS:
                 truncated = True
                 break
