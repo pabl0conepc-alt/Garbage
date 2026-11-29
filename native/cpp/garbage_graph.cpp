@@ -2,6 +2,7 @@
 #include "garbage_graph.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -11,15 +12,31 @@
 
 namespace {
 
-/* Match garbage_intel.native.GRAPH_MAX_NODES / GRAPH_MAX_EDGES: the Python
- * layer canonicalises and caps input before dispatch, so both backends see
- * the same bounded graph. These checks are defence in depth for callers that
- * use the shared library directly. */
+/* Match garbage_intel.native.GRAPH_MAX_NODES / GRAPH_MAX_EDGES so the Python
+ * canonicalisation and this backend see exactly the same bounds. */
 constexpr size_t kMaxNodes = GI_GRAPH_MAX_NODES;
 constexpr size_t kMaxEdges = GI_GRAPH_MAX_EDGES;
+constexpr int kAllocationFailure = -4;
+
+/* Brandes path counts can grow exponentially. sigma is kept in a
+ * power-of-two scale so it never overflows; these values bound the stored
+ * mantissa. Rescaling uses ldexp/frexp, i.e. exact powers of two, so graphs
+ * that never hit the ceiling keep bit-for-bit parity with the Python engine. */
+constexpr double kSigmaCeiling = 0x1p512;
+constexpr int kSigmaExponentBits = 512;
 
 bool within_limits(size_t node_count, size_t edge_count) {
     return node_count <= kMaxNodes && edge_count <= kMaxEdges;
+}
+
+/* C++ allocations must never unwind through an extern "C" frame. */
+template <typename Function>
+int guarded(Function &&function) noexcept {
+    try {
+        return function();
+    } catch (...) {
+        return kAllocationFailure;
+    }
 }
 
 class DisjointSet {
@@ -77,88 +94,104 @@ extern "C" uint32_t gi_graph_abi_version(void) {
 extern "C" int gi_graph_metrics_calculate(
     size_t node_count, const uint32_t *sources, const uint32_t *targets,
     size_t edge_count, gi_graph_metrics *out) {
-    if (out == nullptr) {
-        return -1;
-    }
-    if (!within_limits(node_count, edge_count)) {
-        return -2;
-    }
-    if (edge_count != 0u && (sources == nullptr || targets == nullptr)) {
-        return -1;
-    }
-
-    std::vector<uint64_t> degrees(node_count, 0u);
-    std::unordered_set<uint64_t> directed;
-    directed.reserve(edge_count * 2u + 1u);
-    DisjointSet components(node_count);
-    uint64_t self_loops = 0;
-
-    for (size_t index = 0; index < edge_count; ++index) {
-        const uint32_t source = sources[index];
-        const uint32_t target = targets[index];
-        if (source >= node_count || target >= node_count) {
+    return guarded([&]() -> int {
+        if (out == nullptr) {
+            return -1;
+        }
+        if (!within_limits(node_count, edge_count)) {
             return -2;
         }
-        degrees[source] += 1u;
-        degrees[target] += 1u;
-        if (source == target) {
-            ++self_loops;
+        if (edge_count != 0u && (sources == nullptr || targets == nullptr)) {
+            return -1;
         }
-        components.join(static_cast<size_t>(source),
-                        static_cast<size_t>(target));
-        directed.insert(edge_key(source, target));
-    }
 
-    uint64_t degree_sum = 0;
-    uint64_t max_degree = 0;
-    uint32_t max_degree_node = 0;
-    uint64_t isolates = 0;
-    for (size_t index = 0; index < node_count; ++index) {
-        degree_sum += degrees[index];
-        if (degrees[index] == 0u) {
-            ++isolates;
+        /* Empty graph: no allocation and a fully initialised result, matching
+         * the Python fallback (0 components, 0 density). Any edge would have
+         * an out-of-range index, so it is rejected before the early return. */
+        if (node_count == 0u) {
+            if (edge_count != 0u) {
+                return -2;
+            }
+            *out = gi_graph_metrics{};
+            out->abi_version = GI_GRAPH_ABI_VERSION;
+            return 0;
         }
-        if (degrees[index] > max_degree) {
-            max_degree = degrees[index];
-            max_degree_node = static_cast<uint32_t>(index);
+
+        std::vector<uint64_t> degrees(node_count, 0u);
+        std::unordered_set<uint64_t> directed;
+        directed.reserve(edge_count * 2u + 1u);
+        DisjointSet components(node_count);
+        uint64_t self_loops = 0;
+
+        for (size_t index = 0; index < edge_count; ++index) {
+            const uint32_t source = sources[index];
+            const uint32_t target = targets[index];
+            if (source >= node_count || target >= node_count) {
+                return -2;
+            }
+            degrees[source] += 1u;
+            degrees[target] += 1u;
+            if (source == target) {
+                ++self_loops;
+            }
+            components.join(static_cast<size_t>(source),
+                            static_cast<size_t>(target));
+            directed.insert(edge_key(source, target));
         }
-    }
 
-    std::unordered_set<size_t> roots;
-    roots.reserve(node_count);
-    for (size_t index = 0; index < node_count; ++index) {
-        roots.insert(components.find(index));
-    }
-
-    uint64_t reciprocal = 0;
-    for (size_t index = 0; index < edge_count; ++index) {
-        if (directed.count(edge_key(targets[index], sources[index])) != 0u) {
-            ++reciprocal;
+        uint64_t degree_sum = 0;
+        uint64_t max_degree = 0;
+        uint32_t max_degree_node = 0;
+        uint64_t isolates = 0;
+        for (size_t index = 0; index < node_count; ++index) {
+            degree_sum += degrees[index];
+            if (degrees[index] == 0u) {
+                ++isolates;
+            }
+            if (degrees[index] > max_degree) {
+                max_degree = degrees[index];
+                max_degree_node = static_cast<uint32_t>(index);
+            }
         }
-    }
 
-    const long double possible =
-        node_count > 1u
-            ? static_cast<long double>(node_count) *
-                  static_cast<long double>(node_count - 1u)
-            : 1.0L;
-    long double density = static_cast<long double>(edge_count) / possible;
-    if (density > 1.0L) {
-        density = 1.0L;
-    }
+        std::unordered_set<size_t> roots;
+        roots.reserve(node_count);
+        for (size_t index = 0; index < node_count; ++index) {
+            roots.insert(components.find(index));
+        }
 
-    out->abi_version = GI_GRAPH_ABI_VERSION;
-    out->nodes = node_count;
-    out->edges = edge_count;
-    out->components = roots.size();
-    out->isolates = isolates;
-    out->self_loops = self_loops;
-    out->reciprocal_edges = reciprocal;
-    out->degree_sum = degree_sum;
-    out->max_degree = max_degree;
-    out->max_degree_node = max_degree_node;
-    out->density = static_cast<double>(density);
-    return 0;
+        uint64_t reciprocal = 0;
+        for (size_t index = 0; index < edge_count; ++index) {
+            if (directed.count(edge_key(targets[index], sources[index])) != 0u) {
+                ++reciprocal;
+            }
+        }
+
+        const long double possible =
+            node_count > 1u
+                ? static_cast<long double>(node_count) *
+                      static_cast<long double>(node_count - 1u)
+                : 1.0L;
+        long double density = static_cast<long double>(edge_count) / possible;
+        if (!std::isfinite(density) || density < 0.0L) {
+            density = 0.0L;
+        } else if (density > 1.0L) {
+            density = 1.0L;
+        }
+
+        out->abi_version = GI_GRAPH_ABI_VERSION;
+        out->nodes = node_count;
+        out->edges = edge_count;
+        out->components = roots.size();
+        out->isolates = isolates;
+        out->self_loops = self_loops;
+        out->reciprocal_edges = reciprocal;
+        out->degree_sum = degree_sum;
+        out->max_degree = max_degree;
+        out->max_degree_node = max_degree_node;
+        out->density = static_cast<double>(density);
+        return 0;
+    });
 }
 
 /* ------------------------------------------------------------------------
@@ -197,82 +230,111 @@ extern "C" int gi_graph_centrality(size_t node_count, const uint32_t *sources,
                                    const uint32_t *targets, size_t edge_count,
                                    double *degree, double *betweenness,
                                    double *harmonic) {
-    if ((edge_count && (!sources || !targets)) ||
-        (node_count && (!degree || !betweenness || !harmonic))) {
-        return -1;
-    }
-    if (!within_limits(node_count, edge_count)) {
-        return -2;
-    }
-    std::vector<std::vector<uint32_t>> adjacency;
-    if (!simple_adjacency(node_count, sources, targets, edge_count, adjacency)) {
-        return -2;
-    }
-    const size_t n = node_count;
-    const double scale = n > 1 ? 1.0 / static_cast<double>(n - 1) : 0.0;
-    std::vector<double> between(n, 0.0);
-    std::vector<double> sigma(n);
-    std::vector<double> delta(n);
-    std::vector<long long> distance(n);
-    std::vector<std::vector<uint32_t>> predecessors(n);
-    std::vector<uint32_t> queue;
-    std::vector<uint32_t> stack;
-    queue.reserve(n);
-    stack.reserve(n);
-    for (size_t node = 0; node < n; ++node) {
-        degree[node] = static_cast<double>(adjacency[node].size()) * scale;
-    }
-    for (size_t start = 0; start < n; ++start) {
-        std::fill(sigma.begin(), sigma.end(), 0.0);
-        std::fill(distance.begin(), distance.end(), -1);
-        for (auto &items : predecessors) {
-            items.clear();
+    return guarded([&]() -> int {
+        if ((edge_count && (!sources || !targets)) ||
+            (node_count && (!degree || !betweenness || !harmonic))) {
+            return -1;
         }
-        queue.clear();
-        stack.clear();
-        sigma[start] = 1.0;
-        distance[start] = 0;
-        queue.push_back(static_cast<uint32_t>(start));
-        for (size_t head = 0; head < queue.size(); ++head) {
-            const uint32_t current = queue[head];
-            stack.push_back(current);
-            for (const uint32_t neighbour : adjacency[current]) {
-                if (distance[neighbour] < 0) {
-                    distance[neighbour] = distance[current] + 1;
-                    queue.push_back(neighbour);
-                }
-                if (distance[neighbour] == distance[current] + 1) {
-                    sigma[neighbour] += sigma[current];
-                    predecessors[neighbour].push_back(current);
-                }
-            }
+        if (!within_limits(node_count, edge_count)) {
+            return -2;
         }
-        double reach = 0.0;
+        if (node_count == 0u) {
+            return 0;
+        }
+        std::vector<std::vector<uint32_t>> adjacency;
+        if (!simple_adjacency(node_count, sources, targets, edge_count, adjacency)) {
+            return -2;
+        }
+        const size_t n = node_count;
+        const double scale = n > 1 ? 1.0 / static_cast<double>(n - 1) : 0.0;
+        std::vector<double> between(n, 0.0);
+        std::vector<double> sigma(n);
+        std::vector<int> sigma_exponent(n);
+        std::vector<double> delta(n);
+        std::vector<long long> distance(n);
+        std::vector<std::vector<uint32_t>> predecessors(n);
+        std::vector<uint32_t> queue;
+        std::vector<uint32_t> stack;
+        queue.reserve(n);
+        stack.reserve(n);
         for (size_t node = 0; node < n; ++node) {
-            if (distance[node] > 0) {
-                reach += 1.0 / static_cast<double>(distance[node]);
+            degree[node] = static_cast<double>(adjacency[node].size()) * scale;
+        }
+        for (size_t start = 0; start < n; ++start) {
+            std::fill(sigma.begin(), sigma.end(), 0.0);
+            std::fill(sigma_exponent.begin(), sigma_exponent.end(), 0);
+            std::fill(distance.begin(), distance.end(), -1);
+            for (auto &items : predecessors) {
+                items.clear();
+            }
+            queue.clear();
+            stack.clear();
+            sigma[start] = 1.0;
+            distance[start] = 0;
+            queue.push_back(static_cast<uint32_t>(start));
+            for (size_t head = 0; head < queue.size(); ++head) {
+                const uint32_t current = queue[head];
+                stack.push_back(current);
+                for (const uint32_t neighbour : adjacency[current]) {
+                    if (distance[neighbour] < 0) {
+                        distance[neighbour] = distance[current] + 1;
+                        queue.push_back(neighbour);
+                    }
+                    if (distance[neighbour] == distance[current] + 1) {
+                        /* Bring the neighbour into the current scale, then
+                         * accumulate. ldexp(x, 0) == x, so an ordinary graph
+                         * follows the Python arithmetic exactly. */
+                        if (sigma_exponent[neighbour] < sigma_exponent[current]) {
+                            sigma[neighbour] = std::ldexp(
+                                sigma[neighbour],
+                                sigma_exponent[neighbour] - sigma_exponent[current]);
+                            sigma_exponent[neighbour] = sigma_exponent[current];
+                        }
+                        sigma[neighbour] += sigma[current];
+                        if (sigma[neighbour] > kSigmaCeiling) {
+                            int exponent = 0;
+                            std::frexp(sigma[neighbour], &exponent);
+                            const int shift = exponent - kSigmaExponentBits;
+                            sigma[neighbour] = std::ldexp(sigma[neighbour], -shift);
+                            sigma_exponent[neighbour] += shift;
+                        }
+                        predecessors[neighbour].push_back(current);
+                    }
+                }
+            }
+            double reach = 0.0;
+            for (size_t node = 0; node < n; ++node) {
+                if (distance[node] > 0) {
+                    reach += 1.0 / static_cast<double>(distance[node]);
+                }
+            }
+            harmonic[start] = reach * scale;
+            std::fill(delta.begin(), delta.end(), 0.0);
+            while (!stack.empty()) {
+                const uint32_t node = stack.back();
+                stack.pop_back();
+                for (const uint32_t predecessor : predecessors[node]) {
+                    /* Predecessors are always at a scale <= the node's, so
+                     * the shift is non-positive and cannot overflow. */
+                    const double scaled = std::ldexp(
+                        sigma[predecessor],
+                        sigma_exponent[predecessor] - sigma_exponent[node]);
+                    delta[predecessor] +=
+                        (scaled / sigma[node]) * (1.0 + delta[node]);
+                }
+                if (node != start) {
+                    between[node] += delta[node];
+                }
             }
         }
-        harmonic[start] = reach * scale;
-        std::fill(delta.begin(), delta.end(), 0.0);
-        while (!stack.empty()) {
-            const uint32_t node = stack.back();
-            stack.pop_back();
-            for (const uint32_t predecessor : predecessors[node]) {
-                delta[predecessor] +=
-                    (sigma[predecessor] / sigma[node]) * (1.0 + delta[node]);
-            }
-            if (node != start) {
-                between[node] += delta[node];
-            }
+        const double norm =
+            n > 2 ? 1.0 / (static_cast<double>(n - 1) * static_cast<double>(n - 2)) : 0.0;
+        for (size_t node = 0; node < n; ++node) {
+            const double value = between[node] * norm;
+            betweenness[node] = std::isfinite(value) ? value : 0.0;
         }
-    }
-    const double norm =
-        n > 2 ? 1.0 / (static_cast<double>(n - 1) * static_cast<double>(n - 2)) : 0.0;
-    for (size_t node = 0; node < n; ++node) {
-        betweenness[node] = between[node] * norm;
-    }
-    return 0;
+        return 0;
+    });
 }
 
 namespace {
@@ -292,6 +354,7 @@ double row_sum(const std::map<uint32_t, double> &row) {
 extern "C" int gi_graph_communities(size_t node_count, const uint32_t *sources,
                                     const uint32_t *targets, size_t edge_count,
                                     uint32_t *labels, double *modularity) {
+    try {
     if ((edge_count && (!sources || !targets)) || (node_count && !labels) || !modularity) {
         return -1;
     }
@@ -419,61 +482,66 @@ extern "C" int gi_graph_communities(size_t node_count, const uint32_t *sources,
         const double ratio = degrees[label] / total;
         quality += inside[label] / total - ratio * ratio;
     }
-    *modularity = quality;
+    *modularity = std::isfinite(quality) ? quality : 0.0;
     for (size_t node = 0; node < node_count; ++node) {
         labels[node] = membership[node];
     }
     return 0;
+    } catch (...) {
+        return kAllocationFailure;
+    }
 }
 
 extern "C" int gi_graph_shortest_path(size_t node_count, const uint32_t *sources,
                                       const uint32_t *targets, size_t edge_count,
                                       uint32_t start, uint32_t goal, uint32_t *path,
                                       size_t path_capacity, size_t *path_length) {
-    if ((edge_count && (!sources || !targets)) || !path || !path_length) {
-        return -1;
-    }
-    *path_length = 0;
-    if (!within_limits(node_count, edge_count)) {
-        return -2;
-    }
-    if (start >= node_count || goal >= node_count) {
-        return -2;
-    }
-    std::vector<std::vector<uint32_t>> adjacency;
-    if (!simple_adjacency(node_count, sources, targets, edge_count, adjacency)) {
-        return -2;
-    }
-    std::vector<long long> parent(node_count, -1);
-    std::vector<bool> seen(node_count, false);
-    std::vector<uint32_t> queue{start};
-    seen[start] = true;
-    for (size_t head = 0; head < queue.size(); ++head) {
-        const uint32_t current = queue[head];
-        if (current == goal) {
-            break;
+    return guarded([&]() -> int {
+        if ((edge_count && (!sources || !targets)) || !path || !path_length) {
+            return -1;
         }
-        for (const uint32_t neighbour : adjacency[current]) {
-            if (!seen[neighbour]) {
-                seen[neighbour] = true;
-                parent[neighbour] = current;
-                queue.push_back(neighbour);
+        *path_length = 0;
+        if (!within_limits(node_count, edge_count) || start >= node_count ||
+            goal >= node_count) {
+            return -2;
+        }
+        std::vector<std::vector<uint32_t>> adjacency;
+        if (!simple_adjacency(node_count, sources, targets, edge_count, adjacency)) {
+            return -2;
+        }
+        std::vector<long long> parent(node_count, -1);
+        std::vector<bool> seen(node_count, false);
+        std::vector<uint32_t> queue{start};
+        seen[start] = true;
+        for (size_t head = 0; head < queue.size(); ++head) {
+            const uint32_t current = queue[head];
+            if (current == goal) {
+                break;
+            }
+            for (const uint32_t neighbour : adjacency[current]) {
+                if (!seen[neighbour]) {
+                    seen[neighbour] = true;
+                    parent[neighbour] = current;
+                    queue.push_back(neighbour);
+                }
             }
         }
-    }
-    if (!seen[goal]) {
-        return 1;
-    }
-    std::vector<uint32_t> reversed{goal};
-    while (reversed.back() != start) {
-        reversed.push_back(static_cast<uint32_t>(parent[reversed.back()]));
-    }
-    if (reversed.size() > path_capacity) {
-        return -3;
-    }
-    for (size_t index = 0; index < reversed.size(); ++index) {
-        path[index] = reversed[reversed.size() - 1 - index];
-    }
-    *path_length = reversed.size();
-    return 0;
+        /* Unreachable goal (including isolated nodes and disconnected
+         * components): no path, not an error. */
+        if (!seen[goal]) {
+            return 1;
+        }
+        std::vector<uint32_t> reversed{goal};
+        while (reversed.back() != start) {
+            reversed.push_back(static_cast<uint32_t>(parent[reversed.back()]));
+        }
+        if (reversed.size() > path_capacity) {
+            return -3;
+        }
+        for (size_t index = 0; index < reversed.size(); ++index) {
+            path[index] = reversed[reversed.size() - 1 - index];
+        }
+        *path_length = reversed.size();
+        return 0;
+    });
 }
