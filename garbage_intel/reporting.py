@@ -231,7 +231,9 @@ def _json_list(value: object) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)]
 
 
-def render_csv_report(report: dict[str, Any]) -> str:
+def render_csv_report(
+    report: dict[str, Any], *, include_investigation_row: bool = True
+) -> str:
     report = sanitize_report(report)
     investigation = report["investigation"]
     chosen = set(report["sections"])
@@ -262,8 +264,12 @@ def render_csv_report(report: dict[str, Any]) -> str:
     def write(row: dict[str, Any]) -> None:
         writer.writerow({field: _spreadsheet_safe(value) for field, value in row.items()})
 
-    investigation_row = base_row("investigation", "Investigation record")
-    write(investigation_row)
+    # The enriched renderers always carry one investigation row. The CLI's
+    # historical CSV contract is one row per observation (plus a fallback
+    # investigation row when there is nothing else to export), so callers that
+    # need that shape can opt out of the summary row explicitly.
+    if include_investigation_row or not report["observations"]:
+        write(base_row("investigation", "Investigation record"))
 
     include_observations = "observations" in chosen
     observations = report["observations"]

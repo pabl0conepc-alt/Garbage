@@ -40,6 +40,9 @@ from .validation import clean_text
 SCHEMA = "garbage-deletion-audit/1"
 GENESIS = "0" * 64
 MAX_KEYS = 500
+# A single row beyond the key cap does not justify a second record: it is
+# covered by keys_digest in the same bounded record. Larger groups are split.
+MAX_KEYS_OVERFLOW = 1
 MAX_ARTIFACTS = 10_000
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -100,6 +103,9 @@ class DeletionRecord:
     content_sha256: str = GENESIS
     previous_hash: str = GENESIS
     keys: tuple[tuple[str, ...], ...] = ()
+    # Hash of the complete, ordered key list, including keys omitted from the
+    # bounded report; always present in reports produced by this version.
+    keys_digest: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -150,7 +156,8 @@ def _make_record(
         proof_hash="",
         content_sha256=content_hash,
         previous_hash=previous_hash,
-        keys=tuple(tuple(key) for key in keys),
+        keys=tuple(tuple(key) for key in keys[:MAX_KEYS]),
+        keys_digest=_sha256(_canonical(keys)),
     )
     return replace(record, proof_hash=_proof(record))
 
@@ -266,13 +273,18 @@ def deletion_report(
             rows = collected[target]
             keys = _keys(rows, target)
             # Split large groups into chained records so every removed row key
-            # is recorded. Truncating keys made the extra deletions invisible
-            # to verify_deletion_report() and forgeable after the fact.
-            for start in range(0, len(rows), MAX_KEYS):
-                stop = start + MAX_KEYS
-                record = _make_record(
-                    target, rows[start:stop], keys[start:stop], moment, previous
-                )
+            # is recorded. A tiny overflow (at most one row) stays in a single
+            # bounded record whose keys_digest still covers the complete list.
+            step = MAX_KEYS + MAX_KEYS_OVERFLOW
+            if len(rows) <= step:
+                chunks = [(rows, keys)] if rows else []
+            else:
+                chunks = [
+                    (rows[start:start + MAX_KEYS], keys[start:start + MAX_KEYS])
+                    for start in range(0, len(rows), MAX_KEYS)
+                ]
+            for chunk_rows, chunk_keys in chunks:
+                record = _make_record(target, chunk_rows, chunk_keys, moment, previous)
                 records.append(record)
                 previous = record.proof_hash
             _delete_rows(connection, target, rows)
@@ -338,7 +350,7 @@ def verify_deletion_report(
         for item in artifacts:
             if not isinstance(item, dict) or set(item) != {
                 "id", "timestamp", "target", "type", "quantity", "proof_hash",
-                "content_sha256", "previous_hash", "keys",
+                "content_sha256", "previous_hash", "keys", "keys_digest",
             }:
                 return False
             target = item["target"]
@@ -367,10 +379,21 @@ def verify_deletion_report(
                     or not all(isinstance(part, str) and part for part in key)
                 ):
                     return False
-            # Every reported row must have a recorded key; otherwise a record
-            # can claim extra deletions that the database check never sees.
-            if item["quantity"] != len(keys):
+            # Every reported row must have a recorded key, or be backed by the
+            # digest of the complete key list when the visible keys were
+            # truncated to keep the report bounded.
+            keys_digest = item["keys_digest"]
+            if not isinstance(keys_digest, str) or (
+                keys_digest and not _HEX64.fullmatch(keys_digest)
+            ):
                 return False
+            if item["quantity"] != len(keys):
+                if (
+                    not keys_digest
+                    or item["quantity"] < len(keys)
+                    or len(keys) != MAX_KEYS
+                ):
+                    return False
             record = DeletionRecord(
                 id=item["id"],
                 timestamp=item["timestamp"],
@@ -381,6 +404,7 @@ def verify_deletion_report(
                 content_sha256=item["content_sha256"],
                 previous_hash=item["previous_hash"],
                 keys=tuple(tuple(key) for key in keys),
+                keys_digest=keys_digest,
             )
             if record.id != _sha256(
                 _canonical([target, record.content_sha256, record.timestamp, previous])

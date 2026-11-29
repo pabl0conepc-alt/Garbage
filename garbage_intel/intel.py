@@ -702,8 +702,15 @@ def _normalize_findings(value: object) -> list[Finding]:
     return [item for item in value if isinstance(item, Finding)]
 
 
-def _limit_findings(findings: list[Finding], max_results: int, used: int = 0) -> list[Finding]:
-    """Drop exact duplicates and stop at the per-run result budget."""
+def _limit_findings(
+    findings: list[Finding], max_results: int, used: int = 0, *, dedup: bool = True
+) -> list[Finding]:
+    """Drop exact duplicates and stop at the per-run result budget.
+
+    A consumer that accounts for discarded duplicates itself (the Sniper
+    engine records them in its audit trail) can opt out of the collapse while
+    keeping the same hard result budget.
+    """
     kept: list[Finding] = []
     seen: set[tuple[Any, ...]] = set()
     room = max(1, max_results) - max(0, used)
@@ -719,9 +726,10 @@ def _limit_findings(findings: list[Finding], max_results: int, used: int = 0) ->
             finding.response_sha256,
             _json_payload(finding.data),
         )
-        if key in seen:
+        if dedup and key in seen:
             continue
-        seen.add(key)
+        if dedup:
+            seen.add(key)
         kept.append(finding)
         room -= 1
     return kept
@@ -774,12 +782,15 @@ def run_query(
     investigation_id: object = None,
     use_cache: bool = True,
     wait: bool = True,
+    dedup: bool = True,
 ) -> dict[str, Any]:
     """Fan one artifact out to every compatible connector and persist the run.
 
     Each source's results are written as soon as that source answers, so a
     caller that passes ``wait=False`` gets the run back at once (sources still
-    working are ``pending``) and can poll ``get_run`` for progress.
+    working are ``pending``) and can poll ``get_run`` for progress. Exact
+    duplicates are collapsed by default; set ``dedup=False`` when the caller
+    needs the raw answers to record the discarded ones itself.
     """
     detected = detect_artifact(value)
     kind = detected["type"]
@@ -880,12 +891,12 @@ def run_query(
         for connector_id, outcome in outcomes.items():
             _write_outcome(
                 connection, run_id, by_id[connector_id], outcome, kind, detected["value"],
-                ran=False, max_results=max_results,
+                ran=False, max_results=max_results, dedup=dedup,
             )
         for connector in runnable:
             _write_outcome(
                 connection, run_id, connector, ("pending", [], "", 0, False), kind,
-                detected["value"], ran=False, max_results=max_results,
+                detected["value"], ran=False, max_results=max_results, dedup=dedup,
             )
 
     cancel = threading.Event()
@@ -893,7 +904,7 @@ def run_query(
         _CANCEL_EVENTS[run_id] = cancel
     job = partial(
         _execute, database, run_id, kind, detected["value"], case_id, runnable, context, secrets, workers,
-        timeout, cancel, max_results,
+        timeout, cancel, max_results, dedup,
     )
     if wait:
         job()
@@ -913,6 +924,7 @@ def _write_outcome(
     *,
     ran: bool,
     max_results: int = MAX_RESULTS_PER_RUN,
+    dedup: bool = True,
 ) -> None:
     status, findings, error, elapsed, from_cache = outcome
     if ran:
@@ -922,7 +934,7 @@ def _write_outcome(
            WHERE run_id = ? AND (value <> '' OR result_type <> '')""",
         (run_id,),
     ).fetchone()[0]
-    findings = _limit_findings(findings, max_results, used)
+    findings = _limit_findings(findings, max_results, used, dedup=dedup)
     if ran and status in {"ok", "empty"} and connector.ttl_seconds > 0:
         _cache_put(connection, connector, kind, value, findings)
     fetched_at = utc_now()
@@ -1004,6 +1016,7 @@ def _execute(
     timeout: int = DEFAULT_CONNECTOR_TIMEOUT_SECONDS,
     cancel: threading.Event | None = None,
     max_results: int = MAX_RESULTS_PER_RUN,
+    dedup: bool = True,
 ) -> None:
     """Run the connectors and write each one's outcome as it completes.
 
@@ -1040,7 +1053,7 @@ def _execute(
             )
             _write_outcome(
                 connection, run_id, connector, (status, findings, error, elapsed, False), kind,
-                value, ran=ran, max_results=max_results,
+                value, ran=ran, max_results=max_results, dedup=dedup,
             )
 
     def safe_store(connector: Connector, outcome: tuple[str, list[Finding], str, int], ran: bool) -> None:

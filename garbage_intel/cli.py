@@ -31,7 +31,7 @@ from .store import (
 )
 from .api import serve
 from .db import normalize_timestamp
-from .errors import AppError
+from .errors import AppError, InvalidPathError
 from .modules.forensics import hash_file
 from .modules.document_metadata import get_document_metadata
 from .modules.cisa_kev import (
@@ -42,7 +42,7 @@ from .modules.cisa_kev import (
 from .reporting import render_csv_report, render_html_report
 from .platform_support import runtime_diagnostics
 from .redaction import sanitize_log
-from .validation import existing_file, parse_integer
+from .validation import existing_file, parse_integer, safe_path
 
 
 _JSON_HELP = "print one JSON document to stdout; errors become JSON on stderr"
@@ -601,12 +601,19 @@ def validate_args(args: argparse.Namespace) -> None:
         if output.resolve() == Path(args.database).resolve():
             raise ValueError("backup destination must differ from the source database")
     if command == "import":
-        source = args.input
-        if source.is_symlink() or not source.is_file():
-            raise ValueError(
-                "archive input must be an existing regular file "
-                "(create one with 'garbage backup --output archive.json')"
-            )
+        # The import path must obey the same rules as every other front end:
+        # no symlinks, no directories, no traversal. Keep the long-standing
+        # CLI wording for a missing file while surfacing the specific reason
+        # for the other refusals (notably symbolic links).
+        try:
+            safe_path(args.input, "archive input", must_exist=True, expect_file=True)
+        except InvalidPathError as exc:
+            if "must exist" in str(exc):
+                raise ValueError(
+                    "archive input must be an existing regular file "
+                    "(create one with 'garbage backup --output archive.json')"
+                ) from exc
+            raise ValueError(str(exc)) from exc
     if command == "investigation":
         if args.investigation_command in {"show", "timeline", "set-status"}:
             _require_text(args.investigation_id, "investigation id")
@@ -819,7 +826,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.format == "html":
                 rendered = render_html_report(report)
             elif args.format == "csv":
-                rendered = render_csv_report(report)
+                # Keep the CLI's original row-per-observation CSV contract;
+                # the API/HTML exports keep the extra investigation row.
+                rendered = render_csv_report(report, include_investigation_row=False)
             else:
                 rendered = json.dumps(report, ensure_ascii=False, indent=2)
             if args.output is not None:

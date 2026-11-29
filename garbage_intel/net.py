@@ -102,6 +102,21 @@ def _parse_ip(value: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     return ipaddress.ip_address(value)
 
 
+def _system_resolver(host: str, port: int) -> list[str]:
+    """Resolve through the operating system; answers are validated by the caller.
+
+    The hardening rewrite of this module removed this helper while keeping the
+    calls to it, which made every request without an explicit resolver fail
+    with ``NameError``. Restoring the small wrapper keeps the SSRF checks in
+    :func:`_resolve_public` as the single validation point.
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise NetworkError(f"could not resolve host: {host}") from exc
+    return [str(info[4][0]) for info in infos]
+
+
 def _embedded_ipv4(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
     """IPv4 carried inside the common IPv6 transition prefixes.
 
