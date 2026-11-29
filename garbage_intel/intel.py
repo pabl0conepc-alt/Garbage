@@ -884,8 +884,12 @@ def _execute(
     def store(connector: Connector, outcome: tuple[str, list[Finding], str, int], ran: bool) -> None:
         status, findings, error, elapsed = outcome
         with _connection(database) as connection:
+            # cancel_run may already have closed a *queued* run by writing a
+            # cancelled row. Remove every row for this connector, not just
+            # pending ones, so the job that eventually starts cannot leave a
+            # second row behind for the same source.
             connection.execute(
-                "DELETE FROM intel_results WHERE run_id = ? AND connector_id = ? AND status = 'pending'",
+                "DELETE FROM intel_results WHERE run_id = ? AND connector_id = ?",
                 (run_id, connector.connector_id),
             )
             _write_outcome(connection, run_id, connector, (status, findings, error, elapsed, False), kind, value, ran=ran)
@@ -929,16 +933,20 @@ def _execute(
                 pending = set()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-        with _CANCEL_LOCK:
-            _CANCEL_EVENTS.pop(run_id, None)
-        with _connection(database) as connection:
-            # Anything still pending here was cut short by an unexpected failure.
-            connection.execute(
-                """UPDATE intel_results SET status = 'error', error = 'the run was interrupted'
-                   WHERE run_id = ? AND status = 'pending'""",
-                (run_id,),
-            )
-            _finish_run(connection, run_id, kind, value, case_id, cancelled=cancel.is_set())
+        try:
+            with _connection(database) as connection:
+                # Anything still pending here was cut short by an unexpected failure.
+                connection.execute(
+                    """UPDATE intel_results SET status = 'error', error = 'the run was interrupted'
+                       WHERE run_id = ? AND status = 'pending'""",
+                    (run_id,),
+                )
+                _finish_run(connection, run_id, kind, value, case_id, cancelled=cancel.is_set())
+        finally:
+            # Unregister only after the terminal state is committed: cancel_run
+            # watches this entry and returns get_run() as soon as it disappears.
+            with _CANCEL_LOCK:
+                _CANCEL_EVENTS.pop(run_id, None)
 
 
 def cancel_run(database: str, run_id: str) -> dict[str, Any]:

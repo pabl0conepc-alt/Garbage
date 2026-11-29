@@ -10,7 +10,9 @@ which fixture line deserves a second look before it is shared.
 from __future__ import annotations
 
 import gzip
+import io
 import re
+import zlib
 from pathlib import Path
 from typing import Iterable, NamedTuple
 
@@ -74,8 +76,11 @@ def _read_text(path: Path) -> str:
         return ""
     if path.suffix == ".gz":
         try:
-            data = gzip.decompress(data)
-        except (OSError, EOFError):
+            # Stream with a hard output cap: a tiny gzip bomb must not expand
+            # into an unbounded allocation before the size check below.
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+                data = stream.read(MAX_FIXTURE_BYTES + 1)
+        except (OSError, EOFError, zlib.error):
             return ""
     if len(data) > MAX_FIXTURE_BYTES:
         return ""

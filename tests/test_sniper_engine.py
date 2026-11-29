@@ -266,6 +266,66 @@ class RuntimeTests(Base):
             for future in futures:
                 future.result(timeout=10)
 
+    def test_cancel_waits_for_the_committed_final_state(self):
+        """cancel_run must not return 'running' while _execute is finalizing."""
+        entered, release = threading.Event(), threading.Event()
+        original = intel._finish_run
+
+        def gated(connection, *args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return original(connection, *args, **kwargs)
+
+        intel._finish_run = gated
+        self.addCleanup(lambda: (release.set(), setattr(intel, "_finish_run", original)))
+        run = intel.run_query(self.database, value="example.com", connector_ids=["t-slow"], wait=False)
+        time.sleep(0.3)
+        result: dict[str, dict] = {}
+        thread = threading.Thread(
+            target=lambda: result.setdefault("run", intel.cancel_run(self.database, run["id"]))
+        )
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(5))
+            self.assertTrue(thread.is_alive())  # the cancel event is still registered
+        finally:
+            release.set()
+            thread.join(5)
+        self.assertEqual(result["run"]["status"], "cancelled")
+
+    def test_queued_cancel_does_not_leave_duplicate_result_rows(self):
+        """The late-starting job must replace, not append to, the cancelled row."""
+        blocker = threading.Event()
+        futures = [intel._BACKGROUND.submit(blocker.wait, 10) for _ in range(5)]
+        try:
+            run = intel.run_query(self.database, value="example.com", connector_ids=["t-slow"], wait=False)
+            cancelled = intel.cancel_run(self.database, run["id"])
+            self.assertEqual(cancelled["status"], "cancelled")
+        finally:
+            blocker.set()
+            for future in futures:
+                future.result(timeout=10)
+        # The queued job starts after cancel_run closed the run; wait for its
+        # own finalization so the check is not race-dependent.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with _connection(self.database) as connection:
+                finished = connection.execute(
+                    "SELECT 1 FROM activities WHERE target_id = ? AND action = 'intel-run'",
+                    (run["id"],),
+                ).fetchone()
+            if finished:
+                break
+            time.sleep(0.05)
+        with _connection(self.database) as connection:
+            statuses = [
+                row["status"]
+                for row in connection.execute(
+                    "SELECT status FROM intel_results WHERE run_id = ?", (run["id"],)
+                ).fetchall()
+            ]
+        self.assertEqual(statuses, ["cancelled"])
+
     def test_cache_is_used(self):
         calls = []
 
