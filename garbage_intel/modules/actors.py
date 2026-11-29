@@ -18,11 +18,15 @@ from typing import Any
 
 from ..db import _connection
 from ..errors import NotFoundError, ValidationError
-from ..validation import clean_text
+from ..validation import bounded_int, clean_text
 from .attack import _require_loaded
 from .sigma import counts_for
 
 GROUP_ID = re.compile(r"^G\d{4}$")
+# Bounds for SQL lookups built from offline ATT&CK data and for profiles.
+MAX_GROUP_TECHNIQUES = 1000
+MAX_CASE_TECHNIQUES = 500
+MAX_ALIASES = 40
 # Below this many case techniques the ranking is mostly ties.
 WEAK_BELOW = 5
 OVERLAP_CAVEAT = (
@@ -32,6 +36,7 @@ OVERLAP_CAVEAT = (
 
 
 def groups(database: str, *, query: str = "", limit: int = 200) -> dict[str, Any]:
+    limit = bounded_int(limit, "limit", 1, 500, 200)
     text = clean_text(query or "", "query", max_length=100) or ""
     pattern = f"%{text}%"
     with _connection(database) as connection:
@@ -46,7 +51,7 @@ def groups(database: str, *, query: str = "", limit: int = 200) -> dict[str, Any
                WHERE o.kind = 'group' AND (? = '' OR o.id LIKE ? OR o.name LIKE ? OR o.aliases LIKE ?)
                ORDER BY technique_count DESC, o.name
                LIMIT ?""",
-            (text, f"{text.upper()}%", pattern, pattern, max(1, min(500, limit))),
+            (text, f"{text.upper()}%", pattern, pattern, limit),
         ).fetchall()
         total = connection.execute("SELECT COUNT(*) FROM attack_objects WHERE kind = 'group'").fetchone()[0]
     return {
@@ -56,7 +61,7 @@ def groups(database: str, *, query: str = "", limit: int = 200) -> dict[str, Any
 
 
 def group(database: str, group_id: str) -> dict[str, Any]:
-    if not GROUP_ID.match(group_id or ""):
+    if not isinstance(group_id, str) or not GROUP_ID.fullmatch(group_id):
         raise ValidationError("group id must look like G0016")
     with _connection(database) as connection:
         _require_loaded(connection)
@@ -82,9 +87,11 @@ def group(database: str, group_id: str) -> dict[str, Any]:
                 (group_id,),
             )
         ]
+        software = software[:MAX_GROUP_TECHNIQUES]
         software_known = connection.execute(
             "SELECT 1 FROM attack_relations WHERE source_id LIKE 'G%' AND target_id LIKE 'S%' LIMIT 1"
         ).fetchone() is not None
+        techniques = techniques[:MAX_GROUP_TECHNIQUES]
         technique_ids = [item["id"] for item in techniques]
         # A mitigation counts for a technique when MITRE maps it to the
         # technique itself or to its parent.
@@ -146,6 +153,9 @@ def group(database: str, group_id: str) -> dict[str, Any]:
 
 def case_overlap(database: str, investigation_id: str, *, limit: int = 10) -> dict[str, Any]:
     """Groups ranked by the techniques they share with the case."""
+    limit = bounded_int(limit, "limit", 1, 50, 10)
+    if not isinstance(investigation_id, str) or not investigation_id:
+        raise ValidationError("investigation_id must be a non-empty string")
     with _connection(database) as connection:
         _require_loaded(connection)
         if connection.execute("SELECT 1 FROM investigations WHERE id = ?", (investigation_id,)).fetchone() is None:
@@ -153,6 +163,8 @@ def case_overlap(database: str, investigation_id: str, *, limit: int = 10) -> di
         case = {row["technique_id"] for row in connection.execute(
             "SELECT technique_id FROM case_techniques WHERE investigation_id = ?", (investigation_id,)
         )}
+        if len(case) > MAX_CASE_TECHNIQUES:
+            raise ValidationError(f"a case may link at most {MAX_CASE_TECHNIQUES} techniques for overlap ranking")
         uses: dict[str, set[str]] = {}
         for row in connection.execute(
             """SELECT r.source_id, r.target_id FROM attack_relations r
@@ -210,10 +222,12 @@ def case_overlap(database: str, investigation_id: str, *, limit: int = 10) -> di
         "investigation_id": investigation_id,
         "case_techniques": len(case),
         "weak": len(case) < WEAK_BELOW,
-        "items": ranked[: max(1, min(50, limit))],
+        "items": ranked[:limit],
         "caveat": OVERLAP_CAVEAT,
     }
 
 
 def _aliases(raw: str) -> list[str]:
-    return [item for item in (raw or "").split(",") if item]
+    if not isinstance(raw, str):
+        return []
+    return [item[:200] for item in raw.split(",") if item][:MAX_ALIASES]

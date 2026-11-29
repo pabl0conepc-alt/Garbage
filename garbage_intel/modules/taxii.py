@@ -20,7 +20,8 @@ from .. import net
 from ..db import _connection, new_id, record_activity, require_module, utc_now
 from ..errors import NotFoundError, ValidationError
 from ..net import FetchResult, NetworkError
-from ..validation import clean_text
+from ..offline_guard import assert_network_allowed as _assert_network_allowed
+from ..validation import bounded_int, clean_text
 
 FETCH: Callable[..., FetchResult] = net.fetch
 SLEEP: Callable[[float], None] = time.sleep
@@ -30,6 +31,15 @@ ACCEPT = "application/taxii+json;version=2.1"
 PAGE_SIZE = 500
 MAX_PULL_OBJECTS = 20_000
 MAX_ROOTS = 50
+# Limits for documents and pagination received from an external TAXII server.
+MAX_COLLECTIONS = 500
+MAX_PAGES = 1000
+MAX_PAGE_OBJECTS = 2000
+MAX_URL_LENGTH = 2000
+MAX_CURSOR_LENGTH = 500
+MAX_PATTERN_BYTES = 100_000
+MAX_PATTERN_VALUES = 200
+MAX_INDICATOR_VALUES = 500
 _COLLECTION_ID = re.compile(r"[A-Za-z0-9._:-]{1,200}")
 _COMPARISON = re.compile(r"\[\s*([a-z0-9-]+):([A-Za-z0-9_.'\[\]-]+)\s*=\s*'((?:[^'\\]|\\.)*)'\s*\]")
 _OBSERVABLE_PATHS = {
@@ -57,24 +67,38 @@ def _public(server: dict[str, Any]) -> dict[str, Any]:
 
 
 def _request(server: dict[str, Any], url: str) -> Any:
+    # FETCH is injectable; check the guard here so offline mode cannot be
+    # bypassed by a replacement transport, and before sleeps or retries.
+    _assert_network_allowed("taxii_cti")
+    if not isinstance(url, str) or not url or len(url) > MAX_URL_LENGTH:
+        raise ValidationError("the request URL is not usable")
     host = urlsplit(server["discovery_url"]).hostname or ""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname or parts.hostname != host:
+        raise ValidationError("the request URL must be an https URL on the server's host")
     headers = {"Accept": ACCEPT}
     if server["username"]:
         token = base64.b64encode(f"{server['username']}:{server['password']}".encode()).decode()
         headers["Authorization"] = f"Basic {token}"
-    result = FETCH(url, headers=headers, allowed_hosts=(host,), max_bytes=32 * 1024 * 1024, timeout=60.0)
+    def fetch_once() -> FetchResult:
+        _assert_network_allowed("taxii_cti")
+        return FETCH(url, headers=headers, allowed_hosts=(host,), max_bytes=32 * 1024 * 1024, timeout=60.0)
+
+    result = fetch_once()
     for _ in range(RETRIES):
         # Gateways in front of TAXII servers drop the odd page under load.
         if result.status not in (502, 503, 504):
             break
         SLEEP(RETRY_DELAY_SECONDS)
-        result = FETCH(url, headers=headers, allowed_hosts=(host,), max_bytes=32 * 1024 * 1024, timeout=60.0)
+        result = fetch_once()
     if result.status in (401, 403):
         raise NetworkError(f"the TAXII server refused the credentials (HTTP {result.status})")
     if result.status == 404:
         raise NetworkError("the TAXII server answered HTTP 404")
     if result.status >= 400:
         raise NetworkError(f"the source answered HTTP {result.status}")
+    if not isinstance(result.body, bytes) or len(result.body) > 32 * 1024 * 1024 + 1:
+        raise NetworkError("the TAXII response body is not a bounded byte response")
     try:
         return json.loads(result.body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -132,12 +156,22 @@ def discover(database: str, server_id: str) -> dict[str, Any]:
     data = _request(server, server["discovery_url"])
     if not isinstance(data, dict):
         raise NetworkError("the discovery document is not an object")
+    origin = urlsplit(server["discovery_url"])
+
+    def safe_root(value: object) -> str:
+        if not isinstance(value, str) or not value or len(value) > MAX_URL_LENGTH:
+            return ""
+        resolved = urljoin(server["discovery_url"], value.rstrip("/") + "/")
+        parts = urlsplit(resolved)
+        return resolved if parts.scheme == "https" and parts.hostname == origin.hostname else ""
+
     roots = []
-    for root in (data.get("api_roots") or [])[:MAX_ROOTS]:
-        if isinstance(root, str):
-            roots.append(urljoin(server["discovery_url"], root.rstrip("/") + "/"))
-    default = data.get("default")
-    default_url = urljoin(server["discovery_url"], default.rstrip("/") + "/") if isinstance(default, str) else (roots[0] if roots else "")
+    api_roots = data.get("api_roots") or []
+    for root in (api_roots if isinstance(api_roots, list) else [])[:MAX_ROOTS]:
+        resolved = safe_root(root)
+        if resolved and resolved not in roots:
+            roots.append(resolved)
+    default_url = safe_root(data.get("default")) or (roots[0] if roots else "")
     return {
         "title": str(data.get("title", ""))[:200],
         "description": str(data.get("description", ""))[:1000],
@@ -160,8 +194,11 @@ def collections(database: str, server_id: str, api_root: object) -> dict[str, An
         server = _server_row(connection, server_id)
     root = _check_root(server, api_root)
     data = _request(server, urljoin(root, "collections/"))
+    if not isinstance(data, dict):
+        raise NetworkError("the collections document is not an object")
+    collections = data.get("collections") or []
     items = []
-    for item in (data or {}).get("collections") or []:
+    for item in (collections if isinstance(collections, list) else [])[:MAX_COLLECTIONS]:
         if isinstance(item, dict) and isinstance(item.get("id"), str):
             items.append(
                 {
@@ -219,11 +256,19 @@ def pull(
     error = ""
     try:
         cursor = None
-        while stored < max_objects:
+        while stored < max_objects and pages < MAX_PAGES:
             page_query = dict(query, **({"next": cursor} if cursor else {}))
             envelope = _request(server, f"{base}?{urlencode(page_query)}")
             pages += 1
-            objects = [item for item in (envelope or {}).get("objects") or [] if isinstance(item, dict) and isinstance(item.get("id"), str)]
+            if not isinstance(envelope, dict):
+                raise NetworkError("the TAXII page is not an object")
+            page_objects = envelope.get("objects") or []
+            if not isinstance(page_objects, list):
+                raise NetworkError("the TAXII page has no object list")
+            objects = [
+                item for item in page_objects[:MAX_PAGE_OBJECTS]
+                if isinstance(item, dict) and isinstance(item.get("id"), str) and len(item["id"]) <= 200
+            ]
             objects = objects[: max_objects - stored]
             with _connection(database) as connection:
                 for item in objects:
@@ -249,7 +294,10 @@ def pull(
                         ),
                     )
             stored += len(objects)
-            cursor = envelope.get("next") if isinstance(envelope, dict) and envelope.get("more") else None
+            next_cursor = envelope.get("next") if envelope.get("more") else None
+            if next_cursor is not None and (not isinstance(next_cursor, str) or len(next_cursor) > MAX_CURSOR_LENGTH):
+                raise NetworkError("the TAXII page has an invalid continuation token")
+            cursor = next_cursor
             if not cursor or not objects:
                 break
     except NetworkError as exc:
@@ -278,9 +326,14 @@ def list_objects(
     limit: int = 100,
     offset: int = 0,
 ) -> dict[str, Any]:
+    limit = bounded_int(limit, "limit", 1, 500, 100)
+    offset = bounded_int(offset, "offset", 0, 100_000, 0)
+    search = clean_text(search or "", "search", max_length=200)
     clauses, params = [], []
     for column, value in (("server_id", server_id), ("collection_id", collection_id), ("type", object_type)):
         if value:
+            if not isinstance(value, str) or len(value) > 500:
+                raise ValidationError(f"{column} must be a short string")
             clauses.append(f"{column} = ?")
             params.append(value)
     if search:
@@ -288,7 +341,6 @@ def list_objects(
         pattern = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         params += [pattern, pattern, pattern]
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    limit = max(1, min(500, int(limit)))
     with _connection(database) as connection:
         require_module(connection, "taxii-feeds")
         total = connection.execute(f"SELECT COUNT(*) FROM taxii_objects {where}", params).fetchone()[0]
@@ -296,12 +348,15 @@ def list_objects(
         rows = connection.execute(
             f"""SELECT server_id, collection_id, object_id, type, name, pattern, modified, fetched_at
                 FROM taxii_objects {where} ORDER BY modified DESC, object_id LIMIT ? OFFSET ?""",
-            (*params, limit, max(0, int(offset))),
+            (*params, limit, offset),
         ).fetchall()
     return {"items": [dict(row) for row in rows], "total": total, "types": types}
 
 
 def get_object(database: str, server_id: str, collection_id: str, object_id: str) -> dict[str, Any]:
+    for name, value in (("server_id", server_id), ("collection_id", collection_id), ("object_id", object_id)):
+        if not isinstance(value, str) or not value or len(value) > 500:
+            raise ValidationError(f"{name} must be a non-empty string of at most 500 characters")
     with _connection(database) as connection:
         require_module(connection, "taxii-feeds")
         row = connection.execute(
@@ -315,11 +370,15 @@ def get_object(database: str, server_id: str, collection_id: str, object_id: str
 
 def pattern_values(pattern: str) -> list[tuple[str, str]]:
     """(observable path, value) for each equality comparison in a STIX pattern."""
-    values = []
-    for kind, path, value in _COMPARISON.findall(pattern or ""):
+    if not isinstance(pattern, str):
+        return []
+    values: list[tuple[str, str]] = []
+    for kind, path, value in _COMPARISON.findall(pattern[:MAX_PATTERN_BYTES]):
         key = f"{kind}:{path}"
         if key in _OBSERVABLE_PATHS:
             values.append((key, value.replace("\\'", "'").replace("\\\\", "\\")))
+            if len(values) >= MAX_PATTERN_VALUES:
+                break
     return values
 
 
@@ -329,8 +388,12 @@ def indicators_to_case(database: str, *, investigation_id: object, server_id: ob
 
     if not isinstance(investigation_id, str) or not investigation_id:
         raise ValidationError("investigation_id is required")
-    if not isinstance(object_ids, list) or not object_ids or len(object_ids) > 500 or not all(isinstance(item, str) for item in object_ids):
+    if not isinstance(object_ids, list) or not object_ids or len(object_ids) > 500 or not all(
+        isinstance(item, str) and item and len(item) <= 200 for item in object_ids
+    ):
         raise ValidationError("object_ids must be a list of 1 to 500 STIX ids")
+    if not isinstance(collection_id, str) or not collection_id or len(collection_id) > 200:
+        raise ValidationError("collection_id must be a non-empty string of at most 200 characters")
     with _connection(database) as connection:
         require_module(connection, "taxii-feeds")
         server = _server_row(connection, str(server_id))
@@ -348,7 +411,7 @@ def indicators_to_case(database: str, *, investigation_id: object, server_id: ob
     ]
     observables = 0
     for row in rows:
-        values = pattern_values(row["pattern"])
+        values = pattern_values(row["pattern"])[:MAX_INDICATOR_VALUES - observables]
         if not values:
             continue
         lines.append(f"Indicator {row['object_id']}: {row['name']}")
