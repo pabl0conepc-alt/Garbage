@@ -1,3 +1,4 @@
+import ctypes
 import math
 import os
 import random
@@ -283,3 +284,120 @@ class GraphAnalyticsParityTests(unittest.TestCase):
             2, (u32 * 1)(0), (u32 * 1)(9), 1, values, ctypes_array(), ctypes_array()
         )
         self.assertEqual(status, -2)
+
+
+@unittest.skipUnless(
+    NATIVE_BUILT and native._CPP_ANALYTICS is not None, "C++ graph analytics are not built"
+)
+class GraphAnalyticsEdgeCaseTests(unittest.TestCase):
+    """Boundaries that are easy to miss in the random parity test."""
+
+    def test_empty_graph_native_calls(self):
+        analytics = native._CPP_ANALYTICS
+        self.assertEqual(
+            analytics.gi_graph_centrality(0, None, None, 0, None, None, None), 0
+        )
+        modularity = ctypes.c_double(123.0)
+        self.assertEqual(
+            analytics.gi_graph_communities(
+                0, None, None, 0, None, ctypes.byref(modularity)
+            ),
+            0,
+        )
+        self.assertEqual(modularity.value, 0.0)
+        path = (ctypes.c_uint32 * 1)()
+        length = ctypes.c_size_t(99)
+        self.assertEqual(
+            analytics.gi_graph_shortest_path(
+                0, None, None, 0, 0, 0, path, 1, ctypes.byref(length)
+            ),
+            -2,
+        )
+        self.assertEqual(length.value, 0)
+        metrics = native._GraphMetrics()
+        self.assertEqual(
+            native._CPP.gi_graph_metrics_calculate(
+                0, None, None, 0, ctypes.byref(metrics)
+            ),
+            0,
+        )
+        self.assertEqual((metrics.nodes, metrics.components, metrics.isolates), (0, 0, 0))
+        self.assertEqual(metrics.density, 0.0)
+
+    def test_disconnected_graph_matches_python(self):
+        # Two triangles, a bridge-free second component and one isolate.
+        sources = [0, 1, 2, 3, 4, 5]
+        targets = [1, 2, 0, 4, 5, 3]
+        count = 7
+        native_values = native._native_analytics(count, sources, targets)
+        self.assertIsNotNone(native_values)
+        degree, betweenness, harmonic, labels, modularity = native_values
+        for actual, expected in zip(
+            (degree, betweenness, harmonic),
+            native.python_centrality(count, sources, targets),
+        ):
+            for native_value, python_value in zip(actual, expected):
+                self.assertAlmostEqual(native_value, python_value, delta=1e-12)
+        self.assertEqual(labels, native.python_communities(count, sources, targets)[0])
+        self.assertAlmostEqual(
+            modularity, native.python_communities(count, sources, targets)[1], places=12
+        )
+        # Unreachable goals (other component and isolate) are not an error.
+        self.assertEqual(native._native_path(count, sources, targets, 0, 3), [])
+        self.assertEqual(native._native_path(count, sources, targets, 0, 6), [])
+        self.assertEqual(native._native_path(count, sources, targets, 6, 6), [6])
+
+    def test_capacity_and_limits(self):
+        u32 = ctypes.c_uint32
+        analytics = native._CPP_ANALYTICS
+        sources, targets = (u32 * 2)(0, 1), (u32 * 2)(1, 2)
+        path = (u32 * 3)()
+        length = ctypes.c_size_t(7)
+        self.assertEqual(
+            analytics.gi_graph_shortest_path(
+                3, sources, targets, 2, 0, 2, path, 2, ctypes.byref(length)
+            ),
+            -3,
+        )
+        self.assertEqual(length.value, 0)
+        self.assertEqual(
+            analytics.gi_graph_shortest_path(
+                3, sources, targets, 2, 0, 2, path, 3, ctypes.byref(length)
+            ),
+            0,
+        )
+        self.assertEqual(list(path[: length.value]), [0, 1, 2])
+
+        # Native declines oversized work so the Python fallback can take over.
+        metrics = native._GraphMetrics()
+        self.assertEqual(
+            native._CPP.gi_graph_metrics_calculate(
+                2_000_001, None, None, 0, ctypes.byref(metrics)
+            ),
+            -2,
+        )
+        self.assertEqual(
+            native._CPP.gi_graph_metrics_calculate(
+                1, None, None, 4_000_001, ctypes.byref(metrics)
+            ),
+            -2,
+        )
+
+    def test_exponential_path_counts_stay_finite(self):
+        # Two parallel nodes per layer: a shortest path count of 2^1099 would
+        # overflow a plain double and poison betweenness with inf/inf -> NaN.
+        layers = 1100
+        sources = []
+        targets = []
+        for layer in range(layers - 1):
+            for left in (0, 1):
+                for right in (0, 1):
+                    sources.append(2 * layer + left)
+                    targets.append(2 * (layer + 1) + right)
+        result = native._native_analytics(2 * layers, sources, targets)
+        self.assertIsNotNone(result)
+        degree, betweenness, harmonic, labels, modularity = result
+        self.assertTrue(all(map(math.isfinite, degree)))
+        self.assertTrue(all(map(math.isfinite, betweenness)))
+        self.assertTrue(all(map(math.isfinite, harmonic)))
+        self.assertTrue(math.isfinite(modularity))
