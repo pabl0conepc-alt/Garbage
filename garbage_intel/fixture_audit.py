@@ -1,10 +1,16 @@
-"""Local check for real-looking identifiers accidentally committed to fixtures (G-1045).
+"""Local, bounded check for real-looking identifiers committed to fixtures (G-1045).
 
-The scan is deliberately conservative: it only looks at text fixtures, only at
-labelled CPF/CNPJ fields whose check digits are valid, and at a short list of
-well-known credential prefixes. It never resolves a document to a person,
-queries a service or opens a network connection; it just tells the analyst
-which fixture line deserves a second look before it is shared.
+The scan is deliberately conservative: only labelled CPF/CNPJ fields with
+valid check digits and a fixed set of credential formats are reported. Text
+and gzipped text fixtures are read with hard byte ceilings, so a small
+compressed file cannot expand into an unbounded allocation (gzip bomb).
+Known synthetic Brazilian examples and obvious placeholders are allowlisted
+to keep the signal-to-noise ratio high.
+
+Nothing here resolves a document to a person, queries a service or opens a
+network connection. Findings carry a path, a line number and a fixed category
+label -- never the suspicious value -- so they can be pasted into a ticket or
+a build log safely.
 """
 
 from __future__ import annotations
@@ -17,29 +23,96 @@ from pathlib import Path
 from typing import Iterable, NamedTuple
 
 DEFAULT_FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures"
-MAX_FIXTURE_BYTES = 8 * 1024 * 1024
 
-# Credential prefixes that are meaningful only when they are live. Synthetic
-# fixtures use short placeholders ("key", "c" * 48), never these shapes.
-_CREDENTIAL = re.compile(
-    r"\b(?:AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|"
-    r"xox[baprs]-[A-Za-z0-9-]{10,}|sk-(?:live|proj|ant)-[A-Za-z0-9_-]{20,}|"
-    r"AIza[0-9A-Za-z_-]{30,})"
+# Bytes on disk (or in a compressed member) that the scan will read.
+MAX_FIXTURE_BYTES = 8 * 1024 * 1024
+# Bytes produced by gzip decompression. Kept separate from the on-disk cap:
+# a 9 KiB file can expand to gigabytes, so expansion itself needs a ceiling.
+MAX_EXPANDED_BYTES = 8 * 1024 * 1024
+# Alias for callers that name the ceiling after the decompressed preview in
+# file_intel; both names are honoured if a caller tightens either one.
+MAX_DECOMPRESSED_BYTES = MAX_EXPANDED_BYTES
+_DECOMPRESS_CHUNK = 64 * 1024
+
+
+def _expansion_limit() -> int:
+    return min(MAX_EXPANDED_BYTES, MAX_DECOMPRESSED_BYTES)
+
+# Each entry is (fixed report label, pattern). The label never comes from the
+# matched text, which is what makes a report safe to print. Specific formats
+# precede catch-all ones so a key is bucketed once, under its provider.
+_CREDENTIAL_FORMATS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("aws access key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    (
+        "aws secret key",
+        re.compile(r"(?i)\baws_secret_access_key\b\s*[:=]\s*[\"']?[A-Za-z0-9/+=]{40}\b"),
+    ),
+    (
+        "github token",
+        re.compile(r"\b(?:gh[pousrb]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
+    ),
+    ("gitlab token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b")),
+    (
+        "slack token",
+        re.compile(r"\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|xapp-[0-9]-[A-Za-z0-9-]{10,})\b"),
+    ),
+    ("stripe key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b")),
+    ("llm api key", re.compile(r"\bsk-(?:proj|ant)-[A-Za-z0-9_-]{20,}\b")),
+    ("google api key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b")),
+    ("google oauth token", re.compile(r"\bya29\.[A-Za-z0-9_-]{20,}\b")),
+    ("npm token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
+    ("pypi token", re.compile(r"\bpypi-[A-Za-z0-9_-]{40,}\b")),
+    ("digitalocean token", re.compile(r"\b(?:dop|doa|dors)_v1_[a-f0-9]{64}\b")),
+    ("sendgrid key", re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b")),
+    ("telegram bot token", re.compile(r"\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b")),
+    (
+        "discord bot token",
+        re.compile(r"\b[MN][A-Za-z0-9]{23}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27}\b"),
+    ),
+    ("private key block", re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")),
+    ("jwt token", re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
 )
+
+# Values that documentation and SDK samples use on purpose. Checking the
+# match (not the surrounding prose) avoids hiding a real key in a line that
+# happens to mention "example".
+_PLACEHOLDER_WORDS = (
+    "EXAMPLE",
+    "SAMPLE",
+    "PLACEHOLDER",
+    "DUMMY",
+    "FAKE",
+    "REDACTED",
+    "CHANGEME",
+    "INSERTKEY",
+    "XXXX",
+)
+
+# Require the key to be a standalone token and require the label to be a
+# standalone key: "prefixAKIA..." and "meucpf:" are not credential findings.
 _LABELLED_DOCUMENT = re.compile(
-    r"(?i)[\"']?(cpf|cnpj)[\"']?\s*[:=]\s*[\"']?([0-9./-]{11,20})"
+    r"(?i)\b(?P<label>cpf|cnpj)\b[\"']?\s*[:=]\s*[\"']?(?P<value>[0-9./-]{11,20})(?![\w./-])"
 )
 # Documented synthetic values used by Brazilian API examples.
-_SYNTHETIC_DOCUMENTS = frozenset({"00000000000191", "11144477735", "52998224725"})
+_SYNTHETIC_DOCUMENTS = frozenset(
+    {"00000000000191", "11144477735", "11444777000161", "52998224725"}
+)
 
-_CNJP_WEIGHTS_12 = (5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
-_CNJP_WEIGHTS_13 = (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
+_CNPJ_WEIGHTS_12 = (5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
+_CNPJ_WEIGHTS_13 = (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
 
 
 class FixtureFinding(NamedTuple):
     path: str
     line: int
     kind: str
+    detail: str = ""
+
+    @property
+    def category(self) -> str:
+        """Report bucket: the kind plus an optional fixed format label."""
+
+        return f"{self.kind} ({self.detail})" if self.detail else self.kind
 
 
 def _check_digit(digits: str, weights: tuple[int, ...]) -> int:
@@ -50,6 +123,7 @@ def _check_digit(digits: str, weights: tuple[int, ...]) -> int:
 
 def is_valid_cpf(value: str) -> bool:
     """True when an 11-digit string has both CPF check digits right."""
+
     digits = "".join(char for char in value if char.isdigit())
     if len(digits) != 11 or len(set(digits)) == 1:
         return False
@@ -61,29 +135,65 @@ def is_valid_cpf(value: str) -> bool:
 
 def is_valid_cnpj(value: str) -> bool:
     """True when a 14-digit string has both CNPJ check digits right."""
+
     digits = "".join(char for char in value if char.isdigit())
     if len(digits) != 14 or len(set(digits)) == 1:
         return False
     return (
-        int(digits[12]) == _check_digit(digits[:12], _CNJP_WEIGHTS_12)
-        and int(digits[13]) == _check_digit(digits[:13], _CNJP_WEIGHTS_13)
+        int(digits[12]) == _check_digit(digits[:12], _CNPJ_WEIGHTS_12)
+        and int(digits[13]) == _check_digit(digits[:13], _CNPJ_WEIGHTS_13)
     )
 
 
+def _is_placeholder(match: str) -> bool:
+    """True for a sample token such as AKIAIOSFODNN7EXAMPLE or ghp_xxxx...."""
+
+    upper = match.upper()
+    if any(word in upper for word in _PLACEHOLDER_WORDS):
+        return True
+    # All-zero / all-x secret bodies are the other common docs convention.
+    tail = re.split(r"[-_]", match)[-1]
+    return len(tail) >= 8 and len(set(tail)) == 1 and tail[0] in "0X*"
+
+
+def _decompress_gzip(data: bytes) -> bytes:
+    """Decompress at most MAX_EXPANDED_BYTES; return b"" if bigger or broken.
+
+    Reading in bounded chunks keeps both the compressed and the expanded
+    allocation small. The one-byte probe at the ceiling catches a payload
+    that is exactly one byte too large without reading the rest of it.
+    """
+
+    parts: list[bytes] = []
+    total = 0
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+            while True:
+                allowance = _expansion_limit() - total
+                chunk = stream.read(min(_DECOMPRESS_CHUNK, allowance + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _expansion_limit():
+                    return b""
+                parts.append(chunk)
+    except (OSError, EOFError, zlib.error):
+        return b""
+    return b"".join(parts)
+
+
 def _read_text(path: Path) -> str:
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return ""
+
     if len(data) > MAX_FIXTURE_BYTES:
         return ""
-    if path.suffix == ".gz":
-        try:
-            # Stream with a hard output cap: a tiny gzip bomb must not expand
-            # into an unbounded allocation before the size check below.
-            with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
-                data = stream.read(MAX_FIXTURE_BYTES + 1)
-        except (OSError, EOFError, zlib.error):
-            return ""
-    if len(data) > MAX_FIXTURE_BYTES:
-        return ""
+    if path.suffix.lower() == ".gz":
+        data = _decompress_gzip(data)
+    if not data or len(data) > MAX_FIXTURE_BYTES or b"\x00" in data:
+        return ""  # oversized member, binary fixture or empty file
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -92,12 +202,18 @@ def _read_text(path: Path) -> str:
 
 def scan_file(path: Path) -> list[FixtureFinding]:
     """Return findings for one fixture file; no value is ever echoed."""
+
     findings: list[FixtureFinding] = []
     for number, line in enumerate(_read_text(path).splitlines(), 1):
-        if _CREDENTIAL.search(line):
-            findings.append(FixtureFinding(str(path), number, "possible live credential"))
+        for label, pattern in _CREDENTIAL_FORMATS:
+            if any(
+                not _is_placeholder(match.group(0)) for match in pattern.finditer(line)
+            ):
+                findings.append(
+                    FixtureFinding(str(path), number, "possible live credential", label)
+                )
         for match in _LABELLED_DOCUMENT.finditer(line):
-            kind, value = match.group(1).lower(), match.group(2)
+            kind, value = match.group("label").lower(), match.group("value")
             digits = "".join(char for char in value if char.isdigit())
             if digits in _SYNTHETIC_DOCUMENTS:
                 continue
@@ -109,6 +225,7 @@ def scan_file(path: Path) -> list[FixtureFinding]:
 
 def scan_paths(paths: Iterable[Path]) -> list[FixtureFinding]:
     """Scan files under the given paths (files or directories)."""
+
     findings: list[FixtureFinding] = []
     for root in paths:
         root = Path(root)
@@ -119,4 +236,34 @@ def scan_paths(paths: Iterable[Path]) -> list[FixtureFinding]:
 
 
 def format_findings(findings: Iterable[FixtureFinding]) -> str:
+    """One line per finding: path, line and reason, never the value."""
+
     return "\n".join(f"{item.path}:{item.line}: {item.kind}" for item in findings)
+
+
+def summarize_findings(findings: Iterable[FixtureFinding]) -> dict[str, int]:
+    """Count findings by report category (kind plus fixed format label)."""
+
+    counts: dict[str, int] = {}
+    for item in findings:
+        counts[item.category] = counts.get(item.category, 0) + 1
+    return counts
+
+
+def format_summary(findings: Iterable[FixtureFinding]) -> str:
+    """Render the per-type counts appended to a CLI report."""
+
+    counts = summarize_findings(findings)
+    if not counts:
+        return "By type: none"
+    ordered = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+    return "\n".join(["By type:", *(f"  {label}: {count}" for label, count in ordered)])
+
+
+def format_report(findings: Iterable[FixtureFinding]) -> str:
+    """Full report: finding lines followed by counts per type."""
+
+    items = list(findings)
+    blocks = [format_findings(items)] if items else []
+    blocks.append(format_summary(items))
+    return "\n".join(blocks)
