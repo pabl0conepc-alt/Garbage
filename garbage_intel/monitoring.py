@@ -9,36 +9,108 @@ disappeared are stored with the run, and a change creates an in-app
 notification and, when one is set, a webhook message (Discord, Slack or
 plain JSON).
 
-The scheduler only runs while the GARBAGE server is running; a missed slot
-runs once when the server is back, not once per missed interval.
+The scheduler only runs while the GARBAGE server is running. Slots keep a
+fixed cadence, so downtime causes a single catch-up run (never one run per
+missed interval), and repeated failures widen the wait without changing the
+interval the operator chose. Runs are bounded: one run per monitor at a
+time, a capped number of runs per scheduler tick and capped diff/history
+sizes. Recovery, notifications and diff summaries stay local; no code here
+contacts a source or a recipient except the existing, opt-in webhook.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import net
-from .db import _connection, new_id, record_activity, require_module, setting_value, utc_now
+from .db import _connection, module_enabled, new_id, record_activity, require_module, setting_value, utc_now
 from .errors import ConflictError, NotFoundError, ValidationError
 from .intel import connectors, detect_artifact, get_run, run_query
-from .redaction import mask_secrets
+from .redaction import mask_error, mask_secrets
 from .validation import clean_text
 
 MIN_INTERVAL_MINUTES = 15
 MAX_INTERVAL_MINUTES = 30 * 24 * 60
 MAX_MONITORS = 200
 MAX_DIFF_ITEMS = 500
+MAX_RUNS_PER_TICK = 10
+MAX_RUN_HISTORY = 200
+MAX_CONSECUTIVE_FAILURES = 3
+BACKOFF_FACTOR = 2
+MAX_BACKOFF_MINUTES = 12 * 60
+MAX_ERROR_CHARS = 300
 TICK_SECONDS = 30
 _RUNNING: set[str] = set()
 _RUNNING_LOCK = threading.Lock()
 
 
-def _parse(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+def _parse(value: object) -> datetime:
+    """Parse one of our UTC timestamps, tolerating legacy naive values."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("empty timestamp")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def next_slot_at(previous: object, interval_minutes: int, now: datetime | None = None) -> str:
+    """First future slot on a cadence anchored at ``previous`` (UTC).
+
+    The anchor is the slot that was due, not the moment the run finished, so
+    runs never drift. When a monitor missed several slots (server down, long
+    queue), the schedule jumps to the next future slot: one catch-up run,
+    not a burst replaying every missed interval. Unparseable anchors restart
+    the cadence at ``now``.
+    """
+    moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    try:
+        base = _parse(previous)
+    except (TypeError, ValueError):
+        base = moment
+    step = timedelta(minutes=max(MIN_INTERVAL_MINUTES, int(interval_minutes)))
+    if base <= moment:
+        missed = (moment - base) // step + 1
+        base = base + missed * step
+    return _stamp(base)
+
+
+def effective_interval(interval_minutes: int, consecutive_failures: int) -> int:
+    """Widen the wait after repeated failures; success restores the cadence.
+
+    The configured interval is never modified: only the next slot uses the
+    backed-off wait, and the growth is capped so a broken source is checked
+    occasionally instead of being dropped forever.
+    """
+    if consecutive_failures < MAX_CONSECUTIVE_FAILURES:
+        return interval_minutes
+    exponent = min(10, consecutive_failures - MAX_CONSECUTIVE_FAILURES + 1)
+    grown = interval_minutes * (BACKOFF_FACTOR**exponent)
+    return max(interval_minutes, min(MAX_BACKOFF_MINUTES, grown))
+
+
+def _consecutive_failures(connection: Any, monitor_id: str) -> int:
+    rows = connection.execute(
+        """SELECT status FROM monitor_runs WHERE monitor_id = ?
+           ORDER BY started_at DESC, rowid DESC LIMIT ?""",
+        (monitor_id, MAX_RUN_HISTORY),
+    ).fetchall()
+    count = 0
+    for row in rows:
+        if row["status"] != "error":
+            break
+        count += 1
+    return count
+
+
+def _diff_key(item: dict[str, Any]) -> tuple[str, str, str]:
+    """Stable order for a diff, independent of connector completion order."""
+    return (str(item.get("connector_id", "")), str(item.get("result_type", "")), str(item.get("value", "")))
 
 
 def _stamp(moment: datetime) -> str:
@@ -140,7 +212,7 @@ def list_monitors(database: str) -> dict[str, Any]:
         ids = [row["id"] for row in connection.execute("SELECT id FROM monitors ORDER BY name, id")]
         items = [_row(connection, monitor_id) for monitor_id in ids]
         unread = connection.execute("SELECT COUNT(*) FROM notifications WHERE read_at = ''").fetchone()[0]
-    return {"items": items, "total": len(items), "unread_notifications": unread, "scheduler": SCHEDULER.status()}
+    return {"items": items, "total": len(items), "unread_notifications": unread, "scheduler": SCHEDULER.status(database)}
 
 
 # Values that change without anything meaningful happening (counts, page
@@ -208,9 +280,15 @@ def _run_monitor(database: str, monitor_id: str, trigger: str) -> dict[str, Any]
         require_module(connection, "monitoring")
         monitor = _row(connection, monitor_id)
         previous = connection.execute(
-            "SELECT intel_run_id FROM monitor_runs WHERE monitor_id = ? AND status <> 'error' ORDER BY started_at DESC LIMIT 1",
+            """SELECT intel_run_id FROM monitor_runs WHERE monitor_id = ? AND status <> 'error'
+               ORDER BY started_at DESC, rowid DESC LIMIT 1""",
             (monitor_id,),
         ).fetchone()
+        last_run = connection.execute(
+            "SELECT status, error FROM monitor_runs WHERE monitor_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            (monitor_id,),
+        ).fetchone()
+        failures_before = _consecutive_failures(connection, monitor_id)
     started = utc_now()
     try:
         run = run_query(
@@ -223,11 +301,13 @@ def _run_monitor(database: str, monitor_id: str, trigger: str) -> dict[str, Any]
         )
         error = ""
     except Exception as exc:  # noqa: BLE001 - a failing monitor must not stop the scheduler
-        run, error = None, str(exc)[:300]
+        # A remote service may echo a request secret in its error; never
+        # write the raw exception to the run log or to a notification.
+        run, error = None, mask_error(exc, fallback="monitor run failed")[:MAX_ERROR_CHARS]
     added: list[dict[str, Any]] = []
     removed: list[dict[str, Any]] = []
     baseline = previous is None
-    sources = []
+    sources: list[dict[str, str]] = []
     if run is not None:
         current = _signature(run)
         sources = [{"connector_id": item["connector_id"], "status": item["status"]} for item in run["sources"]]
@@ -240,7 +320,20 @@ def _run_monitor(database: str, monitor_id: str, trigger: str) -> dict[str, Any]
             failed = {item["connector_id"] for item in run["sources"] if item["status"] not in ("ok", "empty")}
             added = [value for key, value in current.items() if key not in before]
             removed = [value for key, value in before.items() if key not in current and value["connector_id"] not in failed]
+    # Connector completion order is not stable: sort so the stored diff and
+    # the notification body are reproducible across runs and machines.
+    added.sort(key=_diff_key)
+    removed.sort(key=_diff_key)
     status = "error" if run is None else ("baseline" if baseline else ("changed" if added or removed else "unchanged"))
+    consecutive = failures_before + 1 if run is None else 0
+    wait = effective_interval(monitor["interval_minutes"], consecutive)
+    next_run = next_slot_at(monitor["next_run_at"], wait)
+    # An unchanged failure repeated every interval would fill the inbox.
+    # Alert on entering the failure and whenever its reason changes.
+    alert_error = status == "error" and (
+        last_run is None or last_run["status"] != "error" or (last_run["error"] or "") != error
+    )
+    should_notify = status == "changed" or alert_error
     finished = utc_now()
     record = {
         "id": new_id(),
@@ -254,44 +347,72 @@ def _run_monitor(database: str, monitor_id: str, trigger: str) -> dict[str, Any]
         "removed": removed[:MAX_DIFF_ITEMS],
         "sources": sources,
         "error": error,
+        "consecutive_failures": consecutive,
+        "effective_interval_minutes": wait,
+        "truncated": len(added) > MAX_DIFF_ITEMS or len(removed) > MAX_DIFF_ITEMS,
+        "notification_error": "",
         "started_at": started,
         "finished_at": finished,
     }
-    next_run = _stamp(datetime.now(timezone.utc) + timedelta(minutes=monitor["interval_minutes"]))
+    diff = {
+        "added": record["added"], "removed": record["removed"], "sources": sources,
+        "truncated": record["truncated"], "consecutive_failures": consecutive,
+    }
     with _connection(database) as connection:
         connection.execute(
             """INSERT INTO monitor_runs (id, monitor_id, intel_run_id, trigger, status, added_count, removed_count,
                                          diff_json, error, started_at, finished_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (record["id"], monitor_id, record["intel_run_id"], trigger, status, len(added), len(removed),
-             json.dumps({"added": record["added"], "removed": record["removed"], "sources": sources}), error, started, finished),
+             json.dumps(diff), error, started, finished),
         )
         connection.execute(
             "UPDATE monitors SET last_run_at = ?, last_status = ?, next_run_at = ?, updated_at = ? WHERE id = ?",
             (finished, status, next_run, finished, monitor_id),
         )
-        if status in ("changed", "error"):
-            title = (f"{monitor['name']}: {len(added)} new, {len(removed)} gone" if status == "changed" else f"{monitor['name']}: the run failed")
-            connection.execute(
-                "INSERT INTO notifications (id, kind, monitor_id, monitor_run_id, title, body, created_at, read_at) VALUES (?, ?, ?, ?, ?, ?, ?, '')",
-                (new_id(), status, monitor_id, record["id"], title[:200], error or ", ".join(item["value"] for item in added[:5])[:500], finished),
-            )
-    warnings = expiry_warnings(run) if run is not None else []
-    if warnings:
-        with _connection(database) as connection:
-            seen = {row["title"] for row in connection.execute(
-                "SELECT title FROM notifications WHERE monitor_id = ? AND kind = 'expiry'", (monitor_id,))}
-            fresh = [text for text in warnings if f"{monitor['name']}: {text}"[:200] not in seen]
-            for text in fresh:
+        # Keep a bounded history so a long-lived monitor cannot grow the
+        # database without limit.
+        stale = connection.execute(
+            """SELECT id FROM monitor_runs WHERE monitor_id = ? ORDER BY started_at DESC, rowid DESC
+               LIMIT -1 OFFSET ?""",
+            (monitor_id, MAX_RUN_HISTORY),
+        ).fetchall()
+        if stale:
+            connection.executemany("DELETE FROM monitor_runs WHERE id = ?", [(row["id"],) for row in stale])
+        if should_notify:
+            try:
+                title = (f"{monitor['name']}: {len(added)} new, {len(removed)} gone" if status == "changed"
+                         else f"{monitor['name']}: the run failed")
+                body = error or ", ".join(item["value"] for item in added[:5])
                 connection.execute(
-                    "INSERT INTO notifications (id, kind, monitor_id, monitor_run_id, title, body, created_at, read_at) VALUES (?, 'expiry', ?, ?, ?, '', ?, '')",
-                    (new_id(), monitor_id, record["id"], f"{monitor['name']}: {text}"[:200], finished),
+                    """INSERT INTO notifications (id, kind, monitor_id, monitor_run_id, title, body, created_at, read_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, '')""",
+                    (new_id(), status, monitor_id, record["id"], title[:200], body[:500], finished),
                 )
+            except sqlite3.Error as exc:  # the run is already saved: a full inbox must not lose it
+                record["notification_error"] = mask_error(exc, fallback="notification failed")[:MAX_ERROR_CHARS]
+    warnings = expiry_warnings(run) if run is not None else []
+    fresh: list[str] = []
+    if warnings:
+        try:
+            with _connection(database) as connection:
+                seen = {row["title"] for row in connection.execute(
+                    "SELECT title FROM notifications WHERE monitor_id = ? AND kind = 'expiry'", (monitor_id,))}
+                fresh = [text for text in warnings if f"{monitor['name']}: {text}"[:200] not in seen]
+                for text in fresh:
+                    connection.execute(
+                        """INSERT INTO notifications (id, kind, monitor_id, monitor_run_id, title, body, created_at, read_at)
+                           VALUES (?, 'expiry', ?, ?, ?, '', ?, '')""",
+                        (new_id(), monitor_id, record["id"], f"{monitor['name']}: {text}"[:200], finished),
+                    )
+        except sqlite3.Error as exc:
+            record["notification_error"] = mask_error(exc, fallback="notification failed")[:MAX_ERROR_CHARS]
+            fresh = []
         if fresh:
             notify_webhook(database, {"event": "expiry", "monitor": monitor["name"], "value": monitor["query_value"],
                                       "added": fresh, "removed": [], "error": "", "time": finished})
     record["warnings"] = warnings
-    if status in ("changed", "error"):
+    if should_notify:
         notify_webhook(database, {
             "event": status, "monitor": monitor["name"], "value": monitor["query_value"],
             "added": [item["value"] for item in added[:20]], "removed": [item["value"] for item in removed[:20]],
@@ -312,7 +433,11 @@ def monitor_runs(database: str, monitor_id: str, *, limit: int = 30) -> dict[str
     for row in rows:
         item = dict(row)
         diff = json.loads(item.pop("diff_json") or "{}")
-        item.update(added=diff.get("added", []), removed=diff.get("removed", []), sources=diff.get("sources", []))
+        item.update(
+            added=diff.get("added", []), removed=diff.get("removed", []), sources=diff.get("sources", []),
+            truncated=bool(diff.get("truncated", False)),
+            consecutive_failures=int(diff.get("consecutive_failures", 0)),
+        )
         items.append(item)
     return {"monitor": monitor, "items": items}
 
@@ -338,16 +463,86 @@ def mark_read(database: str, notification_ids: object) -> dict[str, Any]:
     return notifications(database, unread_only=True)
 
 
-def due_monitors(database: str, now: datetime | None = None) -> list[str]:
+def due_monitors(database: str, now: datetime | None = None, *, limit: int | None = None) -> list[str]:
     moment = _stamp(now or datetime.now(timezone.utc))
     with _connection(database) as connection:
-        from .db import module_enabled
-
         if not module_enabled(connection, "monitoring"):
             return []
-        return [row["id"] for row in connection.execute(
-            "SELECT id FROM monitors WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at", (moment,)
-        )]
+        query = "SELECT id FROM monitors WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at"
+        params: list[Any] = [moment]
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(max(0, int(limit)))
+        return [row["id"] for row in connection.execute(query, params)]
+
+
+def _setting(database: str, key: str, default: str = "") -> str:
+    """Read a scheduler marker; an unreadable marker is not a fatal error."""
+    if not database:
+        return default
+    try:
+        with _connection(database) as connection:
+            return setting_value(connection, key, default)
+    except sqlite3.Error:
+        return default
+
+
+def recover_after_restart(database: str, now: datetime | None = None) -> dict[str, Any]:
+    """Prepare a freshly started server for monitors left behind by a crash.
+
+    Drops in-memory locks inherited from the old process, repairs unusable
+    schedules, and reports overdue monitors with the number of slots they
+    missed. Nothing runs here and nothing leaves the application: the
+    scheduler will execute each due monitor once on its following tick.
+    """
+    moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    stamp = _stamp(moment)
+    with _RUNNING_LOCK:
+        cleared = len(_RUNNING)
+        _RUNNING.clear()
+    repaired: list[str] = []
+    overdue: list[dict[str, Any]] = []
+    anchor_id: str | None = None
+    notified = False
+    with _connection(database) as connection:
+        if not module_enabled(connection, "monitoring"):
+            return {"recovered_at": stamp, "cleared_locks": cleared, "repaired": [], "overdue": [], "notified": False}
+        rows = connection.execute(
+            "SELECT id, name, interval_minutes, next_run_at FROM monitors WHERE enabled = 1 ORDER BY name, id"
+        ).fetchall()
+        for row in rows:
+            try:
+                due = _parse(row["next_run_at"])
+            except (TypeError, ValueError):
+                connection.execute(
+                    "UPDATE monitors SET next_run_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, row["id"])
+                )
+                repaired.append(str(row["name"]))
+                anchor_id = anchor_id or str(row["id"])
+                continue
+            if due <= moment:
+                step = timedelta(minutes=max(MIN_INTERVAL_MINUTES, int(row["interval_minutes"])))
+                overdue.append({
+                    "id": row["id"], "name": row["name"],
+                    "missed_slots": int((moment - due) // step),
+                })
+                anchor_id = anchor_id or str(row["id"])
+        _save(connection, "monitoring.scheduler_recovered_at", stamp)
+        if (repaired or overdue) and connection.execute(
+            "SELECT 1 FROM notifications WHERE kind = 'recovery' AND read_at = '' LIMIT 1"
+        ).fetchone() is None:
+            names = [item["name"] for item in overdue[:5]] + repaired[:5]
+            title = f"Monitoramento: {len(overdue) + len(repaired)} monitor(es) recuperados após reinício"
+            connection.execute(
+                """INSERT INTO notifications (id, kind, monitor_id, monitor_run_id, title, body, created_at, read_at)
+                   VALUES (?, 'recovery', ?, '', ?, ?, ?, '')""",
+                (new_id(), anchor_id, title[:200], (", ".join(names[:10]))[:500], stamp),
+            )
+            notified = True
+    return {
+        "recovered_at": stamp, "cleared_locks": cleared, "repaired": repaired,
+        "overdue": overdue, "notified": notified,
+    }
 
 
 class Scheduler:
@@ -359,41 +554,73 @@ class Scheduler:
         self._database = ""
         self.last_tick = ""
         self.last_error = ""
+        self.last_run_count = 0
+        self.recovery: dict[str, Any] | None = None
 
-    def start(self, database: str) -> None:
+    def start(self, database: str, *, recover: bool = True) -> None:
         if self._thread and self._thread.is_alive():
             return
         self._database = database
         self._stop.clear()
+        if recover and database:
+            try:
+                self.recovery = recover_after_restart(database)
+            except Exception as exc:  # noqa: BLE001 - recovery must never block server start
+                self.last_error = mask_error(exc, fallback="recovery failed")[:MAX_ERROR_CHARS]
         self._thread = threading.Thread(target=self._loop, name="garbage-monitors", daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, *, timeout: float = 2.0) -> None:
         self._stop.set()
+        thread = self._thread
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout)
 
-    def tick(self) -> int:
+    def tick(self, *, limit: int | None = None) -> int:
+        cap = MAX_RUNS_PER_TICK if limit is None else max(0, int(limit))
         ran = 0
-        for monitor_id in due_monitors(self._database):
+        for monitor_id in due_monitors(self._database, limit=cap):
             if self._stop.is_set():
                 break
             try:
                 run_monitor(self._database, monitor_id, trigger="schedule")
                 ran += 1
-            except Exception as exc:  # noqa: BLE001
-                self.last_error = str(exc)[:300]
+            except Exception as exc:  # noqa: BLE001 - one bad monitor must not starve the others
+                self.last_error = mask_error(exc, fallback="scheduled run failed")[:MAX_ERROR_CHARS]
+        self.last_run_count = ran
         self.last_tick = utc_now()
+        self._heartbeat()
         return ran
+
+    def _heartbeat(self) -> None:
+        if not self._database:
+            return
+        try:
+            with _connection(self._database) as connection:
+                _save(connection, "monitoring.scheduler_last_tick", self.last_tick)
+        except sqlite3.Error as exc:
+            self.last_error = mask_error(exc, fallback="scheduler heartbeat failed")[:MAX_ERROR_CHARS]
 
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
                 self.tick()
             except Exception as exc:  # noqa: BLE001 - keep the loop alive
-                self.last_error = str(exc)[:300]
+                self.last_error = mask_error(exc, fallback="scheduler tick failed")[:MAX_ERROR_CHARS]
             self._stop.wait(TICK_SECONDS)
 
-    def status(self) -> dict[str, Any]:
-        return {"running": bool(self._thread and self._thread.is_alive()), "last_tick": self.last_tick, "tick_seconds": TICK_SECONDS, "last_error": self.last_error}
+    def status(self, database: str | None = None) -> dict[str, Any]:
+        db = database or self._database
+        return {
+            "running": bool(self._thread and self._thread.is_alive()),
+            "last_tick": self.last_tick or _setting(db, "monitoring.scheduler_last_tick"),
+            "tick_seconds": TICK_SECONDS,
+            "last_error": self.last_error,
+            "runs_last_tick": self.last_run_count,
+            "overdue": len(due_monitors(db)) if db else 0,
+            "max_runs_per_tick": MAX_RUNS_PER_TICK,
+            "recovered_at": _setting(db, "monitoring.scheduler_recovered_at") or None,
+        }
 
 
 SCHEDULER = Scheduler()
