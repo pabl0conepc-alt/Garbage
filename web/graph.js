@@ -82,6 +82,24 @@
     );
   }
 
+  /* Trailing debounce with an explicit cancel(), used for interactions that
+     would otherwise fire one API call / layout per keystroke or resize. */
+  function debounce(fn, wait) {
+    let timer = null;
+    const wrapped = (...args) => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        fn(...args);
+      }, wait);
+    };
+    wrapped.cancel = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+    };
+    return wrapped;
+  }
+
   function typeLayerClass(type) {
     return `layer-${TYPE_LAYER_CLASS[type] || "other"}`;
   }
@@ -107,6 +125,18 @@
   const CARD_LINE = 16;
   const CARD_SPREAD_X = 2;
   const CARD_SPREAD_Y = 1.7;
+
+  /* The API already caps a payload at 5,000 entities / 15,000 relationships.
+     These are the browser's own drawing caps: the full graph stays in memory
+     for layout, exports, minimap and search, while the SVG only holds what
+     the viewport can show. Nodes outside the box are culled before the caps
+     are applied, so zooming in always shows the local detail. */
+  const MAX_DRAWN_NODES = 1200;
+  const MAX_DRAWN_EDGES = 4000;
+  const CULL_MARGIN = 260; // world units kept alive around the viewport
+  const VIEW_REFRESH_MS = 90; // minimum interval between viewport culls
+  const LAYOUT_DEBOUNCE_MS = 120;
+  const MAX_MINIMAP_NODES = 1500;
 
   function wrap(text, width = 34, limit = 10) {
     const lines = [];
@@ -157,8 +187,12 @@
     let viewport = { x: 0, y: 0, zoom: 1 };
     let panning = null;
     let dragging = null;
-    let searchTimer = null;
     let requestToken = 0;
+    let layoutToken = 0;
+    let layoutTimer = null;
+    let renderCap = null;
+    let cullFrame = 0;
+    let lastCull = 0;
     let colorMode = "type";
     let pathIds = new Set();
     let pathEdgeIds = new Set();
@@ -181,6 +215,130 @@
     const tools = G.graphTools;
     const history = new tools.ViewHistory();
     const enrichment = new Map();
+
+    /* One status line carries both cuts: the backend's payload limit and the
+       browser's drawing cap. Updating it on every cull would spam a live
+       region, so only a real text change is written. */
+    function updateTruncationNotice() {
+      const parts = [];
+      const cut = graph.truncated;
+      if (cut) {
+        parts.push(
+          `Mostrando as ${cut.nodes_shown} entidades mais conectadas de ${cut.nodes_total} e ${cut.edges_shown} de ${cut.edges_total} relacionamentos. Filtre por tipo ou pesquise para ver o restante.`,
+        );
+      }
+      if (renderCap) {
+        const bits = [];
+        if (renderCap.nodes) bits.push(`${renderCap.nodes.shown} de ${renderCap.nodes.total} entidades`);
+        if (renderCap.edges) bits.push(`${renderCap.edges.shown} de ${renderCap.edges.total} ligações`);
+        if (bits.length) {
+          parts.push(`Por desempenho, o desenho mostra apenas ${bits.join(" e ")} nesta ampliação. Aproxime, filtre ou pesquise para ver o restante.`);
+        }
+      }
+      const message = parts.join(" ");
+      if (truncatedNotice.textContent !== message) truncatedNotice.textContent = message;
+      truncatedNotice.hidden = !message;
+    }
+
+    /* cancelLayout drops a queued layout and invalidates one already
+       started: the layouts check isCancelled() between expensive steps. */
+    function cancelLayout() {
+      if (layoutTimer !== null) window.clearTimeout(layoutTimer);
+      layoutTimer = null;
+      layoutToken += 1;
+    }
+
+    function scheduleLayout() {
+      if (layoutTimer !== null) window.clearTimeout(layoutTimer);
+      layoutTimer = window.setTimeout(() => {
+        layoutTimer = null;
+        layoutNodes();
+        fit();
+        render();
+      }, LAYOUT_DEBOUNCE_MS);
+    }
+
+    /* Viewport in world coordinates, padded so cards close to an edge keep
+       their DOM nodes (and edge paths) while the user pans by a few pixels. */
+    function viewportBounds() {
+      const rect = canvas.getBoundingClientRect();
+      const width = rect.width || 960;
+      const height = rect.height || 620;
+      return {
+        minX: (-viewport.x - CULL_MARGIN) / viewport.zoom,
+        minY: (-viewport.y - CULL_MARGIN) / viewport.zoom,
+        maxX: (width - viewport.x + CULL_MARGIN) / viewport.zoom,
+        maxY: (height - viewport.y + CULL_MARGIN) / viewport.zoom,
+      };
+    }
+
+    /* The minimap only needs a silhouette; sampling keeps it cheap on the
+       largest payloads while selected nodes are always kept. */
+    function sampleNodes(source) {
+      const step = Math.max(1, Math.ceil(source.length / MAX_MINIMAP_NODES));
+      const sampled = step === 1 ? source.slice() : source.filter((_, index) => index % step === 0);
+      const sampledIds = new Set(sampled.map((node) => node.id));
+      const byId = new Map(source.map((node) => [node.id, node]));
+      for (const id of selection) {
+        const node = byId.get(id);
+        if (node && !sampledIds.has(id)) {
+          sampled.push(node);
+          sampledIds.add(id);
+        }
+      }
+      return sampled;
+    }
+
+    function drawnSubgraph(full) {
+      const candidate = visibleNodeSet();
+      const fullNodes = nodes.filter((node) => candidate.has(node.id));
+      const fullEdges = edges.filter((edge) => candidate.has(edge.source_entity_id) && candidate.has(edge.target_entity_id));
+      if (full) return { visibleNodes: fullNodes, visibleEdges: fullEdges, fullNodes, fullEdges, cap: null };
+      const box = viewportBounds();
+      let drawnNodes = fullNodes.filter((node) => {
+        const size = cardSize(node);
+        return node.x + size.w / 2 >= box.minX && node.x - size.w / 2 <= box.maxX
+          && node.y + size.h / 2 >= box.minY && node.y - size.h / 2 <= box.maxY;
+      });
+      const inView = drawnNodes.length;
+      let cap = null;
+      if (drawnNodes.length > MAX_DRAWN_NODES) {
+        drawnNodes = [...drawnNodes]
+          .sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id))
+          .slice(0, MAX_DRAWN_NODES);
+        cap = { nodes: { shown: drawnNodes.length, total: inView } };
+      }
+      const kept = new Set(drawnNodes.map((node) => node.id));
+      let drawnEdges = fullEdges.filter((edge) => kept.has(edge.source_entity_id) && kept.has(edge.target_entity_id));
+      const inViewEdges = drawnEdges.length;
+      if (drawnEdges.length > MAX_DRAWN_EDGES) {
+        const rank = (edge) => (pathEdgeIds.has(edge.id)
+          ? 2
+          : hoverId && (edge.source_entity_id === hoverId || edge.target_entity_id === hoverId) ? 1 : 0);
+        drawnEdges = [...drawnEdges].sort((a, b) => rank(b) - rank(a)).slice(0, MAX_DRAWN_EDGES);
+        cap = { ...(cap || {}), edges: { shown: drawnEdges.length, total: inViewEdges } };
+      }
+      return { visibleNodes: drawnNodes, visibleEdges: drawnEdges, fullNodes, fullEdges, cap };
+    }
+
+    /* Pan/zoom only moves a transform normally. Culling is deferred to one
+       animation frame and rate limited, so a wheel burst does not rebuild
+       the SVG dozens of times. Dragging a card owns a pointer capture on its
+       own group, so it must not be replaced mid-gesture. */
+    function scheduleCull() {
+      if (layout === "categories" || viewMode !== "graph" || dragging || marquee || cullFrame) return;
+      cullFrame = window.requestAnimationFrame(() => {
+        cullFrame = 0;
+        if (layout === "categories" || viewMode !== "graph" || dragging || marquee) return;
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        if (now - lastCull < VIEW_REFRESH_MS) {
+          scheduleCull();
+          return;
+        }
+        lastCull = now;
+        renderLayers();
+      });
+    }
 
     const canvas = el("div", { class: "graph-canvas", tabindex: "0" });
     const svg = svgEl("svg", {
@@ -486,6 +644,9 @@
     async function loadGraph(options = {}) {
       const previous = options.keepPositions ? new Map(nodes.map((node) => [node.id, { x: node.x, y: node.y }])) : null;
       const token = ++requestToken;
+      cancelLayout();
+      renderCap = null;
+      updateTruncationNotice();
       canvas.classList.add("is-loading");
       const parameters = new URLSearchParams();
       if (investigationId) parameters.set("investigation_id", investigationId);
@@ -495,11 +656,7 @@
         const data = await api(`/api/graph?${parameters}`);
         if (token !== requestToken) return;
         graph = data;
-        const cut = data.truncated;
-        truncatedNotice.hidden = !cut;
-        truncatedNotice.textContent = cut
-          ? `Mostrando as ${cut.nodes_shown} entidades mais conectadas de ${cut.nodes_total} e ${cut.edges_shown} de ${cut.edges_total} relacionamentos. Filtre por tipo ou pesquise para ver o restante.`
-          : "";
+        updateTruncationNotice();
         nodes = data.nodes.map((node) => ({ ...node, degree: 0 }));
         const byId = new Map(nodes.map((node) => [node.id, node]));
         edges = data.edges.filter(
@@ -560,6 +717,7 @@
 
     function layoutNodes() {
       if (!nodes.length) return;
+      const token = ++layoutToken;
       const width = Math.max(640, canvas.clientWidth || 960);
       const height = Math.max(480, canvas.clientHeight || 620);
       (G.graphLayouts[layout] || G.graphLayouts.force).run(nodes, edges, {
@@ -567,7 +725,9 @@
         height,
         rootId: selectedId,
         analytics: graph.analytics,
+        isCancelled: () => token !== layoutToken,
       });
+      if (G.graphLayoutEnsurePositions) G.graphLayoutEnsurePositions(nodes);
       const centerX = nodes.reduce((sum, node) => sum + node.x, 0) / nodes.length;
       const centerY = nodes.reduce((sum, node) => sum + node.y, 0) / nodes.length;
       for (const node of nodes) {
@@ -808,10 +968,11 @@
         const neighbors = new Set([focusedId]);
         let frontier = [focusedId];
         for (let hop = 0; hop < focusDepth; hop += 1) {
+          const frontierSet = new Set(frontier);
           const next = [];
           for (const edge of graph.edges) {
             for (const [from, to] of [[edge.source_entity_id, edge.target_entity_id], [edge.target_entity_id, edge.source_entity_id]]) {
-              if (frontier.includes(from) && !neighbors.has(to)) {
+              if (frontierSet.has(from) && !neighbors.has(to)) {
                 neighbors.add(to);
                 next.push(to);
               }
@@ -824,12 +985,13 @@
       return set;
     }
 
-    function applyTransform() {
+    function applyTransform(schedule = true) {
       view.setAttribute(
         "transform",
         `translate(${viewport.x} ${viewport.y}) scale(${viewport.zoom})`,
       );
       map.setViewport(viewport, canvas.getBoundingClientRect());
+      if (schedule) scheduleCull();
     }
 
     function nodeColor(node) {
@@ -1212,7 +1374,9 @@
       );
     }
 
-    /* Standalone SVG of what is on screen, with computed styles inlined. */
+    /* Standalone SVG of what is on screen, with computed styles inlined.
+       The live layers are viewport-culled, so exports temporarily draw the
+       whole visible subgraph and restore the culled drawing afterwards. */
     function buildExportSvg() {
       const { shown } = visibleSubgraph();
       if (!shown.length) {
@@ -1223,6 +1387,16 @@
         hoverId = null;
         render();
       }
+      if (layout === "categories") return serializeVisibleSvg(shown);
+      renderLayers(true);
+      try {
+        return serializeVisibleSvg(shown);
+      } finally {
+        renderLayers();
+      }
+    }
+
+    function serializeVisibleSvg(shown) {
       const margin = 60;
       const box = layout === "categories" && scene ? scene.bounds : null;
       const minX = box ? box.minX : Math.min(...shown.map((node) => node.x)) - margin;
@@ -1536,7 +1710,7 @@
     }
 
     function render() {
-      applyTransform();
+      applyTransform(false);
       renderGroupToggle();
       shell.classList.toggle("is-scene", layout === "categories");
       if (layout === "categories") {
@@ -1546,16 +1720,30 @@
         hiddenButton.hidden = hidden.size === 0;
         hiddenButton.textContent = `Ocultas (${hidden.size}) · mostrar`;
         syncHistoryButtons();
+        renderCap = null;
+        updateTruncationNotice();
         if (scene) renderSceneDetail();
         else renderInspector();
         return;
       }
-      const visible = visibleNodeSet();
-      const visibleNodes = nodes.filter((node) => visible.has(node.id));
-      const visibleEdges = edges.filter(
-        (edge) =>
-          visible.has(edge.source_entity_id) && visible.has(edge.target_entity_id),
-      );
+      renderLayers();
+      canvas.classList.toggle("is-empty", nodes.length === 0);
+      legendHost.replaceChildren(legend());
+      renderLayoutList();
+      hiddenButton.hidden = hidden.size === 0;
+      hiddenButton.textContent = `Ocultas (${hidden.size}) · mostrar`;
+      syncHistoryButtons();
+      renderInspector();
+    }
+
+    /* Only the drawn layers are rebuilt on a viewport cull: the inspector,
+       dock, legend and minimap come from the full graph and stay untouched. */
+    function renderLayers(full = false) {
+      const { visibleNodes, visibleEdges, fullNodes, cap } = drawnSubgraph(full);
+      const drawnIds = new Set(visibleNodes.map((node) => node.id));
+      if (hoverId && !drawnIds.has(hoverId)) hoverId = null;
+      renderCap = full ? renderCap : cap;
+      updateTruncationNotice();
       edgeLayer.replaceChildren();
       nodeLayer.replaceChildren();
       labelLayer.replaceChildren();
@@ -1672,14 +1860,8 @@
         nodeLayer.append(group);
       }
       canvas.classList.toggle("is-empty", nodes.length === 0);
-      legendHost.replaceChildren(legend());
-      renderLayoutList();
-      hiddenButton.hidden = hidden.size === 0;
-      hiddenButton.textContent = `Ocultas (${hidden.size}) · mostrar`;
-      syncHistoryButtons();
-      map.update(visibleNodes, selection);
+      map.update(sampleNodes(fullNodes), selection);
       map.setViewport(viewport, canvas.getBoundingClientRect());
-      renderInspector();
     }
 
     /* Hover only changes classes: rebuilding every element on each
@@ -2345,6 +2527,8 @@
           selection = new Set();
           selectedId = null;
           render();
+        } else if (!clicked) {
+          scheduleCull();
         }
       }
     }
@@ -2461,17 +2645,15 @@
         activeCategory = null;
       }
       persistView();
-      layoutNodes();
-      fit();
-      render();
+      scheduleLayout();
     });
-    search.addEventListener("input", () => {
-      window.clearTimeout(searchTimer);
-      searchTimer = window.setTimeout(() => {
-        query = search.value;
-        loadGraph();
-      }, 260);
-    });
+    /* One request per pause, not one per keystroke: loadGraph already has a
+       request token, the debounce avoids the requests in the first place. */
+    const applySearch = debounce(() => {
+      query = search.value;
+      loadGraph();
+    }, 260);
+    search.addEventListener("input", applySearch);
 
     const shortcuts = [
       ["1–8", "Tipo de grafo"],
@@ -2530,7 +2712,17 @@
       }
     }
     window.addEventListener("garbage:graph", onAssistant);
-    G.cleanupFns.push(() => window.removeEventListener("garbage:graph", onAssistant));
+    const onResize = debounce(() => {
+      if (viewMode === "graph" && layout !== "categories") scheduleCull();
+    }, VIEW_REFRESH_MS);
+    window.addEventListener("resize", onResize);
+    G.cleanupFns.push(() => {
+      window.removeEventListener("garbage:graph", onAssistant);
+      window.removeEventListener("resize", onResize);
+      applySearch.cancel();
+      if (layoutTimer !== null) window.clearTimeout(layoutTimer);
+      if (cullFrame) window.cancelAnimationFrame(cullFrame);
+    });
 
     renderViewTabs();
     // From the search "+": the searched artifact roots the tree, the added box is opened.
