@@ -20,6 +20,9 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 from urllib.parse import urljoin, urlsplit
 
+from .offline_guard import assert_network_allowed as _assert_network_allowed
+from .offline_guard import egress_log as _egress_log
+
 DEFAULT_TIMEOUT_SECONDS = 10.0
 DEFAULT_MAX_BYTES = 2 * 1024 * 1024
 MAX_REDIRECTS = 3
@@ -225,7 +228,12 @@ def fetch(
     resolver: Resolver | None = None,
     connection_factory: ConnectionFactory | None = None,
 ) -> FetchResult:
-    """Perform one bounded request; raise NetworkPolicyError or NetworkError."""
+    """Perform one bounded request; raise NetworkPolicyError or NetworkError.
+
+    Offline mode (``offline_guard``) refuses the request before name
+    resolution. Each hop is reported to the local egress log by host only.
+    """
+    _assert_network_allowed("net.fetch")
     if method not in {"GET", "HEAD", "POST"}:
         raise NetworkPolicyError(f"method is not allowed: {method}")
     if max_bytes < 1 or max_bytes > 96 * 1024 * 1024:
@@ -251,6 +259,7 @@ def fetch(
         scheme, host, port, target = validate_url(
             current, allowed_hosts=allowed, allow_http=allow_http, allow_private=allow_private
         )
+        _egress_log("net.fetch", host, f"HTTP {method}")
         address = _resolve_public(host, port, resolver, allow_private)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -335,11 +344,14 @@ def tls_peer_certificate(
 
     The handshake is verified first. When verification fails, a second
     handshake without verification retrieves the certificate so it can be
-    analysed; the result records that it was not trusted.
+    analysed; the result records that it was not trusted. Offline mode refuses
+    the operation before name resolution.
     """
+    _assert_network_allowed("net.tls_peer_certificate")
     if port != 443:
         raise NetworkPolicyError("only port 443 is allowed for certificate retrieval")
     _, clean_host, _, _ = validate_url(f"https://{host}/")
+    _egress_log("net.tls_peer_certificate", clean_host, "TLS certificate retrieval")
     address = _resolve_public(clean_host, port, resolver or _system_resolver)
     started = time.monotonic()
 
