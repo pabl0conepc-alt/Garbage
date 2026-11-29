@@ -20,6 +20,7 @@ from .. import native
 from ..errors import ValidationError
 from ..intel import Connector, ConnectorContext, Finding, register_connector
 from ..net import NetworkError
+from ..offline_guard import assert_network_allowed as _assert_network_allowed
 from ..resolution import registrable_parts
 from . import intel_connectors
 
@@ -42,6 +43,11 @@ TLD_SWAPS = (
     "dev", "live", "store", "club", "me", "us", "cc", "com.br", "net.br", "br", "pt", "cn", "ru",
 )
 MAX_CHECKS = 160
+# Bounds for generated names and for the data returned by the public resolver.
+MAX_DOMAIN_LENGTH = 253
+MAX_NAME_LENGTH = 253
+MAX_GENERATED = 5000
+MAX_SERVERS = 4
 # Lookups in flight at once against the public resolver, and how long one may
 # take: a few names make the resolver wait on slow registries for 6 s or more,
 # and the whole check would wait for the slowest. Those count as unanswered.
@@ -138,7 +144,11 @@ def label_variants(label: str) -> tuple[list[tuple[int, str]], str]:
 
 def generate(domain: str) -> dict[str, Any]:
     """Every candidate for ``domain`` with its kind; nothing is resolved."""
+    if not isinstance(domain, str):
+        raise ValidationError("give a registrable domain such as example.com")
     domain = domain.strip().lower().rstrip(".")
+    if len(domain) > MAX_DOMAIN_LENGTH:
+        raise ValidationError(f"the domain exceeds {MAX_DOMAIN_LENGTH} characters")
     label, suffix = registrable_parts(domain)
     if not suffix or not _valid(label):
         raise ValidationError("give a registrable domain such as example.com")
@@ -154,6 +164,8 @@ def generate(domain: str) -> dict[str, Any]:
         if tld != suffix:
             best[f"{label}.{tld}"] = 12
     candidates = [{"domain": name, "kind": KINDS[kind]} for name, kind in sorted(best.items(), key=lambda item: (item[1], item[0]))]
+    # Already ordered by priority, so a cut keeps the most telling variants.
+    candidates = candidates[:MAX_GENERATED]
     return {"domain": f"{label}.{suffix}", "label": label, "suffix": suffix, "engine": engine, "candidates": candidates, "total": len(candidates)}
 
 
@@ -163,6 +175,9 @@ def _prioritised(candidates: list[dict[str, str]]) -> list[dict[str, str]]:
 
 
 def _exists(name: str) -> tuple[bool, list[str]]:
+    if not isinstance(name, str) or not name or len(name) > MAX_NAME_LENGTH or any(char.isspace() for char in name):
+        return False, []
+    _assert_network_allowed("connectors")
     data, _result = intel_connectors._get_json(
         f"{intel_connectors.DOH_URL}?name={quote(name, safe='')}&type=NS",
         hosts=intel_connectors.DOH_HOSTS,
@@ -175,11 +190,19 @@ def _exists(name: str) -> tuple[bool, list[str]]:
     # even with no answer for this record type (the SOA is then in Authority).
     if data.get("Status") != 0:
         return False, []
-    servers = [str(item.get("data", "")).rstrip(".") for item in data.get("Answer") or [] if isinstance(item, dict) and item.get("type") == 2]
-    return True, servers
+    answers = data.get("Answer") or []
+    servers = [
+        str(item.get("data", "")).rstrip(".")[:MAX_NAME_LENGTH]
+        for item in (answers if isinstance(answers, list) else [])[:100]
+        if isinstance(item, dict) and item.get("type") == 2
+    ]
+    return True, servers[:MAX_SERVERS]
 
 
 def _connector(context: ConnectorContext) -> list[Finding]:
+    # The resolver call is injectable; the guard is checked here, before any
+    # worker is started, and again in _exists for direct calls.
+    _assert_network_allowed("connectors")
     plan = generate(context.query_value)
     checks = _prioritised(plan["candidates"])[:MAX_CHECKS]
     names = [item["domain"] for item in checks]

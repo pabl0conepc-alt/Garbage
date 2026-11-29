@@ -15,11 +15,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..offline_guard import assert_network_allowed as _assert_network_allowed
+from ..offline_guard import egress_log as _egress_log
+
 
 FEED_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 CACHE_FORMAT = "garbage-cisa-kev-cache"
 MAX_FEED_BYTES = 10 * 1024 * 1024
 MAX_RECORDS = 10_000
+MAX_SEARCH_LENGTH = 200
 REQUEST_TIMEOUT_SECONDS = 10
 MIN_REFRESH_INTERVAL = timedelta(minutes=15)
 _CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}")
@@ -133,6 +137,8 @@ def parse_feed(
     etag: str | None = None,
     last_modified: str | None = None,
 ) -> dict[str, Any]:
+    if not isinstance(raw, bytes):
+        raise CisaKevError("CISA KEV response body must be bytes")
     if len(raw) > MAX_FEED_BYTES:
         raise CisaKevError("CISA KEV response exceeds the 10 MiB limit")
     try:
@@ -280,6 +286,8 @@ def read_cache(database: str | Path) -> dict[str, Any] | None:
         raise CisaKevError("refusing to read a symlink as the CISA KEV cache")
     if not path.exists():
         return None
+    if not path.is_file():
+        raise CisaKevError("the CISA KEV cache path is not a regular file")
     try:
         with path.open("rb") as source:
             raw = source.read(MAX_FEED_BYTES + 1)
@@ -360,6 +368,8 @@ def list_cached(
 ) -> dict[str, Any]:
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
         raise CisaKevError("limit must be between 1 and 100")
+    if not isinstance(search, str) or len(search) > MAX_SEARCH_LENGTH:
+        raise CisaKevError(f"search must be a string of at most {MAX_SEARCH_LENGTH} characters")
     snapshot = read_cache(database)
     if snapshot is None:
         raise CisaKevError("no CISA KEV cache; run an explicit refresh first")
@@ -413,6 +423,12 @@ def refresh_cisa_kev(
                     "items": cached["vulnerabilities"][:25],
                 }
 
+        # This connector uses urllib through an injectable opener, not
+        # net.fetch, so the guard must be applied here. Cached reads above
+        # stay available offline: only a request that would leave the
+        # machine is refused (fail-closed, with an egress record).
+        _assert_network_allowed("taxii_cti")
+        _egress_log("taxii_cti", urlsplit(FEED_URL).hostname or "", "CISA KEV refresh")
         headers = {
             "Accept": "application/json",
             "User-Agent": "GARBAGE local defensive metadata connector",
