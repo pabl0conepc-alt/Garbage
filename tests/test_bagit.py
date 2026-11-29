@@ -195,6 +195,16 @@ class BagItTests(unittest.TestCase):
         }
         self.assertEqual(after, self.original)
 
+    def test_create_refuses_filenames_that_break_manifest_lines(self):
+        # A newline in a filename would be written raw into manifest-*.txt,
+        # producing a bag that create_bag called valid but verify_bag rejects.
+        weird = self.source / "bad\nname.txt"
+        weird.write_bytes(b"payload")
+        with self.assertRaises(BagItError):
+            self.make_bag()
+        self.assertEqual(weird.read_bytes(), b"payload")
+        self.assertFalse((self.root / "bag").exists())
+
     def test_invalid_declaration_and_missing_manifest_are_reported(self):
         result = self.make_bag()
         bag = Path(result["bag_dir"])

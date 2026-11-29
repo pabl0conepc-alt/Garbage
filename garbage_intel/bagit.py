@@ -47,6 +47,10 @@ PAYLOAD_DIR = "data"
 DIGESTS: dict[str, Any] = {"sha256": hashlib.sha256, "sha512": hashlib.sha512}
 _CHUNK = 1024 * 1024
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# Paths are written one per line in manifests/fetch.txt. Tabs, CR and LF break
+# that line-oriented format, so they are unsafe in bag paths even though they
+# are legal characters in tag values and URLs (which use _CONTROL).
+_PATH_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _DRIVE = re.compile(r"^[A-Za-z]:")
 _ENCODED_TRAVERSAL = ("%2e", "%2f", "%5c", "%00")
 _INFO_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
@@ -69,7 +73,7 @@ def _validate_path_text(value: str, field: str) -> str:
     """Reject unsafe components; return the text unchanged."""
     if not isinstance(value, str) or not value:
         raise BagItError(f"{field}: empty path")
-    if _CONTROL.search(value):
+    if _PATH_CONTROL.search(value):
         raise BagItError(f"{field}: control characters are not allowed in a path")
     if "\\" in value:
         raise BagItError(f"{field}: BagIt paths must use '/' as separator")
