@@ -107,6 +107,7 @@ G.NAV = [
     bottom: true,
     items: [
       { view: "settings", label: "Configurações", tab: "Configurações", icon: "settings", module: "settings" },
+      { view: "ops", label: "Operações e auditoria", tab: "Operações", icon: "activity" },
     ],
   },
 ];

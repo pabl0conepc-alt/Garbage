@@ -12437,3 +12437,12 @@ body { background: transparent; }
   .sniper-source-list { grid-template-columns: 1fr; }
 }
 .sniper-filters .input { width: auto; flex: 0 1 220px; min-width: 0; }
+
+/* ------------------------------------------------------------------ */
+/* Operações e auditoria                                              */
+/* ------------------------------------------------------------------ */
+.ops-lead { margin: 0 0 18px; max-width: 82ch; color: var(--text-secondary); font-size: var(--text-sm); }
+.ops-preview-image { display: block; max-width: 100%; max-height: 420px; margin-top: 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-secondary); object-fit: contain; }
+.ops-hop-list { display: grid; gap: 6px; margin: 12px 0 0; padding-left: 22px; font-size: var(--text-sm); }
+.ops-hop-list li { display: flex; flex-wrap: wrap; gap: 4px 12px; overflow-wrap: anywhere; }
+.ops-hop-list code { overflow-wrap: anywhere; }

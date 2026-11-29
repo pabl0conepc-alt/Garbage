@@ -88,6 +88,26 @@ navigation entry without a working route is a defect.
 Register a view with `G.views.<name> = renderFunction` and add the route/nav in
 `app.js`. Import components from `window.GARBAGE`; do not create globals.
 
+### Backend features exposed in the web UI
+
+`web/views-ops.js` registers `G.views.ops` (`#/ops`, nav entry
+Configurações → Operações). It gives an entrypoint to API routes that already
+existed in `garbage_intel/api.py` but were unreachable from the interface:
+
+| Seção | Rotas da API | Uso |
+| --- | --- | --- |
+| Execuções em andamento | `GET /api/intel/runs`, `POST /api/intel/runs/{id}/cancel` | Cancelar uma consulta multifonte que ainda está rodando; os resultados já obtidos são preservados. |
+| Histórico de envios | `GET /api/investigations/{id}/pushes` | Ver por caso para qual plataforma CTI ele foi enviado, ID remoto, quantidade de objetos e link. |
+| Busca no catálogo ATT&CK | `GET /api/attack/search`, `GET /api/attack/techniques/{id}` | Procurar técnicas e objetos em todo o catálogo carregado e abrir o detalhe da técnica. |
+| Prévia de imagens | `GET /api/evidence?evidence_type=image`, `GET /api/evidence/{id}/preview` | Visualizar evidências de imagem armazenadas sem baixar o arquivo. |
+| Verificação ao vivo | `GET /api/intelligence/live-checks`, `GET /api/intelligence/live-checks/{id}` | Inspecionar status final, cadeia de redirecionamentos e captura de uma verificação salva. |
+
+Regras para novas telas: cada arquivo `web/views-*.js` precisa de uma tag
+`<script defer>` em `web/index.html` **e** de uma entrada em `_STATIC_FILES` em
+`garbage_intel/api.py` — sem isso o servidor local responde 404 e o CSP
+`script-src 'self'` impede qualquer carregamento alternativo. Mantenha o
+namespace `G`, o roteamento por hash e os componentes compartilhados.
+
 ### UI smoke testing
 
 A temporary jsdom harness is useful for route rendering:
