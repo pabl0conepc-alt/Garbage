@@ -83,10 +83,13 @@ time. This is why a page existing in navigation is not evidence of a backend:
 the registry state must be `enabled`.
 
 Current enabled capabilities include investigations, entities, relationships,
-board, graph, evidence, image intelligence, file intelligence, source manager,
-indicator engine, CISA KEV, reports, search, settings and the module manager.
-`nvd-connector`, `external-osint-connectors` and `media-forensics` remain
-explicitly `planned`.
+board, graph, evidence, image and file intelligence, source manager, indicator
+engine, CISA KEV, reports, global search, settings and the module manager, plus
+the multi-source orchestrator, NVD and external OSINT connectors, live checks,
+Sniper, transforms, entity resolution, ATT&CK, YARA, analytics, TAXII and Sigma,
+local plugins, monitors, GEOINT, CTI exchange/export and the AI assistant.
+`media-forensics` (OCR and video frames) is the capability still explicitly
+`planned`.
 
 ## 4. Security boundaries
 
@@ -169,15 +172,24 @@ never downloaded and a missing library simply selects the fallback.
 
 At this scale, SQLite plus the standard library is faster to verify, simpler to
 ship as a zipapp, and already supports the required transactions, foreign keys
-and concurrency for a single analyst. FTS5 availability was probed, but the
-search migration is not part of this change. A framework or distributed
-database would add dependencies without a measured need.
+and concurrency for a single analyst. FTS5 is used when SQLite provides it, with
+a `LIKE` fallback otherwise. A framework or distributed database would add
+dependencies without a measured need.
 
 ## 9. Known architectural gaps
 
-- Search uses `LIKE`, not FTS5; it is not ranked.
-- Reports have no PDF renderer.
-- No website/domain/IP collector exists, so no SSRF surface has been added.
-- No automation runner or plugin loader exists.
+- Search is BM25-ranked through the FTS5 `search_index` where available; the
+  `LIKE` fallback is unranked. Sniper reports have a dependency-free PDF
+  writer; other reports rely on the browser's print dialog.
+- Website, domain and IP reconnaissance exists as bounded connectors behind an
+  explicit target-contact switch; the SSRF checks live in `net.py`. TAXII 2.1
+  pulls, MISP/OpenCTI pushes and a configurable monitor webhook can write to
+  external services only after the analyst configures them.
+- Monitors run on a schedule in one background thread and local plugins are
+  approved by code digest and run in a separate process. There is no free-form
+  flow runner or plugin marketplace.
 - Native helpers have parity tests but no load/performance benchmark.
-- No authentication, TLS or multi-user isolation.
+- No authentication, TLS or multi-user isolation; the server binds loopback
+  only.
+- No OCR or video-frame analysis: `media-forensics` stays `planned`. Collection
+  of people, breach data or stealer logs is refused, not pending.

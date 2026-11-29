@@ -76,8 +76,8 @@ web assets, not the Python interpreter.
 
 ## Data locations
 
-- Database: `data/garbage.sqlite3` by default; override with `--database PATH`
-  or `GARBAGE_DATABASE`.
+- Database: `.garbage/intelligence.sqlite3` by default; override with
+  `--database PATH` or `GARBAGE_DATABASE`.
 - Evidence: a sibling directory managed by the application.
 - CISA KEV cache: `<database>.cisa-kev-cache.json`.
 - Relative paths resolve against the current working directory; the launchers
