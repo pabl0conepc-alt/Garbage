@@ -100,6 +100,7 @@ from .modules.yara_rules import (
 from .reporting import (
     render_csv_report,
     render_html_report,
+    render_json_report,
     render_markdown_report,
 )
 from .sources import (
@@ -665,7 +666,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         sections = parse_sections(_query_text(query, "sections", "")) if _query_text(query, "sections", "") else None
         report = build_report(self.database_path, match.group(1), sections)
         if file_format == "json":
-            body = json.dumps(report, ensure_ascii=False, indent=2)
+            body = render_json_report(report)
             content_type = "application/json; charset=utf-8"
             suffix = "json"
         elif file_format == "csv":
