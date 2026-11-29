@@ -42,6 +42,7 @@ from .modules.cisa_kev import (
 from .reporting import render_csv_report, render_html_report
 from .platform_support import runtime_diagnostics
 from .redaction import sanitize_log
+from .validation import existing_file, parse_integer
 
 
 _JSON_HELP = "print one JSON document to stdout; errors become JSON on stderr"
@@ -727,7 +728,9 @@ def main(argv: list[str] | None = None) -> int:
             _emit(result)
             return 0
         if args.command == "import":
-            input_path = args.input
+            input_path = existing_file(
+                args.input, "archive input", max_bytes=MAX_ARCHIVE_BYTES
+            )
             with input_path.open("rb") as source:
                 raw_archive = source.read(MAX_ARCHIVE_BYTES + 1)
             if len(raw_archive) > MAX_ARCHIVE_BYTES:
@@ -775,6 +778,7 @@ def main(argv: list[str] | None = None) -> int:
                         args.database, search=args.search, limit=args.limit
                     )
         elif args.command == "serve":
+            parse_integer(args.port, "port", minimum=0, maximum=65535)
             if json_mode:
                 _emit({"command": "serve", "port": args.port, "status": "starting"})
             serve(args.database, args.port)
@@ -782,6 +786,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "app":
             from .desktop import DesktopError, run as run_desktop
 
+            parse_integer(args.port, "port", minimum=0, maximum=65535)
             if json_mode:
                 _emit({"command": "app", "port": args.port, "status": "starting"})
             try:

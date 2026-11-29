@@ -59,6 +59,7 @@ from .redaction import mask_secrets, sanitize_log
 from .modules import sigma, taxii
 from . import assistant, cases, cti_platforms, custody, monitoring, plugins
 from .report_sections import parse_sections
+from .validation import parse_integer, require_string
 from .graph_io import import_graph
 from .graph_add import add_to_graph
 from .auto_pivot import expand as auto_pivot
@@ -243,32 +244,13 @@ def _query_int(
     if not raw:
         # Defaults come from the route itself and are always trusted.
         return default
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise ValidationError(f"{key} must be an integer") from exc
     if key == "limit":
         minimum = 1 if minimum is None else minimum
-        maximum = (
-            MAX_LIST_LIMIT if maximum is None else min(maximum, MAX_LIST_LIMIT)
-        )
+        maximum = MAX_LIST_LIMIT if maximum is None else min(maximum, MAX_LIST_LIMIT)
     elif key == "offset":
         minimum = 0 if minimum is None else minimum
-        maximum = (
-            MAX_LIST_OFFSET
-            if maximum is None
-            else min(maximum, MAX_LIST_OFFSET)
-        )
-    if minimum is not None and maximum is not None:
-        if not minimum <= value <= maximum:
-            raise ValidationError(
-                f"{key} must be between {minimum} and {maximum}"
-            )
-    elif minimum is not None and value < minimum:
-        raise ValidationError(f"{key} must be at least {minimum}")
-    elif maximum is not None and value > maximum:
-        raise ValidationError(f"{key} must be at most {maximum}")
-    return value
+        maximum = MAX_LIST_OFFSET if maximum is None else min(maximum, MAX_LIST_OFFSET)
+    return parse_integer(raw, key, minimum=minimum, maximum=maximum)
 
 
 def _query_bool(query: dict[str, list[str]], key: str) -> bool:
@@ -440,9 +422,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         value = payload.get(key)
         if value is None and not required:
             return None
-        if not isinstance(value, str):
-            raise ValidationError(f"{key} must be a string")
-        return value
+        return require_string(value, key, max_length=MAX_BODY_BYTES)
 
     def _module(self, module_id: str) -> None:
         with _connection(self.database_path) as connection:
