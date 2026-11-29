@@ -647,12 +647,29 @@ def _python_graph_metrics(
     }
 
 
+def _ascii_bytes(value: str, limit: int) -> bytes | None:
+    """Encode text for an ASCII-only Rust helper, or None to use Python.
+
+    Lossy encoding would silently change the string (for example ``"páypal"``
+    would become ``b"pypal"`` or replacement bytes), so the Rust result could
+    not match the Unicode-aware reference. Returning None makes callers fall
+    back instead.
+    """
+    try:
+        encoded = value.encode("ascii")
+    except UnicodeEncodeError:
+        return None
+    return encoded[:limit]
+
+
 def domain_distance(left: str, right: str, max_distance: int = 2) -> int | None:
     """Return native bounded edit distance, or None when Rust is unavailable."""
     if _RUST is None:
         return None
-    left_bytes = left.encode("utf-8", errors="ignore")[:253]
-    right_bytes = right.encode("utf-8", errors="ignore")[:253]
+    left_bytes = _ascii_bytes(left, 253)
+    right_bytes = _ascii_bytes(right, 253)
+    if left_bytes is None or right_bytes is None:
+        return None
     value = int(
         _RUST.gi_domain_distance(
             left_bytes,
@@ -669,7 +686,9 @@ def domain_skeleton(value: str) -> str | None:
     """Return native skeleton, or None when Rust is unavailable."""
     if _RUST is None:
         return None
-    payload = value.encode("utf-8", errors="ignore")[:253]
+    payload = _ascii_bytes(value, 253)
+    if payload is None:
+        return None
     output = ctypes.create_string_buffer(256)
     length = int(
         _RUST.gi_domain_skeleton(
@@ -1151,7 +1170,10 @@ def typosquat_variants(label: str) -> list[tuple[int, str]] | None:
     """(kind, candidate) pairs from the Rust engine, or None when not built."""
     if _RUST_TYPOSQUAT is None:
         return None
-    payload = label.encode("ascii", "ignore")
+    try:
+        payload = label.encode("ascii")
+    except UnicodeEncodeError:
+        return None  # the Python reference handles Unicode labels
     if not payload or len(payload) > 63:
         return []
     written = ctypes.c_size_t()
@@ -1162,6 +1184,10 @@ def typosquat_variants(label: str) -> list[tuple[int, str]] | None:
         if status == -2 and written.value > capacity:
             capacity = written.value
             continue
+        if status == -3:
+            # The label is not a DNS label; the Python reference rejects it
+            # with an empty list too, so keep that observable contract.
+            return []
         if status < 0:
             return None
         lines = buffer.raw[: written.value].decode("ascii").splitlines()

@@ -4,13 +4,21 @@
 //!
 //! The exported functions are pure and allocation-bounded. They never resolve
 //! DNS, open files, touch the network or execute input.
+//!
+//! The two similarity helpers operate on **ASCII bytes only** (DNS names are
+//! ASCII, punycode included). Non-ASCII input is rejected explicitly instead
+//! of being folded byte by byte: that would silently disagree with the
+//! Unicode-aware Python reference. A rejected input is reported to the caller,
+//! which can then use the fallback.
 
 use core::slice;
 
 pub mod signatures;
 pub mod typosquat;
 
-const MAX_INPUT: usize = 253;
+/// Maximum DNS name length accepted by the similarity helpers. The Python
+/// fallback applies the same bound before comparing strings.
+pub const MAX_DOMAIN_BYTES: usize = 253;
 const ABI_VERSION: u32 = 1;
 
 #[inline]
@@ -22,24 +30,37 @@ fn fold(byte: u8) -> u8 {
     }
 }
 
+/// Borrow a bounded, ASCII-only input.
+///
+/// Returns `None` for an oversized length, a null pointer with a non-empty
+/// length, or any non-ASCII byte. An empty input is valid even with a null
+/// pointer, since no byte is read.
 #[inline]
-fn bytes_at(pointer: *const u8, length: usize) -> Option<&'static [u8]> {
+fn ascii_at(pointer: *const u8, length: usize) -> Option<&'static [u8]> {
+    if length > MAX_DOMAIN_BYTES {
+        return None;
+    }
     if length == 0 {
         return Some(&[]);
     }
-    if pointer.is_null() || length > MAX_INPUT {
+    if pointer.is_null() {
         return None;
     }
     // SAFETY: the caller promises a readable buffer of `length` bytes. The
     // function only reads for the duration of the call and copies no pointers.
-    Some(unsafe { slice::from_raw_parts(pointer, length) })
+    let bytes = unsafe { slice::from_raw_parts(pointer, length) };
+    if bytes.iter().any(|byte| !byte.is_ascii()) {
+        return None;
+    }
+    Some(bytes)
 }
 
 /// Optimal-string-alignment Damerau-Levenshtein distance over ASCII bytes.
 ///
 /// Returns the distance, or `max_distance + 1` when it is certainly larger
-/// than the requested bound. Returns -1 for invalid pointers or oversized
-/// input.
+/// than the requested bound. Returns -1 for null pointers, inputs longer
+/// than [`MAX_DOMAIN_BYTES`], or non-ASCII bytes; callers can then use the
+/// Python fallback, which handles Unicode.
 #[no_mangle]
 pub extern "C" fn gi_domain_distance(
     left: *const u8,
@@ -48,15 +69,17 @@ pub extern "C" fn gi_domain_distance(
     right_length: usize,
     max_distance: u32,
 ) -> i32 {
-    let left = match bytes_at(left, left_length) {
+    let left = match ascii_at(left, left_length) {
         Some(value) => value,
         None => return -1,
     };
-    let right = match bytes_at(right, right_length) {
+    let right = match ascii_at(right, right_length) {
         Some(value) => value,
         None => return -1,
     };
-    let max_distance = max_distance.min(MAX_INPUT as u32) as usize;
+    // Distances cannot exceed MAX_DOMAIN_BYTES, so any larger bound behaves
+    // exactly like MAX_DOMAIN_BYTES and the early exit can never fire.
+    let max_distance = max_distance.min(MAX_DOMAIN_BYTES as u32) as usize;
     if left.len().abs_diff(right.len()) > max_distance {
         return (max_distance + 1) as i32;
     }
@@ -112,8 +135,9 @@ pub extern "C" fn gi_domain_distance(
 /// Writes a bounded skeleton that folds common digit substitutions and removes
 /// hyphens. This is a comparison aid, not a claim that two domains are related.
 ///
-/// Returns the skeleton length, -1 for invalid pointers, or -2 when the output
-/// buffer is too small.
+/// Returns the skeleton length, -1 for null pointers, oversized or non-ASCII
+/// input, or -2 when the output buffer is too small. The capacity is checked
+/// before writing, so a -2 leaves the output buffer untouched.
 #[no_mangle]
 pub extern "C" fn gi_domain_skeleton(
     input: *const u8,
@@ -121,20 +145,25 @@ pub extern "C" fn gi_domain_skeleton(
     output: *mut u8,
     output_capacity: usize,
 ) -> i32 {
-    let input = match bytes_at(input, input_length) {
+    let input = match ascii_at(input, input_length) {
         Some(value) => value,
         None => return -1,
     };
     if output.is_null() || output_capacity == 0 {
         return -1;
     }
+    // Hyphens are the only characters removed; folding is one-to-one, so the
+    // required size is known up front and no partial output can be written.
+    let needed = input.iter().filter(|&&byte| byte != b'-').count();
+    if needed > output_capacity {
+        return -2;
+    }
     let mut written = 0usize;
     for &raw in input {
-        let byte = fold(raw);
-        if byte == b'-' {
+        if raw == b'-' {
             continue;
         }
-        let folded = match byte {
+        let folded = match fold(raw) {
             b'0' => b'o',
             b'1' => b'l',
             b'3' => b'e',
@@ -144,10 +173,7 @@ pub extern "C" fn gi_domain_skeleton(
             b'9' => b'g',
             other => other,
         };
-        if written >= output_capacity {
-            return -2;
-        }
-        // SAFETY: `output` is non-null and `written < output_capacity`.
+        // SAFETY: `output` is non-null and `written < needed <= output_capacity`.
         unsafe {
             *output.add(written) = folded;
         }
@@ -178,5 +204,58 @@ mod tests {
         let mut output = [0u8; 32];
         let length = gi_domain_skeleton(b"pay-pa1.com".as_ptr(), 11, output.as_mut_ptr(), output.len());
         assert_eq!(&output[..length as usize], b"paypal.com");
+    }
+
+    #[test]
+    fn distance_matches_python_boundary_cases() {
+        // Same vectors as native.python_domain_distance / python_domain_skeleton.
+        let cases: &[(&[u8], &[u8], u32, i32)] = &[
+            (b"", b"", 0, 0),
+            (b"", b"abc", 3, 3),
+            (b"", b"abcd", 3, 4),
+            (b"ABC", b"abc", 0, 0),
+            (b"abcdef", b"abcdef", 0, 0),
+            (b"abcdef", b"abqdef", 0, 1),
+            (b"abcd", b"abdc", 1, 1),
+            (b"abcdef", b"badcfe", 6, 3),
+        ];
+        for &(left, right, bound, expected) in cases {
+            assert_eq!(
+                gi_domain_distance(left.as_ptr(), left.len(), right.as_ptr(), right.len(), bound),
+                expected,
+                "{left:?} vs {right:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn similarity_rejects_malformed_inputs() {
+        let probe = b"example.com";
+        let oversized = vec![b'a'; MAX_DOMAIN_BYTES + 1];
+        let non_ascii = b"caf\xc3\xa9";
+        assert_eq!(
+            gi_domain_distance(oversized.as_ptr(), oversized.len(), probe.as_ptr(), probe.len(), 2),
+            -1,
+        );
+        assert_eq!(
+            gi_domain_distance(probe.as_ptr(), probe.len(), non_ascii.as_ptr(), non_ascii.len(), 2),
+            -1,
+        );
+        assert_eq!(
+            gi_domain_distance(core::ptr::null(), 1, probe.as_ptr(), probe.len(), 2),
+            -1,
+        );
+        let mut output = [0u8; 32];
+        assert_eq!(gi_domain_skeleton(non_ascii.as_ptr(), non_ascii.len(), output.as_mut_ptr(), output.len()), -1);
+        assert_eq!(gi_domain_skeleton(probe.as_ptr(), probe.len(), core::ptr::null_mut(), output.len()), -1);
+        assert_eq!(gi_domain_skeleton(probe.as_ptr(), probe.len(), output.as_mut_ptr(), 0), -1);
+    }
+
+    #[test]
+    fn skeleton_checks_capacity_before_writing() {
+        let mut output = [0xA5u8; 32];
+        // "pay-pa1.com" needs 10 bytes; a smaller buffer must stay untouched.
+        assert_eq!(gi_domain_skeleton(b"pay-pa1.com".as_ptr(), 11, output.as_mut_ptr(), 9), -2);
+        assert!(output.iter().all(|&byte| byte == 0xA5));
     }
 }
