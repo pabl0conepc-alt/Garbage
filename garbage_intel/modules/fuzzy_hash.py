@@ -289,6 +289,7 @@ def similarity_digests(data: bytes) -> dict[str, Any]:
     native_result = native.fuzzy_digests(data)
     if native_result is not None:
         return native_result
+    native.fallback_notice("c_similarity_digests")
     if len(data) > PYTHON_FALLBACK_LIMIT:
         return {"tlsh": None, "ssdeep": None, "engine": "unavailable", "reason": "native-engine-required"}
     return {"tlsh": python_tlsh(data), "ssdeep": python_ssdeep(data), "engine": "python-fallback"}

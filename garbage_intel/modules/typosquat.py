@@ -133,6 +133,7 @@ def label_variants(label: str) -> tuple[list[tuple[int, str]], str]:
     native_result = native.typosquat_variants(label)
     if native_result is not None:
         return native_result, "rust"
+    native.fallback_notice("rust_typosquat")
     return python_variants(label), "python"
 
 

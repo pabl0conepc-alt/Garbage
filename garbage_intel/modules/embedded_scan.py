@@ -280,6 +280,7 @@ def scan_signatures(data: bytes, file_format: str = "") -> dict[str, Any]:
     native_result = native.signature_scan(data)
     engine = "rust-native"
     if native_result is None:
+        native.fallback_notice("rust_signature_scan")
         native_result = python_scan(data)
         engine = "python-fallback"
     raw, truncated = native_result
