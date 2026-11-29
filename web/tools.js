@@ -474,26 +474,31 @@
   async function copyText(text) {
     const value = String(text === null || text === undefined ? "" : text);
     try {
-      if (typeof navigator !== "undefined" && navigator.clipboard && window.isSecureContext) {
+      if (
+        typeof navigator !== "undefined" && navigator.clipboard &&
+        typeof window !== "undefined" && window.isSecureContext
+      ) {
         await navigator.clipboard.writeText(value);
         return true;
       }
     } catch {
       /* navegador sem permissão: tenta o caminho antigo abaixo */
     }
+    let area = null;
     try {
-      const area = document.createElement("textarea");
+      area = document.createElement("textarea");
       area.value = value;
       area.setAttribute("readonly", "");
       area.style.position = "fixed";
       area.style.opacity = "0";
       document.body.append(area);
       area.select();
-      const copied = document.execCommand("copy");
-      area.remove();
-      return Boolean(copied);
+      return Boolean(document.execCommand("copy"));
     } catch {
       return false;
+    } finally {
+      /* execCommand pode lançar: nunca deixe o textarea oculto no DOM. */
+      area?.remove();
     }
   }
 
@@ -803,6 +808,13 @@
       }
     }
 
+    function enableTools(enabled) {
+      filter.disabled = !enabled;
+      expandAll.disabled = !enabled;
+      collapseAll.disabled = !enabled;
+      copyAll.disabled = !enabled;
+    }
+
     function analyze(event) {
       if (event) event.preventDefault();
       try {
@@ -812,12 +824,13 @@
         treeHost.replaceChildren();
         status.textContent = "Nenhum JSON analisado.";
         messages.replaceChildren(G.inlineError(error.message));
+        enableTools(false);
         return;
       }
-      filter.disabled = false;
-      expandAll.disabled = false;
-      collapseAll.disabled = false;
-      copyAll.disabled = false;
+      /* Um documento novo começa sem filtro: um filtro antigo deixaria a
+         árvore vazia sem explicação ao carregar outro arquivo. */
+      filter.value = "";
+      enableTools(true);
       refresh();
     }
 
@@ -829,6 +842,7 @@
       treeHost.querySelectorAll("details.tool-json-node").forEach((node) => { node.open = false; });
     });
     copyAll.addEventListener("click", async () => {
+      if (parsed === null) return;
       const copied = await copyText(JSON.stringify(parsed, null, 2));
       if (G.toast) G.toast(copied ? "JSON copiado." : "Não foi possível copiar; selecione o texto manualmente.", copied ? "success" : "error");
     });
