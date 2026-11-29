@@ -8,6 +8,8 @@ from datetime import datetime
 from pathlib import Path
 
 from garbage_intel.macos_artifacts import (
+    ITEM_FLAGS,
+    STREAM_FLAGS,
     UNKNOWN_SUBSYSTEM,
     decode_flags,
     directory_changes,
@@ -239,13 +241,22 @@ class LogarchiveTests(unittest.TestCase):
 
 
 class FSEventsTests(unittest.TestCase):
+    def test_flag_values_follow_fsevents_header(self):
+        self.assertEqual(STREAM_FLAGS["RootChanged"], 0x00000020)
+        self.assertEqual(ITEM_FLAGS["ItemCreated"], 0x00000100)
+        self.assertEqual(ITEM_FLAGS["ItemRemoved"], 0x00000200)
+        self.assertEqual(ITEM_FLAGS["ItemIsFile"], 0x00010000)
+        self.assertEqual(ITEM_FLAGS["ItemIsDir"], 0x00020000)
+        self.assertEqual(ITEM_FLAGS["ItemIsHardlink"], 0x00100000)
+        self.assertEqual(ITEM_FLAGS["ItemCloned"], 0x00400000)
+
     def test_decodes_stream_and_item_flags_without_guessing_ambiguous_bits(self):
         self.assertEqual(
             decode_flags(0x00000031),
             ["MustScanSubDirs", "HistoryDone", "RootChanged"],
         )
         self.assertEqual(
-            decode_flags(0x00001031, file_events=True),
+            decode_flags(0x00010301, file_events=True),
             ["ItemCreated", "ItemRemoved", "ItemIsFile"],
         )
         self.assertEqual(
@@ -255,7 +266,7 @@ class FSEventsTests(unittest.TestCase):
             decode_flags("kFSEventStreamEventFlagItemRemoved, ItemIsDir"),
             ["ItemRemoved", "ItemIsDir"],
         )
-        self.assertEqual(decode_flags(["ItemRemoved", 0x2000]), ["ItemRemoved", "ItemIsDir"])
+        self.assertEqual(decode_flags(["ItemRemoved", 0x20000]), ["ItemRemoved", "ItemIsDir"])
 
     def test_json_dump_and_directory_changes(self):
         source = "\n".join(
@@ -272,7 +283,7 @@ class FSEventsTests(unittest.TestCase):
                     {
                         "eventId": 2,
                         "timestamp": "2025-02-03T10:11:13Z",
-                        "flags": 0x1020,
+                        "flags": 0x10200,
                         "path": "/Users/ana/Documents/Case/report.txt",
                     }
                 ),
@@ -317,7 +328,7 @@ class FSEventsTests(unittest.TestCase):
     def test_text_dump_supports_full_and_short_records(self):
         source = "\n".join(
             [
-                "5 | 2025-02-03T10:11:16Z | 0x2020 | /Users/ana/Documents/Case/Archive",
+                "5 | 2025-02-03T10:11:16Z | 0x20200 | /Users/ana/Documents/Case/Archive",
                 "2025-02-03T10:11:17Z | ItemRemoved|ItemIsDir | /Users/ana/Documents/Case/Empty",
                 "unreadable",
             ]
@@ -335,7 +346,7 @@ class FSEventsTests(unittest.TestCase):
     def test_explicit_directory_flag_and_sorting_of_missing_timestamps(self):
         events = [
             {"path": "/case/later", "is_dir": True, "flag_names": [], "timestamp": None},
-            {"path": "/case/dir", "is_dir": True, "flags": 0x2020, "flag_names": ["ItemRemoved", "ItemIsDir"], "timestamp": "2025-02-03T10:11:12Z"},
+            {"path": "/case/dir", "is_dir": True, "flags": 0x20200, "flag_names": ["ItemRemoved", "ItemIsDir"], "timestamp": "2025-02-03T10:11:12Z"},
             {"path": "/case/file.txt", "is_dir": False, "flag_names": ["ItemRemoved"]},
             {"is_dir": True, "flag_names": ["ItemCreated"]},
         ]

@@ -148,7 +148,10 @@ def _as_bytes(data: Any, name: str) -> bytes:
 def _in_window(value: int | None, start: int | None, end: int | None) -> bool:
     if value is None:
         return False
-    if start is not None and value < start:
+    if start is None:
+        # A boot with no known start cannot be assigned a timed record.
+        return False
+    if value < start:
         return False
     if end is not None and value > end:
         return False
@@ -360,10 +363,14 @@ def read_utmp_records(
             f"non-default record size {size}: fields are only decoded for the glibc x86-64 layout"
         )
     count = min(len(raw) // size, max_records)
-    for index in range(count):
-        offset = index * size
-        values = _UTMP_STRUCT.unpack_from(raw, offset)
-        result.records.append(_build_utmp_record(values, offset, kind, size))
+    if size == _UTMP_RECORD_SIZE:
+        for index in range(count):
+            offset = index * size
+            values = _UTMP_STRUCT.unpack_from(raw, offset)
+            result.records.append(_build_utmp_record(values, offset, kind, size))
+    # For a foreign ABI the stride is known, but the glibc field offsets are
+    # not: unpacking here would read past each record (or into the next one).
+    # Report the stride and leave records undecoded rather than guess fields.
     tail = len(raw) % size
     if tail:
         result.notes.append(f"{tail} trailing bytes are not a complete {size}-byte record")

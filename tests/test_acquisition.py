@@ -154,6 +154,25 @@ class PartitionTableTests(unittest.TestCase):
         self.assertEqual(len(table.entries), 1)
         self.assertIn("CRC mismatch", table.notes)
 
+    def test_g0005_gpt_header_size_beyond_the_92_byte_core(self):
+        raw = bytearray(gpt_bytes())
+        # A valid GPT may declare a header larger than the fixed core fields;
+        # its CRC then covers the whole declared span.
+        struct.pack_into("<I", raw, 512 + 12, 96)
+        struct.pack_into("<I", raw, 512 + 16, 0)
+        struct.pack_into(
+            "<I", raw, 512 + 16, zlib.crc32(bytes(raw[512 : 512 + 96])) & 0xFFFFFFFF
+        )
+        table = parse_partition_table(bytes(raw))
+        self.assertEqual(table.scheme, "gpt")
+        self.assertEqual(len(table.entries), 1)
+        self.assertNotIn("CRC mismatch", table.notes)
+
+        short = bytearray(gpt_bytes())
+        struct.pack_into("<I", short, 512 + 12, 4096)
+        with self.assertRaises(ValidationError):
+            parse_partition_table(bytes(short[:1200]))
+
     def test_g0005_unreadable_or_oversized_bytes_are_rejected(self):
         with self.assertRaises(ValidationError):
             parse_partition_table(b"\x00" * 512)

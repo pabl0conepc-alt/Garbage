@@ -20,12 +20,16 @@ def filetime(moment):
     return int((moment - EPOCH_1601).total_seconds() * 10_000_000)
 
 
-def make_chunk(records, *, first_id=None, last_id=None, magic=wa.EVTX_CHUNK_MAGIC):
+def make_chunk(records, *, first_id=None, last_id=None, first_number=None,
+               last_number=None, magic=wa.EVTX_CHUNK_MAGIC, last_record_offset=None):
     chunk = bytearray(wa.CHUNK_SIZE)
     chunk[0:8] = magic
     ids = [record[0] for record in records]
-    struct.pack_into("<Q", chunk, 8, (ids[0] if ids else 0) if first_id is None else first_id)
-    struct.pack_into("<Q", chunk, 16, (ids[-1] if ids else 0) if last_id is None else last_id)
+    struct.pack_into("<Q", chunk, 8, (ids[0] if ids else 0) if first_number is None else first_number)
+    struct.pack_into("<Q", chunk, 16, (ids[-1] if ids else 0) if last_number is None else last_number)
+    # EventRecordIDs live at 0x18/0x20; record numbers at 0x08/0x10.
+    struct.pack_into("<Q", chunk, 24, (ids[0] if ids else 0) if first_id is None else first_id)
+    struct.pack_into("<Q", chunk, 32, (ids[-1] if ids else 0) if last_id is None else last_id)
     struct.pack_into("<I", chunk, 40, 128)
     position = wa.CHUNK_HEADER_SIZE
     for record_id, timestamp, payload in records:
@@ -33,6 +37,7 @@ def make_chunk(records, *, first_id=None, last_id=None, magic=wa.EVTX_CHUNK_MAGI
         struct.pack_into("<IIQQ", chunk, position, wa.EVTX_RECORD_SIGNATURE, size, record_id, timestamp)
         chunk[position + wa.RECORD_HEADER_SIZE : position + size] = payload
         position += size
+    struct.pack_into("<I", chunk, 44, position if last_record_offset is None else last_record_offset)
     struct.pack_into("<I", chunk, 48, position)
     return bytes(chunk)
 
@@ -139,6 +144,25 @@ class RecordHeaderTests(unittest.TestCase):
         result = wa.extract_event_records(data)
         self.assertEqual(result["records"][0]["event_record_id"], 9)
         self.assertTrue(any("outside the chunk range" in note for note in result["notes"]))
+
+
+    def test_record_numbers_are_not_mistaken_for_event_record_ids(self):
+        stamp = filetime(datetime(2026, 1, 1, tzinfo=timezone.utc))
+        chunk = make_chunk([(100, stamp, b"")], first_number=1, last_number=1)
+        result = wa.extract_event_records(make_evtx([chunk]))
+        self.assertEqual(result["records"][0]["event_record_id"], 100)
+        self.assertFalse(any("outside the chunk range" in note for note in result["notes"]))
+
+    def test_last_record_offset_is_read_from_0x2c_not_free_space_offset(self):
+        stamp = filetime(datetime(2026, 1, 1, tzinfo=timezone.utc))
+        chunk = bytearray(make_chunk(
+            [(1, stamp, b"x"), (2, stamp, b"x")],
+            last_record_offset=wa.CHUNK_HEADER_SIZE + wa.RECORD_HEADER_SIZE + 1,
+        ))
+        struct.pack_into("<I", chunk, 48, 0xFFFFFFFF)  # free-space offset is not a record bound
+        result = wa.extract_event_records(make_evtx([bytes(chunk)]))
+        self.assertEqual([item["event_record_id"] for item in result["records"]], [1])
+        self.assertFalse(any("last record offset outside" in note for note in result["notes"]))
 
 
 class ChannelTests(unittest.TestCase):

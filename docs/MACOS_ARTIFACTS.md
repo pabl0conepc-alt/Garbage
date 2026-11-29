@@ -130,12 +130,12 @@ de `parse_log_export()`, com `format` igual a `"json"`, `"text"`, `"mixed"` ou
 `flags`, `flag_names`, `is_dir`, `inode`, `destination` e `raw`.
 
 `decode_flags()` usa as constantes públicas `STREAM_FLAGS`, `ITEM_FLAGS` e
-`FSEVENT_FLAGS`. Os quatro bits baixos são ambíguos em `FSEvents.h`: significam
-tanto flags de stream quanto flags de item. Eles são decodificados como **item**
-apenas quando `file_events=True`, quando algum bit de tipo de item
-(`ItemIsFile`, `ItemIsDir`, `ItemIsSymlink`, hardlinks) está presente ou quando
-um nome de flag de item é fornecido explicitamente; caso contrário são
-decodificados como flags de stream. Nomes retornados são canônicos e ordenados.
+`FSEVENT_FLAGS`, com os valores de bits da Apple (`FSEvents.h`): flags de stream
+ocupam o byte baixo e flags de item começam no bit 8. Um valor numérico é
+decodificado como **item** quando `file_events=True`, quando algum bit de tipo
+de item (`ItemIsFile`, `ItemIsDir`, `ItemIsSymlink`, hardlinks) está presente ou
+quando um nome de flag de item é fornecido explicitamente; caso contrário é
+decodificado como flags de stream. Nomes retornados são canônicos e ordenados.
 
 `directory_changes()` aceita o resultado de `parse_fsevents()` ou uma lista de
 eventos. Inclui somente eventos com `is_dir` explícito ou `ItemIsDir`, e com

@@ -43,9 +43,9 @@ UNKNOWN_SUBSYSTEM = "(unknown)"
 MAX_WARNINGS = 20
 DEFAULT_MAX_EVENTS = 100_000
 
-# FSEvents bit values from Apple's FSEvents.h. Stream-level and item-level
-# flags deliberately share the low four bits; they are distinguishable only
-# when file events were requested (or when an item-kind bit is present).
+# FSEvents bit values from Apple's FSEvents.h. Stream flags occupy the low
+# byte; item flags start at bit 8. Without an item-kind bit, a numeric value
+# alone does not say whether the dump used file-event semantics.
 STREAM_FLAGS: dict[str, int] = {
     "MustScanSubDirs": 0x00000001,
     "UserDropped": 0x00000002,
@@ -58,26 +58,26 @@ STREAM_FLAGS: dict[str, int] = {
 }
 
 ITEM_FLAGS: dict[str, int] = {
-    "ItemCreated": 0x00000010,
-    "ItemRemoved": 0x00000020,
-    "ItemInodeMetaMod": 0x00000040,
-    "ItemRenamed": 0x00000080,
-    "ItemModified": 0x00000100,
-    "ItemFinderInfoMod": 0x00000200,
-    "ItemChangeOwner": 0x00000400,
-    "ItemXattrMod": 0x00000800,
-    "ItemIsFile": 0x00001000,
-    "ItemIsDir": 0x00002000,
-    "ItemIsSymlink": 0x00004000,
-    "OwnEvent": 0x00008000,
-    "ItemIsHardlink": 0x00010000,
-    "ItemIsLastHardlink": 0x00020000,
+    "ItemCreated": 0x00000100,
+    "ItemRemoved": 0x00000200,
+    "ItemInodeMetaMod": 0x00000400,
+    "ItemRenamed": 0x00000800,
+    "ItemModified": 0x00001000,
+    "ItemFinderInfoMod": 0x00002000,
+    "ItemChangeOwner": 0x00004000,
+    "ItemXattrMod": 0x00008000,
+    "ItemIsFile": 0x00010000,
+    "ItemIsDir": 0x00020000,
+    "ItemIsSymlink": 0x00040000,
+    "OwnEvent": 0x00080000,
+    "ItemIsHardlink": 0x00100000,
+    "ItemIsLastHardlink": 0x00200000,
     "ItemCloned": 0x00400000,
 }
 
 FSEVENT_FLAGS: dict[str, int] = {**STREAM_FLAGS, **ITEM_FLAGS}
 
-_ITEM_MARKER_MASK = 0x0000F000 | 0x00030000
+_ITEM_MARKER_MASK = 0x00070000 | 0x00180000
 
 # Canonical order used both for flag rendering and for choosing one primary
 # action per directory event.
@@ -542,9 +542,9 @@ def _flag_token(token: str) -> str:
 def decode_flags(flags: Any, *, file_events: bool = False) -> list[str]:
     """Decode numeric, textual or list-style FSEvents flags into names.
 
-    The four low bits are shared by stream and item events. They are decoded
-    as item flags only when ``file_events`` is true, an item-kind bit is set,
-    or an item flag name was supplied explicitly.
+    Item flags are decoded when ``file_events`` is true, an item-kind bit is
+    set, or an item flag name was supplied explicitly; otherwise the numeric
+    value is decoded with the stream flag table.
     """
     numeric = 0
     tokens: list[str] = []

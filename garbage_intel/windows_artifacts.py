@@ -133,10 +133,13 @@ def _parse_chunk(data: bytes, base: int, index: int, remaining: int, notes: list
         notes.append(f"chunk {index}: invalid or truncated ElfChnk signature")
         return []
 
-    first_id = _u64(chunk, 8)
-    last_id = _u64(chunk, 16)
+    # ElfChnk fields: 0x08/0x10 hold record *numbers*, 0x18/0x20 the
+    # EventRecordIDs, 0x2C the last record data offset and 0x30 the free-space
+    # offset. Mixing them up produces false "record outside range" notes.
+    first_id = _u64(chunk, 24)
+    last_id = _u64(chunk, 32)
     chunk_header_size = _u32(chunk, 40)
-    last_record_offset = _u32(chunk, 48)
+    last_record_offset = _u32(chunk, 44)
     if chunk_header_size != 128:
         notes.append(f"chunk {index}: unexpected chunk header size {chunk_header_size}")
     limit = last_record_offset if CHUNK_HEADER_SIZE < last_record_offset <= len(chunk) else len(chunk)
