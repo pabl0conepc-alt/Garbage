@@ -1,0 +1,1906 @@
+"""Análise offline de SBOM, VEX, atestações e proveniência (área 14).
+
+Este módulo complementa :mod:`garbage_intel.sbom` (que já importa CycloneDX e
+SPDX — G-0651 a G-0653) com comparação, identificadores, licenças, VEX/VDR,
+atestações e proveniência. Nenhuma função abre socket, busca esquema remoto,
+executa código do artefato ou consulta pessoas: tudo é inferido apenas dos
+dados fornecidos pelo chamador.
+
+Limites explícitos:
+
+* presença de assinatura não implica confiança; ``verified`` significa apenas
+  que a assinatura DSSE confere com a chave pública **fornecida pelo operador**;
+* ausência de evidência em um pacote não prova que a etapa não ocorreu;
+* licenças desconhecidas nunca são classificadas como proibidas;
+* obrigações de licença são um resumo local, não parecer jurídico.
+
+As verificações criptográficas usam somente a biblioteca padrão: RSA
+PKCS#1 v1.5 com SHA-256 sobre o payload DSSE, com chave JWK ou PEM RSA.
+Outros algoritmos/kits retornam ``unverifiable`` em vez de falso positivo.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import copy
+import hashlib
+import hmac
+import re
+from dataclasses import dataclass, fields, is_dataclass
+from typing import Any, Iterator, Mapping, Sequence
+from urllib.parse import unquote
+
+from .errors import ValidationError
+from .sbom import SbomDocument, import_cyclonedx_json, import_cyclonedx_xml, import_spdx_json
+
+__all__ = [
+    # G-0654 / G-0655
+    "as_sbom_document",
+    "component_identity",
+    "component_label",
+    "compare_sboms",
+    "build_dependency_graph",
+    # G-0656 / G-0657 / G-0658
+    "find_unidentified_components",
+    "completeness",
+    "find_components_missing_metadata",
+    # G-0659 / G-0660 / G-0661
+    "normalize_identifier",
+    "component_identifiers",
+    "verify_component_hashes",
+    "find_multi_identifier_components",
+    # G-0662 / G-0663 / G-0664
+    "parse_license_expression",
+    "license_ids",
+    "check_license_policy",
+    "unknown_license_components",
+    "license_obligations",
+    "KNOWN_SPDX_IDS",
+    "LICENSE_OBLIGATIONS",
+    # G-0665 / G-0666 / G-0667
+    "import_cyclonedx_vex",
+    "associate_vex",
+    "import_cyclonedx_vdr",
+    "import_cyclonedx_attestations",
+    "SUPPORTED_CDX_DECLARATIONS",
+    # G-0668 / G-0669 / G-0670 / G-0671
+    "import_slsa_provenance",
+    "verify_provenance_subject",
+    "classify_provenance",
+    "verify_attestation_signature",
+    # G-0672 / G-0673 / G-0674 / G-0675
+    "import_intoto_attestation",
+    "compare_attestation_materials",
+    "find_unsubstantiated_build_steps",
+    "compare_build_release",
+]
+
+SbomError = ValidationError
+
+_MAX_DEPTH = 8
+_MAX_ITEMS = 2000
+_HASH_ALGORITHMS = {
+    "MD5": "md5",
+    "SHA1": "sha1",
+    "SHA-1": "sha1",
+    "SHA224": "sha224",
+    "SHA-224": "sha224",
+    "SHA256": "sha256",
+    "SHA-256": "sha256",
+    "SHA384": "sha384",
+    "SHA-384": "sha384",
+    "SHA512": "sha512",
+    "SHA-512": "sha512",
+    "SHA3-256": "sha3_256",
+    "SHA3-512": "sha3_512",
+    "BLAKE2B-256": "blake2b",
+    "BLAKE2B-512": "blake2b",
+}
+_DIGESTINFO_SHA256 = bytes.fromhex("3031300d060960864801650304020105000420")
+_COMPLETENESS_KEYS = frozenset({
+    "completeness", "completenessstatus", "cdx:sbom:completeness",
+    "sbom:completeness", "data:completeness",
+})
+_COMPLETENESS_VALUES = {
+    "complete": "complete", "yes": "complete", "true": "complete",
+    "incomplete": "incomplete", "partial": "incomplete", "false": "incomplete",
+    "unknown": "unknown", "unspecified": "unknown",
+}
+_SUPPORTED_CDX_DECLARATIONS = ("claim", "affirmation", "identity", "evidence", "target", "negative")
+SUPPORTED_CDX_DECLARATIONS = _SUPPORTED_CDX_DECLARATIONS
+
+# Tabela local e pequena: IDs SPDX comuns e obrigações resumidas. Não é uma
+# lista completa nem autoritativa; IDs fora dela ficam como "unrecognized".
+_KNOWN_IDS = (
+    "0BSD", "Apache-2.0", "Artistic-2.0", "BSD-2-Clause", "BSD-3-Clause",
+    "BSD-4-Clause", "BSL-1.0", "CC-BY-4.0", "CC-BY-SA-4.0", "CC0-1.0",
+    "EPL-2.0", "GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-only",
+    "GPL-3.0-or-later", "ISC", "LGPL-2.1-only", "LGPL-2.1-or-later",
+    "LGPL-3.0-only", "LGPL-3.0-or-later", "MIT", "MPL-2.0", "Unlicense",
+    "Zlib", "Python-2.0", "PostgreSQL", "OFL-1.1", "WTFPL", "EUPL-1.2",
+)
+KNOWN_SPDX_IDS = frozenset(_KNOWN_IDS)
+_NOTICE = "notice"
+_ATTRIBUTION = "attribution"
+_SOURCE = "source-disclosure"
+_COPYLEFT = "copyleft"
+_PATENT = "patent-grant"
+LICENSE_OBLIGATIONS: dict[str, tuple[str, ...]] = {
+    "MIT": (_NOTICE,),
+    "0BSD": (),
+    "ISC": (_NOTICE,),
+    "Zlib": (_NOTICE,),
+    "Unlicense": (),
+    "WTFPL": (),
+    "CC0-1.0": (),
+    "Apache-2.0": (_NOTICE, _ATTRIBUTION, _PATENT),
+    "BSD-2-Clause": (_NOTICE,),
+    "BSD-3-Clause": (_NOTICE,),
+    "BSD-4-Clause": (_NOTICE, _ATTRIBUTION),
+    "BSL-1.0": (_NOTICE,),
+    "Python-2.0": (_NOTICE, _ATTRIBUTION),
+    "PostgreSQL": (_NOTICE,),
+    "Artistic-2.0": (_NOTICE,),
+    "OFL-1.1": (_NOTICE,),
+    "CC-BY-4.0": (_NOTICE, _ATTRIBUTION),
+    "CC-BY-SA-4.0": (_NOTICE, _ATTRIBUTION, _COPYLEFT),
+    "EPL-2.0": (_NOTICE, _SOURCE, _COPYLEFT, _PATENT),
+    "MPL-2.0": (_NOTICE, _SOURCE, _COPYLEFT, _PATENT),
+    "LGPL-2.1-only": (_NOTICE, _SOURCE, _COPYLEFT),
+    "LGPL-2.1-or-later": (_NOTICE, _SOURCE, _COPYLEFT),
+    "LGPL-3.0-only": (_NOTICE, _SOURCE, _COPYLEFT),
+    "LGPL-3.0-or-later": (_NOTICE, _SOURCE, _COPYLEFT),
+    "GPL-2.0-only": (_NOTICE, _SOURCE, _COPYLEFT),
+    "GPL-2.0-or-later": (_NOTICE, _SOURCE, _COPYLEFT),
+    "GPL-3.0-only": (_NOTICE, _SOURCE, _COPYLEFT, _PATENT),
+    "GPL-3.0-or-later": (_NOTICE, _SOURCE, _COPYLEFT, _PATENT),
+    "EUPL-1.2": (_NOTICE, _SOURCE, _COPYLEFT, _PATENT),
+}
+
+
+# ---------------------------------------------------------------------------
+# Base comum
+# ---------------------------------------------------------------------------
+
+def _jsonable(value: Any) -> Any:
+    if is_dataclass(value) and not isinstance(value, type):
+        return {item.name: _jsonable(getattr(value, item.name)) for item in fields(value)}
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return [_jsonable(item) for item in sorted(value, key=str)]
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).hex()
+    return str(value)
+
+
+@dataclass(frozen=True)
+class _Record:
+    """Record com ``as_dict()`` serializável e determinístico."""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {item.name: _jsonable(getattr(self, item.name)) for item in fields(self)}
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _mapping(value: Any, label: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValidationError(f"{label} must be an object")
+    return dict(value)
+
+
+def _sequence(value: Any, label: str) -> list[Any]:
+    if value is None:
+        return []
+    if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, (list, tuple)):
+        raise ValidationError(f"{label} must be an array")
+    if len(value) > _MAX_ITEMS:
+        raise ValidationError(f"{label} exceeds {_MAX_ITEMS} items")
+    return list(value)
+
+
+def _texts(value: Any) -> tuple[str, ...]:
+    result: list[str] = []
+    if isinstance(value, str):
+        if value.strip():
+            result.append(value.strip())
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            result.extend(_texts(item))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            result.extend(_texts(item))
+    return tuple(dict.fromkeys(result))
+
+
+def _deep(value: Any) -> Any:
+    return copy.deepcopy(value)
+
+
+def as_sbom_document(value: Any) -> SbomDocument:
+    """Aceita ``SbomDocument`` ou um BOM CycloneDX/SPDX JSON cru."""
+    if isinstance(value, SbomDocument):
+        return value
+    if isinstance(value, Mapping):
+        if value.get("bomFormat") == "CycloneDX":
+            return import_cyclonedx_json(value)
+        if value.get("spdxVersion"):
+            return import_spdx_json(value)
+    raise ValidationError("expected an SbomDocument or a CycloneDX/SPDX JSON BOM")
+
+
+def component_label(component: Any) -> str:
+    name = _text(getattr(component, "name", ""))
+    version = _text(getattr(component, "version", ""))
+    return f"{name}@{version}" if version else name
+
+
+def component_identity(component: Any) -> str:
+    """Identidade estável **sem versão** para comparar SBOMs.
+
+    Usa a base do purl (tipo/namespace/nome), preservando a caixa; sem purl,
+    usa o nome exato. Qualificadores, subpath e versão não fazem parte da
+    identidade — suas mudanças são detectadas como atualização.
+    """
+    purl = _text(getattr(component, "purl", ""))
+    if purl.lower().startswith("pkg:"):
+        return normalize_identifier(purl).parts["identity"]
+    return component_label(component).rsplit("@", 1)[0]
+
+
+def _component_ref(component: Any) -> str:
+    extra = getattr(component, "extra", {})
+    for key in ("bom-ref", "SPDXID", "spdxId", "id"):
+        if isinstance(extra, Mapping) and _text(extra.get(key)):
+            return _text(extra[key])
+    purl = _text(getattr(component, "purl", ""))
+    return purl or component_label(component)
+
+
+def _component_references(component: Any) -> set[str]:
+    refs = {_component_ref(component), component_label(component), _text(getattr(component, "name", ""))}
+    purl = _text(getattr(component, "purl", ""))
+    if purl:
+        refs.add(purl)
+        refs.add(component_identity(component))
+    extra = getattr(component, "extra", {})
+    if isinstance(extra, Mapping):
+        for key in ("bom-ref", "SPDXID", "spdxId", "id", "cpe", "cpe23"):
+            value = _text(extra.get(key))
+            if value:
+                refs.add(value)
+        refs.update(_texts(extra.get("externalRefs")))
+    refs.discard("")
+    return refs
+
+
+def _find_artifact(artifacts: Mapping[str, Any], component: Any) -> Any:
+    for ref in sorted(_component_references(component), key=lambda item: (item != _component_ref(component), item)):
+        if ref in artifacts:
+            return artifacts[ref]
+    return None
+
+
+def _hash_algorithm(algorithm: Any) -> str | None:
+    key = _text(algorithm).upper().replace("_", "").replace(" ", "")
+    return _HASH_ALGORITHMS.get(key)
+
+
+def _digest_status(actual: bytes, declared: Any, algorithm: Any) -> tuple[str, str]:
+    name = _hash_algorithm(algorithm)
+    if not name:
+        return "unsupported", ""
+    try:
+        digest = hashlib.new(name, actual).hexdigest()
+    except (ValueError, TypeError):
+        return "unsupported", ""
+    expected = _text(declared).lower()
+    return ("match" if hmac.compare_digest(digest, expected) else "mismatch"), digest
+
+
+# ---------------------------------------------------------------------------
+# G-0654 — comparação de SBOMs
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ComponentChange(_Record):
+    identity: str
+    kind: str
+    before: Any
+    after: Any
+    changes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SbomDiff(_Record):
+    left: str
+    right: str
+    added: tuple[ComponentChange, ...]
+    removed: tuple[ComponentChange, ...]
+    updated: tuple[ComponentChange, ...]
+    unchanged: tuple[str, ...]
+
+    @property
+    def divergent(self) -> bool:
+        return bool(self.added or self.removed or self.updated)
+
+
+def _component_fields(component: Any) -> dict[str, Any]:
+    return {
+        "version": _text(getattr(component, "version", "")),
+        "purl": _text(getattr(component, "purl", "")),
+        "hashes": tuple(getattr(component, "hashes", ())),
+        "licenses": tuple(getattr(component, "licenses", ())),
+        "supplier": _text(getattr(component, "supplier", "")),
+    }
+
+
+def compare_sboms(left: Any, right: Any) -> SbomDiff:
+    """G-0654: componentes adicionados, removidos, atualizados e inalterados."""
+    first, second = as_sbom_document(left), as_sbom_document(right)
+    groups_left: dict[str, list[Any]] = {}
+    groups_right: dict[str, list[Any]] = {}
+    for component in first.components:
+        groups_left.setdefault(component_identity(component), []).append(component)
+    for component in second.components:
+        groups_right.setdefault(component_identity(component), []).append(component)
+
+    added: list[ComponentChange] = []
+    removed: list[ComponentChange] = []
+    updated: list[ComponentChange] = []
+    unchanged: list[str] = []
+    for identity in sorted(set(groups_left) | set(groups_right)):
+        before_list = sorted(groups_left.get(identity, []), key=component_label)
+        after_list = sorted(groups_right.get(identity, []), key=component_label)
+        for extra_component in before_list[len(after_list):]:
+            removed.append(ComponentChange(identity, "removed", extra_component, None, ()))
+        for extra_component in after_list[len(before_list):]:
+            added.append(ComponentChange(identity, "added", None, extra_component, ()))
+        for before, after in zip(before_list, after_list):
+            old, new = _component_fields(before), _component_fields(after)
+            changes = tuple(key for key in ("version", "purl", "hashes", "licenses", "supplier") if old[key] != new[key])
+            if changes:
+                updated.append(ComponentChange(identity, "updated", before, after, changes))
+            else:
+                unchanged.append(identity)
+    return SbomDiff(
+        left=first.name, right=second.name,
+        added=tuple(added), removed=tuple(removed), updated=tuple(updated), unchanged=tuple(unchanged),
+    )
+
+
+# ---------------------------------------------------------------------------
+# G-0655 — árvore de dependências transitivas
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class DependencyNode(_Record):
+    ref: str
+    label: str
+    children: tuple[str, ...]
+    parents: tuple[str, ...]
+    declared: bool
+
+
+@dataclass(frozen=True)
+class DependencyGraph(_Record):
+    roots: tuple[str, ...]
+    nodes: Mapping[str, DependencyNode]
+    cycles: tuple[tuple[str, ...], ...]
+    missing_refs: tuple[str, ...]
+
+    def transitive(self, ref: str) -> tuple[str, ...]:
+        """Todos os descendentes de ``ref``, sem repetição e sem travar em ciclos."""
+        seen: set[str] = set()
+        pending = list(self.nodes.get(ref, DependencyNode(ref, ref, (), (), False)).children)
+        while pending:
+            item = pending.pop(0)
+            if item in seen or item == ref:
+                continue
+            seen.add(item)
+            pending.extend(self.nodes.get(item, DependencyNode(item, item, (), (), False)).children)
+        return tuple(sorted(seen))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "roots": list(self.roots),
+            "nodes": {key: value.as_dict() for key, value in self.nodes.items()},
+            "cycles": [list(cycle) for cycle in self.cycles],
+            "missing_refs": list(self.missing_refs),
+        }
+
+
+def _relation_pairs(document: SbomDocument) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for entry in _sequence(document.extra.get("dependencies"), "dependencies"):
+        if not isinstance(entry, Mapping):
+            continue
+        source = _text(entry.get("ref"))
+        for target in _texts(entry.get("dependsOn")):
+            if source and target:
+                pairs.append((source, target))
+    for entry in _sequence(document.extra.get("relationships"), "relationships"):
+        if not isinstance(entry, Mapping):
+            continue
+        kind = _text(entry.get("relationshipType")).upper()
+        if kind not in {"DEPENDS_ON", "CONTAINS", "BUILD_DEPENDENCY_OF", "DEV_DEPENDENCY_OF"}:
+            continue
+        source = _text(entry.get("relatedSpdxElement")) if kind.endswith("_OF") else _text(entry.get("spdxElementId"))
+        target = _text(entry.get("spdxElementId")) if kind.endswith("_OF") else _text(entry.get("relatedSpdxElement"))
+        if source and target:
+            pairs.append((source, target))
+    for component in document.components:
+        parent = _text((component.extra or {}).get("parent_bom_ref"))
+        if parent:
+            pairs.append((parent, _component_ref(component)))
+    return pairs
+
+
+def build_dependency_graph(document: Any, root: str | None = None) -> DependencyGraph:
+    """G-0655: reconstrói a árvore a partir de relações declaradas no SBOM."""
+    doc = as_sbom_document(document)
+    labels: dict[str, str] = {}
+    for component in doc.components:
+        for ref in sorted(_component_references(component)):
+            labels.setdefault(ref, component_label(component) or ref)
+    component_refs = set(labels)
+    children: dict[str, set[str]] = {}
+    parents: dict[str, set[str]] = {}
+    missing: set[str] = set()
+    for source, target in _relation_pairs(doc):
+        labels.setdefault(source, source)
+        labels.setdefault(target, target)
+        children.setdefault(source, set()).add(target)
+        parents.setdefault(target, set()).add(source)
+        if target not in component_refs:
+            missing.add(target)
+    refs = sorted(labels)
+    for ref in refs:
+        children.setdefault(ref, set())
+        parents.setdefault(ref, set())
+    roots = sorted(ref for ref in refs if not parents[ref]) if root is None else ([root] if root in labels else [])
+    if root is not None and root not in labels:
+        raise ValidationError(f"unknown dependency root: {root}")
+
+    cycles: list[tuple[str, ...]] = []
+    state: dict[str, int] = {}
+    stack: list[str] = []
+
+    def visit(ref: str) -> None:
+        state[ref] = 1
+        stack.append(ref)
+        for child in sorted(children[ref]):
+            if state.get(child, 0) == 0:
+                visit(child)
+            elif state.get(child) == 1 and child in stack:
+                cycle = tuple(stack[stack.index(child):] + [child])
+                if cycle not in cycles:
+                    cycles.append(cycle)
+        stack.pop()
+        state[ref] = 2
+
+    for ref in refs:
+        if state.get(ref, 0) == 0:
+            visit(ref)
+    nodes = {
+        ref: DependencyNode(ref, labels[ref], tuple(sorted(children[ref])), tuple(sorted(parents[ref])), ref in component_refs)
+        for ref in refs
+    }
+    return DependencyGraph(tuple(roots), nodes, tuple(cycles), tuple(sorted(missing)))
+
+
+# ---------------------------------------------------------------------------
+# G-0656 / G-0657 / G-0658 — campos ausentes e completude
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ComponentIssue(_Record):
+    component: str
+    purl: str
+    reasons: tuple[str, ...]
+    detail: str
+
+
+def find_unidentified_components(document: Any) -> tuple[ComponentIssue, ...]:
+    """G-0656: componentes sem versão ou sem identificador de pacote."""
+    doc = as_sbom_document(document)
+    issues: list[ComponentIssue] = []
+    for component in doc.components:
+        reasons: list[str] = []
+        if not _text(getattr(component, "version", "")):
+            reasons.append("missing_version")
+        identifiers = component_identifiers(component)
+        package_ids = [item for item in identifiers if item.kind in {"purl", "cpe", "swid"}]
+        if not package_ids:
+            reasons.append("missing_package_identifier")
+        if reasons:
+            issues.append(ComponentIssue(
+                component=component_label(component), purl=_text(getattr(component, "purl", "")),
+                reasons=tuple(reasons), detail="; ".join(reasons),
+            ))
+    return tuple(issues)
+
+
+@dataclass(frozen=True)
+class Completeness(_Record):
+    status: str
+    source: str
+    raw: Any
+
+
+def _completeness_markers(node: Any, path: str = "") -> Iterator[tuple[str, Any]]:
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            name = str(key)
+            child = f"{path}.{name}" if path else name
+            if name.lower() in _COMPLETENESS_KEYS:
+                yield child, value
+            elif isinstance(value, Mapping) and name.lower() in {"name", "key", "property"}:
+                continue
+            if isinstance(value, (Mapping, list, tuple)) and path.count(".") < _MAX_DEPTH:
+                yield from _completeness_markers(value, child)
+        if any(str(key).lower() in {"name", "key", "property"} for key in node):
+            label = _text(node.get("name") or node.get("key") or node.get("property"))
+            if label.lower() in _COMPLETENESS_KEYS and "value" in node:
+                yield f"{path}.value" if path else "value", node["value"]
+    elif isinstance(node, (list, tuple)) and path.count(".") < _MAX_DEPTH:
+        for index, value in enumerate(node):
+            yield from _completeness_markers(value, f"{path}[{index}]")
+
+
+def completeness(document: Any) -> Completeness:
+    """G-0657: complete, incomplete ou unknown (padrão quando não declarado)."""
+    doc = as_sbom_document(document)
+    candidates: dict[str, Any] = {}
+    for path, value in _completeness_markers(doc.extra):
+        normalized = _text(value).lower()
+        if isinstance(value, bool):
+            normalized = "true" if value else "false"
+        if normalized in _COMPLETENESS_VALUES:
+            candidates[path] = _COMPLETENESS_VALUES[normalized]
+    if not candidates:
+        return Completeness("unknown", "", None)
+    statuses = set(candidates.values())
+    if len(statuses) > 1:
+        return Completeness("unknown", "conflicting declarations", _deep({key: str(value) for key, value in candidates.items()}))
+    path = sorted(candidates)[0]
+    return Completeness(candidates[path], path, _deep(doc.extra))
+
+
+def find_components_missing_metadata(
+    document: Any, require: Sequence[str] = ("supplier", "license", "hash")
+) -> tuple[ComponentIssue, ...]:
+    """G-0658: mostra componentes sem fornecedor, licença ou hash relevantes."""
+    wanted = tuple(dict.fromkeys(str(item).strip().lower() for item in require))
+    allowed = {"supplier", "license", "hash"}
+    unknown = [item for item in wanted if item not in allowed]
+    if unknown:
+        raise ValidationError(f"unsupported metadata fields: {', '.join(unknown)}")
+    doc = as_sbom_document(document)
+    issues: list[ComponentIssue] = []
+    for component in doc.components:
+        reasons = []
+        if "supplier" in wanted and not _text(getattr(component, "supplier", "")):
+            reasons.append("missing_supplier")
+        if "license" in wanted and not tuple(getattr(component, "licenses", ())):
+            reasons.append("missing_license")
+        if "hash" in wanted and not tuple(getattr(component, "hashes", ())):
+            reasons.append("missing_hash")
+        if reasons:
+            issues.append(ComponentIssue(
+                component=component_label(component), purl=_text(getattr(component, "purl", "")),
+                reasons=tuple(reasons), detail="; ".join(reasons),
+            ))
+    return tuple(issues)
+
+
+# ---------------------------------------------------------------------------
+# G-0659 — identificadores normalizados sem fusão
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Identifier(_Record):
+    kind: str
+    value: str
+    key: str
+    parts: Mapping[str, Any]
+
+
+def normalize_identifier(value: Any) -> Identifier:
+    """G-0659: normaliza purl/CPE/SWID mantendo caixa e forma distintos.
+
+    A chave canônica preserva caixa de namespace/nome/versão e a diferença
+    entre CPE 2.2 e 2.3; purl perde apenas a versão em ``parts["identity"]``.
+    """
+    text = _text(value)
+    if text.lower().startswith("pkg:"):
+        url, separator, qualifier_text = text.partition("?")
+        qualifiers: dict[str, str] = {}
+        if separator:
+            subpath = ""
+            if "#" in qualifier_text:
+                qualifier_text, _, subpath = qualifier_text.partition("#")
+            for item in qualifier_text.split("&"):
+                if not item:
+                    continue
+                key, equal, item_value = item.partition("=")
+                if equal:
+                    qualifiers[key.strip().lower()] = item_value.strip()
+        else:
+            subpath = ""
+            if "#" in url:
+                url, _, subpath = url.partition("#")
+        location = url[4:]
+        name_part, at, version = location.rpartition("@")
+        if not at:
+            name_part, version = location, ""
+        segments = name_part.split("/")
+        kind_type = segments[0].lower()
+        namespace = "/".join(segments[1:-1])
+        name = segments[-1] if segments else ""
+        base = "/".join(part for part in (kind_type, namespace, name) if part)
+        parts = {
+            "type": kind_type, "namespace": namespace, "name": name,
+            "identity": f"purl:{base}", "qualifiers": dict(sorted(qualifiers.items())),
+            "subpath": subpath,
+        }
+        return Identifier("purl", text, f"purl:{location}" + (f"?{qualifier_text}" if separator else ""), parts)
+    if text.lower().startswith("cpe:2.3:"):
+        fields_cpe = text.split(":")
+        return Identifier(
+            "cpe", text, f"cpe23:{'|'.join(fields_cpe[2:])}",
+            {"version": "2.3", "fields": fields_cpe[2:], "identity": f"cpe23:{'|'.join(fields_cpe[2:])}"},
+        )
+    if text.lower().startswith("cpe:/"):
+        return Identifier("cpe", text, f"cpe22:{text}", {"version": "2.2", "identity": f"cpe22:{text}"})
+    if text.lower().startswith("swid:"):
+        return Identifier("swid", text, f"swid:{text}", {"identity": f"swid:{text}"})
+    return Identifier("unknown", text, f"raw:{text}", {"identity": f"raw:{text}"})
+
+
+def normalize_swid(data: Mapping[str, Any]) -> Identifier:
+    """Normaliza uma tag SWID estruturada sem fundir tagId/name/versão."""
+    record = _mapping(data, "SWID tag")
+    tag_id = _text(record.get("tagId") or record.get("tagID") or record.get("id"))
+    name = _text(record.get("name"))
+    version = _text(record.get("version"))
+    tag_version = _text(record.get("tagVersion"))
+    if not any((tag_id, name, version, tag_version)):
+        return Identifier("swid", "", "swid:", {"identity": "swid:"})
+    values = (tag_id, name, version, tag_version)
+    key = "swid:" + "|".join(values)
+    return Identifier("swid", key[5:], key, {
+        "tagId": tag_id, "name": name, "version": version, "tagVersion": tag_version,
+        "identity": key,
+    })
+
+
+def component_identifiers(component: Any) -> tuple[Identifier, ...]:
+    """Coleta purl/CPE/SWID declarados, deduplicados pela chave canônica."""
+    found: dict[str, Identifier] = {}
+    candidates: list[Any] = [_text(getattr(component, "purl", ""))]
+    extra = getattr(component, "extra", {})
+    if isinstance(extra, Mapping):
+        for key in ("cpe", "cpe23", "swid", "swidTag"):
+            candidates.append(extra.get(key))
+        for ref in extra.get("externalRefs") or []:
+            if isinstance(ref, Mapping):
+                kind = _text(ref.get("referenceType")).lower()
+                if "cpe" in kind or "swid" in kind:
+                    candidates.append(ref.get("referenceLocator"))
+    for item in candidates:
+        if isinstance(item, Mapping):
+            identifier = normalize_swid(item)
+        elif isinstance(item, (list, tuple)):
+            for nested in item:
+                identifier = normalize_identifier(nested)
+                found.setdefault(identifier.key, identifier)
+            continue
+        else:
+            identifier = normalize_identifier(item)
+        if identifier.kind != "unknown" and identifier.value:
+            found.setdefault(identifier.key, identifier)
+    return tuple(found[key] for key in sorted(found))
+
+
+# ---------------------------------------------------------------------------
+# G-0660 — hashes declarados versus artefatos fornecidos
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class HashCheck(_Record):
+    component: str
+    algorithm: str
+    declared: str
+    actual: str
+    status: str
+
+
+def verify_component_hashes(document: Any, artifacts: Mapping[str, Any]) -> tuple[HashCheck, ...]:
+    """G-0660: confere hashes declarados com bytes fornecidos pelo operador.
+
+    ``artifacts`` mapeia rótulos do componente (purl, nome, ``nome@versão`` ou
+    bom-ref/SPDXID) para bytes (ou ``{"data": bytes}``).
+    """
+    doc = as_sbom_document(document)
+    if not isinstance(artifacts, Mapping):
+        raise ValidationError("artifacts must be a mapping of labels to bytes")
+    checks: list[HashCheck] = []
+    for component in doc.components:
+        artifact = _find_artifact(artifacts, component)
+        data = artifact.get("data") if isinstance(artifact, Mapping) else artifact
+        valid = isinstance(data, (bytes, bytearray, memoryview))
+        for algorithm, declared in getattr(component, "hashes", ()):
+            if not valid:
+                status, actual = "missing-artifact" if artifact is None else "invalid-artifact", ""
+            else:
+                status, actual = _digest_status(bytes(data), declared, algorithm)
+            checks.append(HashCheck(component_label(component), str(algorithm), str(declared), actual, status))
+    return tuple(checks)
+
+
+# ---------------------------------------------------------------------------
+# G-0661 — um componente, múltiplos identificadores
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class MultiIdentifier(_Record):
+    basis: str
+    identity: str
+    identifiers: tuple[Identifier, ...]
+    components: tuple[str, ...]
+    note: str
+
+
+@dataclass(frozen=True)
+class MultiIdentifierReport(_Record):
+    within: tuple[MultiIdentifier, ...]
+    across: tuple[MultiIdentifier, ...]
+
+
+def find_multi_identifier_components(document: Any) -> MultiIdentifierReport:
+    """G-0661: aponta aliases e declarações duplicadas com identificadores distintos."""
+    doc = as_sbom_document(document)
+    within: list[MultiIdentifier] = []
+    across: list[MultiIdentifier] = []
+    by_name: dict[tuple[str, str], list[Any]] = {}
+    by_digest: dict[tuple[str, str], list[Any]] = {}
+    for component in doc.components:
+        identifiers = component_identifiers(component)
+        if len({item.key for item in identifiers}) > 1:
+            within.append(MultiIdentifier(
+                "declared-aliases", component_identity(component), identifiers,
+                (component_label(component),), "aliases preserved separately; not fused",
+            ))
+        name_key = (_text(getattr(component, "name", "")).lower(), _text(getattr(component, "version", "")))
+        if name_key[0]:
+            by_name.setdefault(name_key, []).append(component)
+        for algorithm, digest in getattr(component, "hashes", ()):
+            by_digest.setdefault((str(algorithm).upper(), str(digest).lower()), []).append(component)
+
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    for basis, groups in (("name-version", by_name), ("shared-digest", by_digest)):
+        for identity, group in groups.items():
+            unique = {id(component): component for component in group}
+            if len(unique) < 2:
+                continue
+            keysets = [frozenset(item.key for item in component_identifiers(component)) for component in unique.values()]
+            if len(set(keysets)) < 2 or not any(keysets):
+                continue
+            signature = ("|".join(str(part) for part in identity), tuple(sorted(key for keys in keysets for key in keys)))
+            if signature in seen:
+                continue
+            seen.add(signature)
+            by_key = {
+                item.key: item
+                for component in unique.values()
+                for item in component_identifiers(component)
+            }
+            identifiers = tuple(by_key[key] for key in sorted(by_key))
+            across.append(MultiIdentifier(
+                basis, str(identity), identifiers,
+                tuple(component_label(component) for component in unique.values()),
+                "candidate duplicate; identifiers kept distinct",
+            ))
+    return MultiIdentifierReport(within=tuple(within), across=tuple(across))
+
+
+# ---------------------------------------------------------------------------
+# G-0662 / G-0663 / G-0664 — licenças
+# ---------------------------------------------------------------------------
+
+_LICENSE_TOKEN = re.compile(r"\s*(\(|\)|[A-Za-z0-9][A-Za-z0-9.+_-]*)")
+
+
+def parse_license_expression(expression: str) -> Any:
+    """Analisa expressões SPDX simples sem ``eval``: AND, OR, WITH, parênteses."""
+    text = _text(expression)
+    if not text:
+        raise ValidationError("empty license expression")
+    tokens: list[str] = []
+    position = 0
+    for match in _LICENSE_TOKEN.finditer(text):
+        if text[position:match.start()].strip():
+            raise ValidationError(f"invalid license expression: {expression}")
+        tokens.append(match.group(1))
+        position = match.end()
+    if text[position:].strip():
+        raise ValidationError(f"invalid license expression: {expression}")
+    index = 0
+
+    def peek() -> str:
+        return tokens[index].upper() if index < len(tokens) else ""
+
+    def take() -> str:
+        nonlocal index
+        if index >= len(tokens):
+            raise ValidationError(f"invalid license expression: {expression}")
+        token = tokens[index]
+        index += 1
+        return token
+
+    def atom() -> Any:
+        if peek() == "(":
+            take()
+            node = or_expression()
+            if peek() != ")":
+                raise ValidationError(f"unclosed parenthesis in: {expression}")
+            take()
+            return node
+        token = take()
+        upper = token.upper()
+        if upper in {"AND", "OR", "WITH", ")"}:
+            raise ValidationError(f"invalid license expression: {expression}")
+        if peek() == "WITH":
+            take()
+            node = take()
+            return ("id", f"{token} WITH {node}")
+        return ("id", token)
+
+    def and_expression() -> Any:
+        node = atom()
+        while peek() == "AND":
+            take()
+            node = ("and", node, atom())
+        return node
+
+    def or_expression() -> Any:
+        node = and_expression()
+        while peek() == "OR":
+            take()
+            node = ("or", node, and_expression())
+        return node
+
+    parsed = or_expression()
+    if index != len(tokens):
+        raise ValidationError(f"invalid license expression: {expression}")
+    return parsed
+
+
+def license_ids(node: Any) -> tuple[str, ...]:
+    if not isinstance(node, tuple):
+        return ()
+    if node[0] == "id":
+        return (node[1],)
+    return tuple(dict.fromkeys(license_ids(node[1]) + license_ids(node[2])))
+
+
+def _license_lookup(identifier: str, known: frozenset[str]) -> str | None:
+    candidates = [identifier]
+    if identifier.upper().endswith(" WITH"):
+        candidates.append(identifier.split(" WITH", 1)[0].strip())
+    if " WITH " in identifier:
+        candidates.append(identifier.split(" WITH ", 1)[0].strip())
+    if identifier.endswith("+"):
+        candidates.append(identifier[:-1])
+    for candidate in candidates:
+        if candidate in known:
+            return candidate
+    return None
+
+
+@dataclass(frozen=True)
+class LicenseDecision(_Record):
+    component: str
+    expression: str
+    status: str
+    identifiers: tuple[str, ...]
+    notes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LicensePolicyReport(_Record):
+    default: str
+    decisions: tuple[LicenseDecision, ...]
+    counts: Mapping[str, int]
+
+
+def check_license_policy(document: Any, policy: Mapping[str, Any]) -> LicensePolicyReport:
+    """G-0662: compara licenças declaradas com a política fornecida pelo dono."""
+    doc = as_sbom_document(document)
+    rules = _mapping(policy, "license policy")
+    default = str(rules.get("default", "review")).lower()
+    default_status = {"allow": "allowed", "deny": "denied", "allowed": "allowed", "denied": "denied"}.get(default, "review")
+    sets = {
+        name: frozenset(str(item) for item in _sequence(rules.get(name), f"license policy.{name}"))
+        for name in ("allow", "deny", "review")
+    }
+    conflicts = sets["allow"] & sets["deny"]
+
+    def decide(identifier: str) -> tuple[str, str]:
+        base = _license_lookup(identifier, sets["deny"])
+        if base:
+            return "denied", ""
+        base = _license_lookup(identifier, sets["allow"])
+        if base:
+            return "allowed", "conflicting policy entry" if identifier in conflicts else ""
+        base = _license_lookup(identifier, sets["review"])
+        if base:
+            return "review", ""
+        return default_status, "no policy entry"
+
+    def evaluate(node: Any) -> tuple[str, tuple[str, ...]]:
+        if node[0] == "id":
+            status, note = decide(node[1])
+            return status, (note,) if note else ()
+        left, left_notes = evaluate(node[1])
+        right, right_notes = evaluate(node[2])
+        notes = tuple(dict.fromkeys(left_notes + right_notes))
+        if node[0] == "and":
+            if "denied" in (left, right):
+                return "denied", notes
+            if "review" in (left, right):
+                return "review", notes
+            return "allowed", notes
+        if "allowed" in (left, right):
+            return "allowed", notes
+        if left == right == "denied":
+            return "denied", notes
+        return "review", notes
+
+    decisions: list[LicenseDecision] = []
+    for component in doc.components:
+        for expression in getattr(component, "licenses", ()):
+            node = parse_license_expression(str(expression))
+            status, notes = evaluate(node)
+            decisions.append(LicenseDecision(
+                component_label(component), str(expression), status, license_ids(node), notes,
+            ))
+    counts = {name: sum(1 for item in decisions if item.status == name) for name in ("allowed", "denied", "review")}
+    return LicensePolicyReport(default=default_status, decisions=tuple(decisions), counts=counts)
+
+
+@dataclass(frozen=True)
+class UnknownLicense(_Record):
+    component: str
+    license: str
+    reason: str
+    status: str
+
+
+def unknown_license_components(document: Any, known: Sequence[str] | None = None) -> tuple[UnknownLicense, ...]:
+    """G-0663: licenças ausentes/não reconhecidas, sem rótulo de proibidas."""
+    doc = as_sbom_document(document)
+    catalog = frozenset(str(item) for item in known) if known is not None else KNOWN_SPDX_IDS
+    result: list[UnknownLicense] = []
+    for component in doc.components:
+        expressions = tuple(getattr(component, "licenses", ()))
+        if not expressions:
+            result.append(UnknownLicense(component_label(component), "", "missing", "unclassified"))
+            continue
+        for expression in expressions:
+            node = parse_license_expression(str(expression))
+            for identifier in license_ids(node):
+                if not _license_lookup(identifier, catalog):
+                    result.append(UnknownLicense(component_label(component), identifier, "unrecognized", "unclassified"))
+    return tuple(result)
+
+
+@dataclass(frozen=True)
+class LicenseObligation(_Record):
+    component: str
+    identifiers: tuple[str, ...]
+    flags: tuple[str, ...]
+    unrecognized: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LicenseObligationSummary(_Record):
+    basis: str
+    totals: Mapping[str, int]
+    components: tuple[LicenseObligation, ...]
+    unrecognized: tuple[str, ...]
+
+
+def license_obligations(document: Any) -> LicenseObligationSummary:
+    """G-0664: resume obrigações conhecidas; desconhecidas ficam separadas."""
+    doc = as_sbom_document(document)
+    entries: list[LicenseObligation] = []
+    unrecognized: set[str] = set()
+    totals = {flag: 0 for flag in (_NOTICE, _ATTRIBUTION, _SOURCE, _COPYLEFT, _PATENT)}
+    for component in doc.components:
+        identifiers: list[str] = []
+        flags: set[str] = set()
+        unknown: list[str] = []
+        for expression in getattr(component, "licenses", ()):
+            node = parse_license_expression(str(expression))
+            for identifier in license_ids(node):
+                identifiers.append(identifier)
+                obligations = LICENSE_OBLIGATIONS.get(identifier)
+                if obligations is None:
+                    unknown.append(identifier)
+                    unrecognized.add(identifier)
+                else:
+                    flags.update(obligations)
+        for flag in flags:
+            totals[flag] += 1
+        entries.append(LicenseObligation(
+            component_label(component), tuple(dict.fromkeys(identifiers)), tuple(sorted(flags)), tuple(dict.fromkeys(unknown)),
+        ))
+    return LicenseObligationSummary(
+        basis="conservative-union-of-declared-licenses", totals=totals,
+        components=tuple(entries), unrecognized=tuple(sorted(unrecognized)),
+    )
+
+
+# ---------------------------------------------------------------------------
+# G-0665 / G-0666 — VEX e VDR
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class AffectedRef(_Record):
+    ref: str
+    versions: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class VexEntry(_Record):
+    id: str
+    status: str
+    justification: str
+    responses: tuple[str, ...]
+    detail: str
+    affects: tuple[AffectedRef, ...]
+    extra: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class VexDocument(_Record):
+    format: str
+    version: str
+    name: str
+    entries: tuple[VexEntry, ...]
+    extra: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class VdrEntry(_Record):
+    id: str
+    status: str
+    justification: str
+    detail: str
+    responses: tuple[str, ...]
+    first_issued: str
+    last_updated: str
+    workaround: str
+    affects: tuple[AffectedRef, ...]
+    extra: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class VdrDocument(_Record):
+    format: str
+    version: str
+    name: str
+    entries: tuple[VdrEntry, ...]
+    extra: Mapping[str, Any]
+
+
+def _vulnerability_document(data: Any, label: str) -> SbomDocument:
+    if isinstance(data, SbomDocument):
+        return data
+    if isinstance(data, (bytes, bytearray)) or (isinstance(data, str) and data.lstrip().startswith("<")):
+        return import_cyclonedx_xml(data)
+    return import_cyclonedx_json(data)
+
+
+def _affected(raw: Any) -> tuple[AffectedRef, ...]:
+    result: list[AffectedRef] = []
+    for item in _sequence(raw, "vulnerability.affects"):
+        if isinstance(item, Mapping):
+            result.append(AffectedRef(_text(item.get("ref")), _texts(item.get("versions"))))
+    return tuple(result)
+
+
+def import_cyclonedx_vex(data: Any) -> VexDocument:
+    """G-0665: importa VEX CycloneDX (JSON ou XML) preservando justificativas."""
+    doc = _vulnerability_document(data, "VEX")
+    entries: list[VexEntry] = []
+    for raw in _sequence(doc.extra.get("vulnerabilities"), "vulnerabilities"):
+        if not isinstance(raw, Mapping):
+            continue
+        analysis = raw.get("analysis") if isinstance(raw.get("analysis"), Mapping) else {}
+        entries.append(VexEntry(
+            id=_text(raw.get("id") or raw.get("bom-ref")),
+            status=_text(analysis.get("state") or raw.get("status") or "unknown") or "unknown",
+            justification=_text(analysis.get("justification") or raw.get("justification")),
+            responses=_texts(analysis.get("response") or raw.get("response")),
+            detail=_text(analysis.get("detail") or raw.get("description")),
+            affects=_affected(raw.get("affects")),
+            extra=_deep(raw),
+        ))
+    return VexDocument(doc.format, doc.version, doc.name, tuple(entries), _deep(doc.extra))
+
+
+@dataclass(frozen=True)
+class VexAssociation(_Record):
+    vulnerability: str
+    status: str
+    component: str
+    basis: str
+    justification: str
+    responses: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class VexAssociationReport(_Record):
+    associations: tuple[VexAssociation, ...]
+    unresolved: tuple[str, ...]
+
+
+def associate_vex(vex: Any, sbom: Any) -> VexAssociationReport:
+    """Associa entradas VEX a componentes por ref/purl/nome, sem inferir segurança."""
+    if not isinstance(vex, VexDocument):
+        raise ValidationError("expected a VexDocument")
+    doc = as_sbom_document(sbom)
+    by_ref: dict[str, Any] = {}
+    for component in doc.components:
+        for ref in _component_references(component):
+            by_ref.setdefault(ref, component)
+    associations: list[VexAssociation] = []
+    unresolved: list[str] = []
+    for entry in vex.entries:
+        matched = False
+        if not entry.affects:
+            unresolved.append(f"{entry.id}::no-affects")
+            continue
+        for affected in entry.affects:
+            component = by_ref.get(affected.ref)
+            if component is None:
+                continue
+            versions = affected.versions
+            basis = "bom-ref-or-purl"
+            if versions and _text(getattr(component, "version", "")) not in versions:
+                unresolved.append(f"{entry.id}::{affected.ref}::version-mismatch")
+                continue
+            if versions:
+                basis += "+version"
+            associations.append(VexAssociation(
+                entry.id, entry.status, component_label(component), basis,
+                entry.justification, entry.responses,
+            ))
+            matched = True
+        if not matched:
+            unresolved.append(f"{entry.id}::no-matching-component")
+    return VexAssociationReport(tuple(associations), tuple(dict.fromkeys(unresolved)))
+
+
+def import_cyclonedx_vdr(data: Any) -> VdrDocument:
+    """G-0666: importa CycloneDX VDR preservando cada justificativa e campo."""
+    doc = _vulnerability_document(data, "VDR")
+    entries: list[VdrEntry] = []
+    for raw in _sequence(doc.extra.get("vulnerabilities"), "vulnerabilities"):
+        if not isinstance(raw, Mapping):
+            continue
+        analysis = raw.get("analysis") if isinstance(raw.get("analysis"), Mapping) else {}
+        entries.append(VdrEntry(
+            id=_text(raw.get("id") or raw.get("bom-ref")),
+            status=_text(analysis.get("state") or raw.get("status") or "unknown") or "unknown",
+            justification=" | ".join(_texts(analysis.get("justification") or raw.get("justification"))),
+            detail=_text(analysis.get("detail") or raw.get("description")),
+            responses=_texts(analysis.get("response")),
+            first_issued=_text(analysis.get("firstIssued") or raw.get("firstIssued")),
+            last_updated=_text(analysis.get("lastUpdated") or raw.get("lastUpdated")),
+            workaround=_text(analysis.get("workaround") or raw.get("workaround")),
+            affects=_affected(raw.get("affects")),
+            extra=_deep(raw),
+        ))
+    return VdrDocument(doc.format, doc.version, doc.name, tuple(entries), _deep(doc.extra))
+
+
+# ---------------------------------------------------------------------------
+# G-0667 — CycloneDX Attestations
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Attestation(_Record):
+    summary: str
+    assessor: str
+    designation: str
+    declaration_type: str
+    declaration: Mapping[str, Any]
+    evidence: tuple[Any, ...]
+    affiliations: tuple[Any, ...]
+    extra: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class UnsupportedDeclaration(_Record):
+    index: int
+    types: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class AttestationImport(_Record):
+    entries: tuple[Attestation, ...]
+    unsupported: tuple[UnsupportedDeclaration, ...]
+
+
+def _assessor_name(value: Any) -> str:
+    if isinstance(value, Mapping):
+        for key in ("name", "organization", "individual"):
+            name = _text(value.get(key))
+            if name:
+                return name
+        return ""
+    return _text(value)
+
+
+def import_cyclonedx_attestations(data: Any) -> AttestationImport:
+    """G-0667: interpreta apenas declarações suportadas; o resto é relatado."""
+    doc = _vulnerability_document(data, "attestations")
+    entries: list[Attestation] = []
+    unsupported: list[UnsupportedDeclaration] = []
+    raw_list = _sequence(doc.extra.get("attestations"), "attestations")
+    for index, raw in enumerate(raw_list):
+        if not isinstance(raw, Mapping):
+            unsupported.append(UnsupportedDeclaration(index, (), "not-an-object"))
+            continue
+        declaration = raw.get("declaration") if isinstance(raw.get("declaration"), Mapping) else {}
+        kinds = tuple(key for key in _SUPPORTED_CDX_DECLARATIONS if key in declaration)
+        if len(kinds) != 1:
+            unsupported.append(UnsupportedDeclaration(
+                index, tuple(str(key) for key in declaration),
+                "unsupported-or-ambiguous-declaration",
+            ))
+            continue
+        kind = kinds[0]
+        evidence = raw.get("evidence")
+        evidence_items = [evidence] if isinstance(evidence, Mapping) else _sequence(evidence, "attestation.evidence")
+        entries.append(Attestation(
+            summary=_text(raw.get("summary")),
+            assessor=_assessor_name(raw.get("assessor")),
+            designation=_text((raw.get("attestation") or {}).get("designation"))
+            if isinstance(raw.get("attestation"), Mapping) else "",
+            declaration_type=kind,
+            declaration=_deep(declaration[kind]),
+            evidence=_deep(evidence_items),
+            affiliations=_deep(_sequence(raw.get("affiliations"), "attestation.affiliations")),
+            extra=_deep(raw),
+        ))
+    return AttestationImport(tuple(entries), tuple(unsupported))
+
+
+# ---------------------------------------------------------------------------
+# G-0668 / G-0669 — proveniência SLSA e subject digests
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Subject(_Record):
+    name: str
+    digests: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class ProvenanceDocument(_Record):
+    version: str
+    predicate_type: str
+    builder_id: str
+    build_type: str
+    source_uri: str
+    parameters: Mapping[str, Any]
+    resolved_dependencies: tuple[Any, ...]
+    subjects: tuple[Subject, ...]
+    extra: Mapping[str, Any]
+
+
+def _subjects(raw: Any) -> tuple[Subject, ...]:
+    result: list[Subject] = []
+    for item in _sequence(raw, "subject"):
+        if not isinstance(item, Mapping):
+            continue
+        digests = item.get("digest") if isinstance(item.get("digest"), Mapping) else {}
+        result.append(Subject(_text(item.get("name")), {
+            str(key): str(value) for key, value in digests.items()
+        }))
+    return tuple(result)
+
+
+def _source_uri(parameters: Mapping[str, Any], resolved: Sequence[Any]) -> str:
+    sources: list[Any] = []
+    external = parameters.get("externalParameters")
+    if isinstance(external, Mapping):
+        sources.append(external.get("sourceRef") or external.get("source") or external.get("repository"))
+    for dependency in resolved:
+        if isinstance(dependency, Mapping) and ("git" in str(dependency.get("uri", "")).lower()
+                                                or _text(dependency.get("name")).lower() in {"source", "repository"}):
+            sources.append(dependency.get("uri"))
+    for candidate in sources:
+        if isinstance(candidate, Mapping):
+            candidate = candidate.get("uri") or candidate.get("url") or candidate.get("repository")
+        uri = _text(candidate)
+        if uri:
+            return uri
+    return ""
+
+
+def import_slsa_provenance(data: Any) -> ProvenanceDocument:
+    """G-0668: lê SLSA v0.2/v1 (ou statement in-toto) sem verificar assinatura."""
+    record = _mapping(data, "SLSA provenance")
+    statement = record if "buildDefinition" in record or "buildType" in record else None
+    if statement is None:
+        predicate = record.get("predicate")
+        if not isinstance(predicate, Mapping):
+            raise ValidationError("SLSA provenance must have buildDefinition/buildType or an in-toto predicate")
+        statement = dict(predicate)
+    build = statement.get("buildDefinition")
+    if not isinstance(build, Mapping):
+        legacy = {"buildType": statement.get("buildType"), "externalParameters": statement.get("externalParameters") or {}}
+        if not statement.get("buildType"):
+            raise ValidationError("SLSA provenance is missing buildDefinition.buildType")
+        build = legacy
+    run = statement.get("runDetails")
+    if not isinstance(run, Mapping):
+        run = {"builder": statement.get("builder")}
+    builder = run.get("builder") if isinstance(run.get("builder"), Mapping) else run.get("builder")
+    builder_id = _text(builder.get("id")) if isinstance(builder, Mapping) else _text(builder)
+    external = build.get("externalParameters") if isinstance(build.get("externalParameters"), Mapping) else {}
+    internal = build.get("internalParameters") if isinstance(build.get("internalParameters"), Mapping) else {}
+    resolved = _sequence(build.get("resolvedDependencies") or statement.get("resolvedDependencies"), "resolvedDependencies")
+    predicate_type = _text(record.get("predicateType") or statement.get("predicateType"))
+    if predicate_type.endswith("/v0.2"):
+        version = "v0.2"
+    elif predicate_type.endswith("/v1") or "externalParameters" in build:
+        version = "v1"
+    else:
+        version = "v0.2"
+    subjects = _subjects(record.get("subject") or statement.get("subject"))
+    parameters = {
+        "externalParameters": _deep(dict(external)),
+        "internalParameters": _deep(dict(internal)),
+    }
+    return ProvenanceDocument(
+        version=version, predicate_type=predicate_type, builder_id=builder_id,
+        build_type=_text(build.get("buildType")), source_uri=_source_uri(parameters, resolved),
+        parameters=parameters, resolved_dependencies=_deep(tuple(resolved)),
+        subjects=subjects, extra=_deep(statement),
+    )
+
+
+@dataclass(frozen=True)
+class SubjectCheck(_Record):
+    subject: str
+    algorithm: str
+    declared: str
+    actual: str
+    status: str
+
+
+def verify_provenance_subject(provenance: Any, artifacts: Mapping[str, Any]) -> tuple[SubjectCheck, ...]:
+    """G-0669: confere cada digest de subject com bytes fornecidos."""
+    doc = provenance if isinstance(provenance, ProvenanceDocument) else import_slsa_provenance(provenance)
+    if not isinstance(artifacts, Mapping):
+        if len(doc.subjects) == 1 and isinstance(artifacts, (bytes, bytearray, memoryview)):
+            artifacts = {doc.subjects[0].name: bytes(artifacts)}
+        else:
+            raise ValidationError("artifacts must be a mapping of subject names to bytes")
+    checks: list[SubjectCheck] = []
+    for subject in doc.subjects:
+        artifact = artifacts.get(subject.name)
+        if artifact is None:
+            for digest_name in sorted(subject.digests):
+                if digest_name in artifacts:
+                    artifact = artifacts[digest_name]
+                    break
+        if isinstance(artifact, Mapping):
+            artifact = artifact.get("data")
+        valid = isinstance(artifact, (bytes, bytearray, memoryview))
+        for algorithm, declared in sorted(subject.digests.items()):
+            if not valid:
+                status, actual = "missing-artifact" if artifact is None else "invalid-artifact", ""
+            else:
+                status, actual = _digest_status(bytes(artifact), declared, algorithm)
+            checks.append(SubjectCheck(subject.name, algorithm, str(declared), actual, status))
+    return tuple(checks)
+
+
+# ---------------------------------------------------------------------------
+# G-0670 / G-0671 — assinaturas (RSA PKCS#1 v1.5/SHA-256, DSSE)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SignatureVerification(_Record):
+    status: str
+    algorithm: str
+    reason: str
+    signature_count: int
+
+
+@dataclass(frozen=True)
+class ProvenanceClassification(_Record):
+    status: str
+    signature_present: bool
+    reason: str
+    verification: SignatureVerification | None
+
+
+def _b64url_decode(value: Any) -> bytes | None:
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if not isinstance(value, str):
+        return None
+    try:
+        padding = "=" * (-len(value) % 4)
+        return base64.urlsafe_b64decode(value + padding)
+    except (binascii.Error, ValueError):
+        return None
+
+
+def _der_tlv(data: bytes, position: int) -> tuple[int, bytes, int] | None:
+    if position + 2 > len(data):
+        return None
+    tag = data[position]
+    length = data[position + 1]
+    cursor = position + 2
+    if length & 0x80:
+        count = length & 0x7F
+        if count == 0 or count > 4 or cursor + count > len(data):
+            return None
+        length = int.from_bytes(data[cursor:cursor + count], "big")
+        cursor += count
+    if cursor + length > len(data):
+        return None
+    return tag, data[cursor:cursor + length], cursor + length
+
+
+def _der_integer(value: bytes) -> int:
+    return int.from_bytes(value.lstrip(b"\x00") or b"\x00", "big")
+
+
+def _rsa_key_from_der(data: bytes) -> tuple[int, int] | None:
+    outer = _der_tlv(data, 0)
+    if not outer or outer[0] != 0x30:
+        return None
+    body = outer[1]
+    first = _der_tlv(body, 0)
+    if not first:
+        return None
+    if first[0] == 0x30:  # SubjectPublicKeyInfo: AlgorithmIdentifier + BIT STRING
+        bit_string = _der_tlv(body, first[2])
+        if not bit_string or bit_string[0] != 0x03 or not bit_string[1]:
+            return None
+        inner = _der_tlv(bit_string[1][1:], 0)
+        if not inner or inner[0] != 0x30:
+            return None
+        body = inner[1]
+    items: list[bytes] = []
+    cursor = 0
+    while cursor < len(body):
+        item = _der_tlv(body, cursor)
+        if not item or item[0] != 0x02:
+            return None
+        items.append(item[1])
+        cursor = item[2]
+    if len(items) != 2:
+        return None
+    return _der_integer(items[0]), _der_integer(items[1])
+
+
+def _rsa_public_key(public_key: Any) -> tuple[int, int] | None:
+    if isinstance(public_key, Mapping):
+        if _text(public_key.get("kty")).upper() != "RSA":
+            return None
+        modulus = _b64url_decode(public_key.get("n"))
+        exponent = _b64url_decode(public_key.get("e"))
+        if not modulus or not exponent or len(modulus) > 1024 or len(exponent) > 8:
+            return None
+        return int.from_bytes(modulus, "big"), int.from_bytes(exponent, "big")
+    if isinstance(public_key, (str, bytes, bytearray)):
+        text = public_key if isinstance(public_key, str) else bytes(public_key).decode("utf-8", "replace")
+        match = re.search(
+            r"-----BEGIN (?:RSA )?PUBLIC KEY-----(.*?)-----END (?:RSA )?PUBLIC KEY-----",
+            text, re.DOTALL,
+        )
+        if not match:
+            return None
+        der = _b64url_decode("".join(match.group(1).split()))
+        if not der or len(der) > 2048:
+            return None
+        return _rsa_key_from_der(der)
+    return None
+
+
+def _pae(payload_type: str, payload: bytes) -> bytes:
+    header = f"DSSEv1 {len(payload_type.encode('utf-8'))} {payload_type} {len(payload)} ".encode("utf-8")
+    return header + payload
+
+
+def _rsa_pkcs1v15_sha256(modulus: int, exponent: int, message: bytes, signature: bytes) -> bool:
+    size = (modulus.bit_length() + 7) // 8
+    if size < 64 or size > 1024 or len(signature) != size or not 1 < exponent < 1 << 32:
+        return False
+    value = int.from_bytes(signature, "big")
+    if value >= modulus:
+        return False
+    encoded = pow(value, exponent, modulus).to_bytes(size, "big")
+    padding_length = size - len(_DIGESTINFO_SHA256) - hashlib.sha256().digest_size - 3
+    if padding_length < 8:
+        return False
+    expected = (
+        b"\x00\x01" + b"\xff" * padding_length + b"\x00" + _DIGESTINFO_SHA256
+        + hashlib.sha256(message).digest()
+    )
+    return hmac.compare_digest(encoded, expected)
+
+
+def verify_attestation_signature(envelope: Any, public_key: Any) -> SignatureVerification:
+    """G-0671: verifica DSSE com chave pública RSA fornecida pelo operador."""
+    record = _mapping(envelope, "attestation envelope")
+    inner = record.get("envelope") if isinstance(record.get("envelope"), Mapping) else record
+    raw_signatures = inner.get("signatures")
+    if raw_signatures is None and inner.get("signature") is not None:
+        raw_signatures = [inner.get("signature")]
+    signatures = _sequence(raw_signatures, "signatures")
+    if not signatures:
+        return SignatureVerification("unverifiable", "RSA-PKCS1v15-SHA256", "no-signature", 0)
+    key = _rsa_public_key(public_key)
+    if key is None:
+        return SignatureVerification("unverifiable", "RSA-PKCS1v15-SHA256", "unsupported-key", len(signatures))
+    payload = _b64url_decode(inner.get("payload"))
+    if payload is None:
+        return SignatureVerification("unverifiable", "RSA-PKCS1v15-SHA256", "invalid-payload", len(signatures))
+    payload_type = _text(inner.get("payloadType"))
+    message = _pae(payload_type, payload) if payload_type else payload
+    verified = False
+    for item in signatures:
+        signature = _b64url_decode(item.get("sig")) if isinstance(item, Mapping) else _b64url_decode(item)
+        if signature and _rsa_pkcs1v15_sha256(key[0], key[1], message, signature):
+            verified = True
+            break
+    status = "verified" if verified else "invalid"
+    return SignatureVerification(status, "RSA-PKCS1v15-SHA256", "signature-match" if verified else "signature-mismatch", len(signatures))
+
+
+def classify_provenance(data: Any, public_key: Any = None) -> ProvenanceClassification:
+    """G-0670: signed, unsigned, invalid ou unverifiable — sem inferir confiança."""
+    record = _mapping(data, "provenance")
+    inner = record.get("envelope") if isinstance(record.get("envelope"), Mapping) else record
+    has_signature = bool(inner.get("signatures") or inner.get("signature") or record.get("signatures") or record.get("signature"))
+    if not has_signature:
+        return ProvenanceClassification("unsigned", False, "no-signature", None)
+    if public_key is None:
+        return ProvenanceClassification("unverifiable", True, "no-public-key", None)
+    result = verify_attestation_signature(record, public_key)
+    status = {"verified": "signed", "invalid": "invalid", "unverifiable": "unverifiable"}[result.status]
+    return ProvenanceClassification(status, True, result.reason, result)
+
+
+# ---------------------------------------------------------------------------
+# G-0672 / G-0673 — in-toto e materiais versus SBOM
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ArtifactRecord(_Record):
+    order: int
+    name: str
+    hashes: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class IntotoAttestation(_Record):
+    kind: str
+    predicate_type: str
+    subjects: tuple[ArtifactRecord, ...]
+    materials: tuple[ArtifactRecord, ...]
+    products: tuple[ArtifactRecord, ...]
+    predicate: Mapping[str, Any]
+    extra: Mapping[str, Any]
+
+
+def _artifact_records(raw: Any, label: str) -> tuple[ArtifactRecord, ...]:
+    records: list[ArtifactRecord] = []
+    if isinstance(raw, Mapping):
+        iterator: Any = raw.items()
+    else:
+        iterator = enumerate(_sequence(raw, label))
+    for order, item in enumerate(iterator):
+        if isinstance(raw, Mapping):
+            name, value = item
+        else:
+            _, value = item
+            name = value.get("name") if isinstance(value, Mapping) else ""
+        if isinstance(value, Mapping):
+            digests = value.get("digest") if isinstance(value.get("digest"), Mapping) else {
+                key: val for key, val in value.items() if key not in {"name"}
+            }
+            hashes = tuple(sorted((str(key), str(val)) for key, val in digests.items()))
+            name = _text(name or value.get("name"))
+        else:
+            hashes = ()
+            name = _text(name)
+        records.append(ArtifactRecord(order, name, hashes))
+    return tuple(records)
+
+
+def import_intoto_attestation(data: Any) -> IntotoAttestation:
+    """G-0672: lê statement/link in-toto preservando ordem de materiais e produtos."""
+    record = _mapping(data, "in-toto attestation")
+    inner = record.get("signed") if isinstance(record.get("signed"), Mapping) else record
+    kind = _text(inner.get("_type") or inner.get("type"))
+    source = inner.get("predicate") if isinstance(inner.get("predicate"), Mapping) else inner
+    materials = source.get("materials") if source.get("materials") is not None else inner.get("materials")
+    products = source.get("products") if source.get("products") is not None else inner.get("products")
+    return IntotoAttestation(
+        kind=kind, predicate_type=_text(source.get("predicateType") or inner.get("predicateType")),
+        subjects=_artifact_records(inner.get("subject"), "subject"),
+        materials=_artifact_records(materials, "materials"),
+        products=_artifact_records(products, "products"),
+        predicate=_deep(dict(source)), extra=_deep(record),
+    )
+
+
+@dataclass(frozen=True)
+class MaterialMatch(_Record):
+    material: str
+    component: str
+    basis: str
+
+
+@dataclass(frozen=True)
+class MaterialsComparison(_Record):
+    matched: tuple[MaterialMatch, ...]
+    materials_without_dependency: tuple[str, ...]
+    dependencies_without_material: tuple[str, ...]
+
+
+def compare_attestation_materials(attestation: Any, sbom: Any) -> MaterialsComparison:
+    """G-0673: compara materiais declarados com as dependências do SBOM."""
+    if not isinstance(attestation, IntotoAttestation):
+        attestation = import_intoto_attestation(attestation)
+    doc = as_sbom_document(sbom)
+    material_keys: dict[str, ArtifactRecord] = {}
+    for material in attestation.materials:
+        key = material.name.lower()
+        if key:
+            material_keys.setdefault(key, material)
+        for algorithm, digest in material.hashes:
+            material_keys.setdefault(f"digest:{algorithm}:{digest.lower()}", material)
+    matched: list[MaterialMatch] = []
+    used: set[int] = set()
+    for component in doc.components:
+        candidates: list[tuple[str, ArtifactRecord]] = []
+        name = _text(getattr(component, "name", "")).lower()
+        if name in material_keys:
+            candidates.append(("name", material_keys[name]))
+        for identifier in component_identifiers(component):
+            if identifier.value.lower() in material_keys:
+                candidates.append(("identifier", material_keys[identifier.value.lower()]))
+        for algorithm, digest in getattr(component, "hashes", ()):
+            key = f"digest:{algorithm}:{str(digest).lower()}"
+            if key in material_keys:
+                candidates.append(("digest", material_keys[key]))
+        for basis, material in candidates:
+            if id(material) in used:
+                continue
+            used.add(id(material))
+            matched.append(MaterialMatch(material.name, component_label(component), basis))
+            break
+    missing_materials = tuple(
+        material.name for material in attestation.materials if id(material) not in used and material.name
+    )
+    matched_components = {item.component for item in matched}
+    missing_dependencies = tuple(
+        component_label(component) for component in doc.components
+        if component_label(component) not in matched_components
+    )
+    return MaterialsComparison(tuple(matched), missing_materials, missing_dependencies)
+
+
+# ---------------------------------------------------------------------------
+# G-0674 — etapas de build sem evidência no pacote
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class StepEvidence(_Record):
+    step: str
+    status: str
+    evidence: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BuildStepEvidence(_Record):
+    steps: tuple[StepEvidence, ...]
+    unsubstantiated: tuple[str, ...]
+    supported: tuple[str, ...]
+
+
+def _steps_from(source: Any) -> list[str]:
+    if isinstance(source, ProvenanceDocument):
+        values: list[Any] = [source.parameters.get("externalParameters"), source.parameters.get("internalParameters"), source.extra]
+    elif isinstance(source, SbomDocument):
+        values = [source.extra]
+    elif isinstance(source, Mapping):
+        values = [source]
+    elif isinstance(source, (list, tuple)):
+        values = list(source)
+    else:
+        raise ValidationError("unsupported build step source")
+    steps: list[str] = []
+    for value in values:
+        if isinstance(value, Mapping):
+            for key in ("steps", "buildSteps"):
+                steps.extend(item for item in _texts(value.get(key)))
+        elif isinstance(value, (list, tuple)):
+            steps.extend(_texts(value))
+    return list(dict.fromkeys(steps))
+
+
+def _evidence_tokens(package: Any) -> tuple[str, ...]:
+    record = _mapping(package, "package")
+    tokens: set[str] = set()
+    pending: list[Any] = [record]
+    while pending and len(tokens) < _MAX_ITEMS:
+        node = pending.pop()
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                if _text(key):
+                    tokens.add(_text(key).lower())
+                pending.append(value)
+        elif isinstance(node, (list, tuple)):
+            pending.extend(node)
+        elif isinstance(node, str) and node.strip():
+            tokens.add(node.strip().lower())
+    return tuple(sorted(tokens))
+
+
+def find_unsubstantiated_build_steps(source: Any, package: Any, steps: Any = None) -> BuildStepEvidence:
+    """G-0674: etapas declaradas sem evidência no pacote fornecido.
+
+    A ausência é relatada como tal: não é prova de que a etapa não aconteceu.
+    """
+    declared = list(dict.fromkeys(_texts(steps))) if steps is not None else _steps_from(source)
+    tokens = _evidence_tokens(package)
+    results: list[StepEvidence] = []
+    for step in declared:
+        needle = step.lower()
+        pattern = re.compile(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])") if needle else None
+        matches = tuple(token for token in tokens if pattern and pattern.search(token))[:10]
+        results.append(StepEvidence(step, "supported" if matches else "unsubstantiated", matches))
+    return BuildStepEvidence(
+        steps=tuple(results),
+        unsubstantiated=tuple(item.step for item in results if item.status == "unsubstantiated"),
+        supported=tuple(item.step for item in results if item.status == "supported"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# G-0675 — build declarado versus release publicado
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SubjectChange(_Record):
+    name: str
+    status: str
+    build_digests: Mapping[str, str]
+    release_digests: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class MetadataChange(_Record):
+    field: str
+    build: str
+    release: str
+    status: str
+
+
+@dataclass(frozen=True)
+class BuildReleaseComparison(_Record):
+    status: str
+    components: SbomDiff | None
+    subjects: tuple[SubjectChange, ...]
+    metadata: tuple[MetadataChange, ...]
+
+
+def _side(value: Any, label: str) -> tuple[SbomDocument | None, ProvenanceDocument | None, Mapping[str, Any]]:
+    record = _mapping(value, label)
+    sbom: SbomDocument | None = None
+    provenance: ProvenanceDocument | None = None
+    if isinstance(record.get("sbom"), SbomDocument):
+        sbom = record["sbom"]
+    elif record.get("sbom") is not None:
+        sbom = as_sbom_document(record["sbom"])
+    elif record.get("bomFormat") == "CycloneDX" or record.get("spdxVersion"):
+        sbom = as_sbom_document(record)
+    if isinstance(record.get("provenance"), ProvenanceDocument):
+        provenance = record["provenance"]
+    elif record.get("provenance") is not None:
+        provenance = import_slsa_provenance(record["provenance"])
+    elif record.get("predicate") is not None or record.get("buildDefinition") is not None:
+        provenance = import_slsa_provenance(record)
+    return sbom, provenance, record.get("artifacts") if isinstance(record.get("artifacts"), Mapping) else {}
+
+
+def _side_subjects(provenance: ProvenanceDocument | None, artifacts: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    result: dict[str, dict[str, str]] = {}
+    for subject in provenance.subjects if provenance else ():
+        result[subject.name] = dict(subject.digests)
+    for name, value in artifacts.items():
+        digests: dict[str, str] = {}
+        if isinstance(value, str):
+            digests["sha256"] = value.lower()
+        elif isinstance(value, Mapping):
+            for algorithm, digest in value.items():
+                if algorithm != "data":
+                    digests[str(algorithm).lower()] = str(digest).lower()
+        elif isinstance(value, (bytes, bytearray, memoryview)):
+            digests["sha256"] = hashlib.sha256(bytes(value)).hexdigest()
+        result.setdefault(str(name), {}).update(digests)
+    return result
+
+
+def compare_build_release(build: Any, release: Any) -> BuildReleaseComparison:
+    """G-0675: diferenças entre build declarado e release publicado (ambos fornecidos)."""
+    build_sbom, build_prov, build_artifacts = _side(build, "build")
+    release_sbom, release_prov, release_artifacts = _side(release, "release")
+    if not any((build_sbom, build_prov, build_artifacts)) or not any((release_sbom, release_prov, release_artifacts)):
+        raise ValidationError("build and release must both provide sbom, provenance or artifacts")
+
+    diff: SbomDiff | None = None
+    if build_sbom is not None and release_sbom is not None:
+        diff = compare_sboms(build_sbom, release_sbom)
+    metadata: list[MetadataChange] = []
+    if build_sbom is not None and release_sbom is None:
+        metadata.append(MetadataChange("sbom", build_sbom.name, "", "sbom-only-in-build"))
+    if build_sbom is None and release_sbom is not None:
+        metadata.append(MetadataChange("sbom", "", release_sbom.name, "sbom-only-in-release"))
+    if build_prov is not None or release_prov is not None:
+        for field in ("builder_id", "source_uri", "build_type"):
+            before = getattr(build_prov, field, "") if build_prov else ""
+            after = getattr(release_prov, field, "") if release_prov else ""
+            if before != after:
+                metadata.append(MetadataChange(field, str(before), str(after), "changed"))
+        before_params = _jsonable(build_prov.parameters) if build_prov else {}
+        after_params = _jsonable(release_prov.parameters) if release_prov else {}
+        if before_params != after_params:
+            metadata.append(MetadataChange("parameters", str(before_params), str(after_params), "changed"))
+
+    build_subjects = _side_subjects(build_prov, build_artifacts)
+    release_subjects = _side_subjects(release_prov, release_artifacts)
+    subjects: list[SubjectChange] = []
+    for name in sorted(set(build_subjects) | set(release_subjects)):
+        first = build_subjects.get(name, {})
+        second = release_subjects.get(name, {})
+        if name not in build_subjects:
+            status = "only-in-release"
+        elif name not in release_subjects:
+            status = "only-in-build"
+        elif first == second:
+            status = "unchanged"
+        else:
+            status = "digests-changed"
+        subjects.append(SubjectChange(name, status, dict(first), dict(second)))
+
+    divergent = bool(
+        (diff and diff.divergent) or any(item.status not in {"unchanged"} for item in subjects)
+        or bool(metadata)
+    )
+    return BuildReleaseComparison("divergent" if divergent else "consistent", diff, tuple(subjects), tuple(metadata))
