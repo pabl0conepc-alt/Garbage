@@ -74,7 +74,7 @@
         bytes.push(parseInt(token.slice(index, index + 2), 16));
       }
     }
-    return { bytes: Uint8Array.from(bytes) };
+    return { bytes: Uint8Array.from(bytes), ignoreCase: false };
   }
 
   function parseAscii(text, ignoreCase) {
@@ -86,7 +86,8 @@
     }
     if (!bytes.length) return { error: "Informe o texto a procurar." };
     if (ignoreCase) for (let index = 0; index < bytes.length; index += 1) bytes[index] = fold(bytes[index]);
-    return { bytes };
+    /* Só o modo ASCII pode dobrar maiúsculas: bytes hexadecimais são literais. */
+    return { bytes, ignoreCase: Boolean(ignoreCase) };
   }
 
   /* "auto" prefere hexadecimal quando todos os tokens são pares de dígitos
@@ -138,6 +139,13 @@
       else high = middle;
     }
     return low;
+  }
+
+  /* Enter/Shift+Enter avançam a partir da ocorrência atual; índice 0 quando
+     não há ocorrências. Mantido puro para teste sem DOM. */
+  function enterMatchIndex(current, total, backwards) {
+    if (!total) return -1;
+    return clamp(current + (backwards ? -1 : 1), 0, total - 1);
   }
 
   /* Mapa estrutural leve: classes de bytes em execuções contíguas. Não é um
@@ -234,6 +242,7 @@
       matches: { offsets: [], truncated: false },
       needleLen: 0,
       matchIndex: -1,
+      searchSignature: "",
       parseError: "",
       first: -1,
       last: -1,
@@ -311,6 +320,12 @@
         scheduleSearch();
       },
     });
+    /* Assinatura da busca em curso: permite a Enter navegar sem refazer a
+       busca (e sem voltar à primeira ocorrência) quando nada mudou. */
+    function searchSignature() {
+      return [searchInput.value, modeSelect.value, caseInput.checked].join("\u001f");
+    }
+
     const searchCount = el("span", { class: "hv-search-count", "aria-live": "polite" }, "Busca por bytes desativada.");
     const previousButton = button("‹ Anterior", () => gotoMatch(state.matchIndex - 1));
     const nextButton = button("Próxima ›", () => gotoMatch(state.matchIndex + 1));
@@ -438,6 +453,7 @@
         state.matches = { offsets: [], truncated: false };
         state.needleLen = 0;
         state.matchIndex = -1;
+        state.searchSignature = "";
         state.parseError = "";
         state.first = -1;
         state.last = -1;
@@ -458,12 +474,15 @@
 
     function changeBpr(value) {
       if (![8, 16, 24, 32].includes(value) || value === state.bpr) return;
-      const firstOffset = Math.floor(viewport.scrollTop / ROW_HEIGHT) * state.bpr;
+      /* O cabeçalho fixo ocupa ROW_HEIGHT antes do spacer: sem descontá-lo a
+         primeira linha visível avança uma posição a cada troca de bpr. */
+      const firstRow = Math.max(0, Math.floor((viewport.scrollTop - HEADER_HEIGHT) / ROW_HEIGHT));
+      const firstOffset = firstRow * state.bpr;
       state.bpr = value;
       rebuildHeader();
       spacer.style.height = `${rowCount() * ROW_HEIGHT}px`;
       viewport.setAttribute("aria-rowcount", String(rowCount()));
-      viewport.scrollTop = Math.floor(firstOffset / value) * ROW_HEIGHT;
+      viewport.scrollTop = HEADER_HEIGHT + Math.floor(firstOffset / value) * ROW_HEIGHT;
       updateMeta();
       updateSelectionInfo();
       renderSoon(true);
@@ -668,13 +687,16 @@
       setSelection(state.anchor, target, true);
     });
 
-    mount.addEventListener("keydown", (event) => {
+    /* #view-root sobrevive à navegação: o handler precisa ser removido no
+       destroy(), senão cada visita deixa um atalho "/" preso no mount. */
+    function slashShortcut(event) {
       if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
       event.preventDefault();
       searchInput.focus();
       searchInput.select();
-    });
+    }
+    mount.addEventListener("keydown", slashShortcut);
     searchInput.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -682,8 +704,13 @@
       } else if (event.key === "Enter") {
         event.preventDefault();
         cancel(state.searchTimer);
-        runSearch();
-        gotoMatch(state.matchIndex + (event.shiftKey ? -1 : 1));
+        /* Busca nova começa na 1ª ocorrência (runSearch já navega até ela);
+           com a mesma assinatura, apenas avança/retrocede uma ocorrência. */
+        if (state.searchSignature === searchSignature() && state.matches.offsets.length) {
+          gotoMatch(enterMatchIndex(state.matchIndex, state.matches.offsets.length, event.shiftKey));
+        } else {
+          runSearch();
+        }
       }
     });
 
@@ -716,12 +743,13 @@
     function runSearch() {
       const parsed = parseQuery(searchInput.value, modeSelect.value, caseInput.checked);
       state.parseError = parsed.error || "";
+      state.searchSignature = searchSignature();
       if (parsed.error) {
         state.matches = { offsets: [], truncated: false };
         state.needleLen = 0;
         state.matchIndex = -1;
       } else {
-        state.matches = findAll(state.bytes, parsed.bytes, state.ignoreCase);
+        state.matches = findAll(state.bytes, parsed.bytes, parsed.ignoreCase);
         state.needleLen = parsed.bytes.length;
         state.matchIndex = state.matches.offsets.length ? 0 : -1;
       }
@@ -884,6 +912,7 @@
       if (frame) window.cancelAnimationFrame(frame);
       document.removeEventListener("pointerup", stopDrag);
       document.removeEventListener("pointercancel", stopDrag);
+      mount.removeEventListener("keydown", slashShortcut);
     }
 
     if (Array.isArray(G.cleanupFns)) G.cleanupFns.push(destroy);
@@ -900,6 +929,7 @@
     parseAscii,
     findAll,
     classifyRuns,
+    enterMatchIndex,
     render: renderHexView,
   };
 

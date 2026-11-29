@@ -700,6 +700,10 @@
     return groups;
   }
 
+  /* Sem esta chamada a preferência salva nunca volta a ser aplicada depois
+     de recarregar a página (restoreHighContrast ficava sem chamador). */
+  restoreHighContrast();
+
   G.a11y = {
     audit,
     render,

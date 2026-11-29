@@ -381,8 +381,12 @@
    principal. Nenhuma cor decorativa é introduzida: apenas preto, branco e
    cinzas, com bordas e texto carregando o significado. */
 
-html.a11y-high-contrast,
-html[data-a11y-contrast="true"] {
+/* :root + classe = (0,2,0), mesmo peso de :root:not([data-theme=...]) em
+   style.css; como esta folha é carregada depois, os tokens vencem. Com
+   "html.classe" (0,1,1) os tokens claros da aplicação sobrescreviam esta
+   paleta e o alto contraste não era aplicado de fato. */
+:root.a11y-high-contrast,
+:root[data-a11y-contrast="true"] {
   color-scheme: dark;
 
   --background: #000000;
@@ -435,7 +439,9 @@ html[data-a11y-contrast="true"] {
   --state-selected: #303030;
   --state-focus: #ffffff;
   --focus-ring: 0 0 0 2px #000000, 0 0 0 4px #ffffff;
-  --selection: #ffffff;
+  /* ::selection usa --text-primary (#fff) como cor do texto: o fundo precisa
+     ser escuro, senão o texto selecionado fica branco sobre branco. */
+  --selection: #000000;
   --accent-soft: #242424;
 
   --success: #ffffff;
@@ -515,6 +521,20 @@ html.a11y-high-contrast :focus-visible,
 html[data-a11y-contrast="true"] :focus-visible {
   outline: 2px solid #ffffff !important;
   outline-offset: 2px !important;
+}
+
+/* A regra global remove box-shadow; no visualizador hexadecimal isso apagaria
+   os marcadores de ocorrência e de cursor. Outline preserva a informação. */
+html.a11y-high-contrast .hv-byte.is-match,
+html[data-a11y-contrast="true"] .hv-byte.is-match {
+  outline: 1px solid #ffffff !important;
+  outline-offset: -1px !important;
+}
+
+html.a11y-high-contrast .hv-byte.is-cursor,
+html[data-a11y-contrast="true"] .hv-byte.is-cursor {
+  outline: 2px solid #ffffff !important;
+  outline-offset: -2px !important;
 }
 
 html.a11y-high-contrast .a11y-panel,
