@@ -5,6 +5,7 @@ Uses only synthetic rule sources and bytes; no external samples are executed.
 
 from __future__ import annotations
 
+import sys
 import tempfile
 import time
 import unittest
@@ -96,6 +97,9 @@ class LimitTests(unittest.TestCase):
 
 class CompilationCacheTests(unittest.TestCase):
     def setUp(self):
+        # The workspace cache is process-wide: earlier analyses may have filled
+        # it, so start from a known state before asserting its counters.
+        yara_rules.clear_compilation_cache()
         self.cache = ye.CompilationCache(max_entries=3)
 
     def test_cache_is_opt_in_and_hits_are_detached(self):
@@ -185,6 +189,26 @@ class IsolationTests(unittest.TestCase):
                 self.assertFalse(outcome["timed_out"])
                 self.assertEqual(outcome["rulesets"][0]["error"], "")
                 self.assertEqual(outcome["rulesets"][0]["matches"][0]["rule"], "hit")
+
+    def test_worker_starts_when_main_module_is_not_importable(self):
+        """A harness that feeds code via stdin must still get scan results.
+
+        ``spawn`` re-imports ``__main__`` in the child. A pseudo path such as
+        ``<stdin>`` makes that preparation fail, so the worker never sends a
+        result and ``run_isolated`` degrades to an empty (zero-match) scan.
+        """
+
+        main = sys.modules["__main__"]
+        with patch.object(main, "__file__", "<stdin>", create=True), patch.object(
+            main, "__spec__", None, create=True
+        ):
+            outcome = ye.run_isolated(
+                [("id", "set", SOURCE)], b"hay needle hay", timeout=10
+            )
+        self.assertFalse(outcome["timed_out"])
+        entry = outcome["rulesets"][0]
+        self.assertEqual(entry["error"], "")
+        self.assertEqual([match["rule"] for match in entry["matches"]], ["hit"])
 
     def test_one_bad_ruleset_does_not_hide_the_others(self):
         bad = 'rule broken { strings: $a = "x" condition: $b }'
