@@ -1,5 +1,6 @@
 """Privacy controls G-1026 and G-1027: secrets must not reach errors or logs."""
 
+import base64
 import unittest
 from unittest.mock import patch
 from urllib.parse import quote
@@ -51,6 +52,32 @@ class MaskSecretsTests(unittest.TestCase):
                 self.assertIn("***", result)
         self.assertIn("verbose=1", mask_secrets(cases[2]))
 
+    def test_key_echoed_with_different_casing_is_masked(self):
+        result = mask_secrets(f"upstream rejected {SECRET.upper()} for host 192.0.2.10", SECRET)
+        self.assertNotIn(SECRET.upper(), result)
+        self.assertIn("***", result)
+        self.assertIn("192.0.2.10", result)
+
+    def test_key_split_across_lines_or_control_chars_is_masked(self):
+        for separator in ("\n", "\r\n", "\t", "\x00", "\u2028"):
+            with self.subTest(separator=repr(separator)):
+                message = f"upstream said {SECRET[:12]}{separator}{SECRET[12:]} end"
+                result = mask_secrets(message, SECRET)
+                self.assertNotIn(SECRET[:12], result)
+                self.assertNotIn(SECRET[12:], result)
+                self.assertIn("***", result)
+
+    def test_lower_case_percent_encoding_and_urlsafe_base64_are_masked(self):
+        secret = "s3cr3t+/=value"
+        encoded = quote(secret, safe="").lower()
+        self.assertNotIn(secret, mask_secrets(f"invalid {encoded}", secret))
+        self.assertIn("***", mask_secrets(f"invalid {encoded}", secret))
+        token = "????????"
+        urlsafe = base64.urlsafe_b64encode(token.encode("ascii")).decode("ascii")
+        result = mask_secrets(f"invalid {urlsafe}", token)
+        self.assertNotIn(urlsafe, result)
+        self.assertIn("***", result)
+
     def test_short_and_empty_secrets_do_not_erase_the_message(self):
         self.assertEqual(mask_secrets("key is x", "", "x"), "key is x")
         self.assertEqual(mask_secrets("", SECRET), "")
@@ -70,6 +97,20 @@ class SanitizeLogTests(unittest.TestCase):
         self.assertNotIn("\n", result)
         self.assertNotIn("\r", result)
         self.assertLessEqual(len(result), MAX_LOG_CHARS + 1)
+        self.assertTrue(result.endswith("…"))
+
+    def test_all_line_breaking_controls_are_flattened(self):
+        message = "GET /api\u2028injected: alert\vsecondary\x00third\x7ffourth"
+        result = sanitize_log(message)
+        self.assertNotIn("\u2028", result)
+        self.assertNotIn("\v", result)
+        self.assertNotIn("\x00", result)
+        self.assertNotIn("\x7f", result)
+        self.assertIn("injected: alert secondary third fourth", result)
+
+    def test_bound_includes_the_truncation_marker(self):
+        result = sanitize_log("x" * (MAX_LOG_CHARS + 50))
+        self.assertEqual(len(result), MAX_LOG_CHARS)
         self.assertTrue(result.endswith("…"))
 
     def test_query_token_in_request_line_is_masked(self):

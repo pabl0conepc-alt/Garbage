@@ -44,8 +44,73 @@ _QUERY_SECRET = re.compile(
     re.IGNORECASE,
 )
 _BEARER_TOKEN = re.compile(r"(\bbearer\s+)([A-Za-z0-9._~+/=-]{6,})", re.IGNORECASE)
-_CONTROL_CHARS = re.compile(r"[\r\n\t]+")
+# Every character that can end a line in a log viewer, including C0/C1
+# controls and the Unicode line/paragraph separators. A single \r or \n was
+# flattened before; those others let a caller forge a second log line.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 _WHITESPACE = re.compile(r"\s{2,}")
+
+
+def _ignorable(char: str) -> bool:
+    """Whitespace and control characters skipped when matching a known key."""
+    return char.isspace() or ord(char) < 32 or 127 <= ord(char) <= 159
+
+
+def _fold_char(char: str) -> str:
+    lowered = char.lower()
+    return lowered if len(lowered) == 1 else char  # e.g. 'İ'.lower() is two chars
+
+
+def _fold(text: str) -> str:
+    return "".join(_fold_char(char) for char in text if not _ignorable(char))
+
+
+def _mask_known(result: str, secrets: Iterable[str]) -> str:
+    """Mask known keys even when echoed with another casing or in chunks.
+
+    A service may uppercase a key, percent-encode it with lower-case hex, wrap
+    a base64 value across lines, or split it around a control character. Match
+    against a whitespace/control-free, case-folded copy of the message and
+    replace the corresponding span of the original text.
+    """
+    values: list[str] = []
+    for secret in secrets:
+        if secret and len(secret) >= _MIN_SECRET_LENGTH:
+            values.extend(_variants(secret))
+    if not values:
+        return result
+    chars: list[str] = []
+    positions: list[int] = []
+    for index, char in enumerate(result):
+        if not _ignorable(char):
+            chars.append(_fold_char(char))
+            positions.append(index)
+    if not chars:
+        return result
+    normalized = "".join(chars)
+    spans: list[tuple[int, int]] = []
+    for value in sorted(set(values), key=len, reverse=True):
+        needle = _fold(value)
+        if not needle:
+            continue
+        start = 0
+        while True:
+            found = normalized.find(needle, start)
+            if found < 0:
+                break
+            spans.append((positions[found], positions[found + len(needle) - 1] + 1))
+            start = found + len(needle)
+    if not spans:
+        return result
+    merged: list[tuple[int, int]] = []
+    for begin, end in sorted(spans):
+        if merged and begin <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((begin, end))
+    for begin, end in reversed(merged):
+        result = result[:begin] + REDACTED + result[end:]
+    return result
 
 
 def _variants(secret: str) -> Iterable[str]:
@@ -58,7 +123,10 @@ def _variants(secret: str) -> Iterable[str]:
         values.append(double_encoded)
     if len(secret) >= 8:
         try:
-            values.append(base64.b64encode(secret.encode("utf-8")).decode("ascii"))
+            raw = secret.encode("utf-8")
+            values.append(base64.b64encode(raw).decode("ascii"))
+            # Tokens carried in a URL/path are commonly URL-safe base64.
+            values.append(base64.urlsafe_b64encode(raw).decode("ascii"))
         except UnicodeError:  # pragma: no cover - str.encode already handles this
             pass
     # Longest first, so an encoded value is not partially replaced by a short
@@ -76,11 +144,7 @@ def mask_secrets(message: object, *secrets: str) -> str:
     result = "" if message is None else str(message)
     if not result:
         return result
-    for secret in secrets:
-        if not secret:
-            continue
-        for value in _variants(secret):
-            result = result.replace(value, REDACTED)
+    result = _mask_known(result, secrets)
     result = _HEADER_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3) or ''}{REDACTED}", result)
     result = _QUERY_SECRET.sub(lambda m: f"{m.group(1)}{REDACTED}", result)
     result = _FIELD_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}{REDACTED}", result)
@@ -99,7 +163,7 @@ def sanitize_log(message: object, *secrets: str) -> str:
     result = _CONTROL_CHARS.sub(" ", result)
     result = _WHITESPACE.sub(" ", result).strip()
     if len(result) > MAX_LOG_CHARS:
-        return result[:MAX_LOG_CHARS] + "…"
+        return result[: MAX_LOG_CHARS - 1] + "…"
     return result
 
 

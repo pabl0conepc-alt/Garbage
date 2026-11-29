@@ -2,6 +2,7 @@
 
 import gzip
 import tempfile
+import tracemalloc
 import unittest
 from pathlib import Path
 
@@ -66,6 +67,26 @@ class FixtureAuditTests(unittest.TestCase):
         gzip_path.write_bytes(gzip.compress(f'{{"cpf": "{CPF}"}}'.encode("utf-8")))
         (self.root / "blob.der").write_bytes(b"\x00\xff\xfe" + AWS_KEY.encode())
         self.assertEqual([item.kind for item in scan_paths([self.root])], ["valid-looking cpf"])
+
+    def test_gzip_bomb_is_read_with_a_bounded_allocation(self):
+        payload = gzip.compress(b"a" * (32 * 1024 * 1024), compresslevel=9)
+        path = self.root / "bomb.json.gz"
+        path.write_bytes(payload)
+        tracemalloc.start()
+        try:
+            findings = scan_file(path)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(findings, [])
+        self.assertLess(peak, 40 * 1024 * 1024)  # old code expanded the whole 32 MiB
+
+    def test_corrupt_gzip_is_skipped_instead_of_crashing(self):
+        data = bytearray(gzip.compress(b'{"cpf": "123.456.789-09"}' * 50))
+        data[10] ^= 0xFF  # corrupt the deflate stream (zlib.error, not BadGzipFile)
+        path = self.root / "corrupt.json.gz"
+        path.write_bytes(data)
+        self.assertEqual(scan_file(path), [])
 
     def test_current_repository_fixtures_are_clean(self):
         self.assertEqual(scan_paths([DEFAULT_FIXTURES]), [])
