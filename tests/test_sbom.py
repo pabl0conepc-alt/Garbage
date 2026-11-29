@@ -288,6 +288,13 @@ class SpdxJsonTests(unittest.TestCase):
         self.assertEqual(document.extra["dataLicense"], "CC0-1.0")
         self.assertEqual(document.extra["creationInfo"]["creators"], ["Tool: Garbage-1.0"])
 
+    def test_originator_is_used_when_supplier_is_noassertion(self):
+        source = copy.deepcopy(SPDX_JSON)
+        source["packages"][0]["supplier"] = "NOASSERTION"
+        source["packages"][0]["originator"] = "Organization: Acme"
+        lib = import_spdx_json(source).components[0]
+        self.assertEqual(lib.supplier, "Acme")  # Organization: Acme do originator
+
     def test_validation(self):
         bad_documents = []
         for key in ("spdxVersion", "dataLicense", "SPDXID", "name", "documentNamespace", "creationInfo"):
@@ -326,6 +333,11 @@ class SpdxTagValueTests(unittest.TestCase):
         self.assertEqual(document.components[1].extra["PackageHomePage"], "https://other.example")
         self.assertEqual(document.extra["Creator"], "Tool: Garbage-1.0")
 
+    def test_originator_is_used_when_supplier_is_noassertion(self):
+        text = SPDX_TAG.replace("PackageSupplier: Organization: Acme", "PackageSupplier: NOASSERTION\nPackageOriginator: Organization: Acme")
+        lib = import_spdx_tag_value(text).components[0]
+        self.assertEqual(lib.supplier, "Acme")
+
     def test_validation_and_independent_parser(self):
         with patch("garbage_intel.sbom.json.loads", side_effect=AssertionError("JSON não deve ser usado")):
             self.assertEqual(import_spdx_tag_value(SPDX_TAG).components[0].name, "lib")
@@ -353,6 +365,18 @@ class SpdxRdfTests(unittest.TestCase):
         self.assertEqual(lib.extra["unexpected"], {"@attrs": {"free": "yes"}, "#text": "kept"})
         self.assertEqual(lib.extra["@attrs"]["rdf:about"], "SPDXRef-lib")
         self.assertEqual(document.extra["dataLicense"]["@resource"], "http://spdx.org/licenses/CC0-1.0")
+
+    def test_originator_is_used_when_supplier_is_noassertion(self):
+        text = SPDX_RDF.replace(
+            "<spdx:supplier>\n          <spdx:Agent rdf:about=\"SPDXRef-org\"><spdx:name>Acme</spdx:name></spdx:Agent>\n        </spdx:supplier>",
+            "<spdx:supplier>NOASSERTION</spdx:supplier>",
+        ) + ""
+        text = text.replace(
+            "<spdx:licenseDeclared rdf:resource=\"http://spdx.org/licenses/MIT\"/>",
+            "<spdx:originator>Organization: Acme</spdx:originator>\n        <spdx:licenseDeclared rdf:resource=\"http://spdx.org/licenses/MIT\"/>",
+        )
+        lib = import_spdx_rdf(text).components[0]
+        self.assertEqual(lib.supplier, "Acme")
 
     def test_validation(self):
         for invalid in (

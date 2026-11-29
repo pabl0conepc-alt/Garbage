@@ -45,7 +45,10 @@ components, extra)`:
   aparição; `NOASSERTION`, `NONE` e vazios são descartados — ausência de
   licença declarada não é uma licença.
 - `supplier`: nome do fornecedor; `Organization: Acme`, `Person: Ana` e
-  `Tool: x` viram `Acme`, `Ana` e `x`; `NOASSERTION` vira `""`.
+  `Tool: x` viram `Acme`, `Ana` e `x`; `NOASSERTION` vira `""`. Quando o
+  fornecedor é `NOASSERTION`/ausente nos adaptadores SPDX, o `originator`
+  declarado é usado como fornecedor; caso contrário ele é preservado em
+  `extra`.
 - `extra`: todo campo que não virou um dos campos acima, copiado (não é
   referência ao objeto de entrada). Inclui campos conhecidos não
   representados (`type`, `bom-ref`, `downloadLocation`, `publisher`,

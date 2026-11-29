@@ -183,6 +183,29 @@ def classification_to_tlp(value: object) -> TlpLevel:
         return TlpLevel.RED
 
 
+def _restricted_collection_label(value: object) -> bool:
+    """Whether a free-form ``collection_basis`` explicitly means TLP:RED.
+
+    Only recognised labels count: ``collection_basis`` also holds descriptions
+    such as ``"user-provided"``, so an unknown value must stay neutral (see
+    :func:`is_restricted`). TLP-prefixed spellings are recognised as well —
+    ``"TLP:RED"`` is an explicit restriction just like ``"restricted"``.
+    """
+    label = _label(value)
+    if label.startswith("tlp:"):
+        label = label[4:].strip()
+    elif label.startswith("tlp "):
+        label = label[4:].strip()
+    if label in ("amber+strict", "amber strict", "amberstrict"):
+        return True
+    if label in TLP and TlpLevel(label) is TlpLevel.RED:
+        return True
+    return (
+        label in INTERNAL_CLASSIFICATIONS
+        and INTERNAL_CLASSIFICATIONS[label] is TlpLevel.RED
+    )
+
+
 def is_restricted(item: object) -> bool:
     """Whether a record carries an explicit restricted classification.
 
@@ -199,8 +222,7 @@ def is_restricted(item: object) -> bool:
             if key in item and classification_to_tlp(item[key]) is TlpLevel.RED:
                 return True
         for key in COLLECTION_KEYS:
-            label = _label(item.get(key))
-            if label in INTERNAL_CLASSIFICATIONS and INTERNAL_CLASSIFICATIONS[label] is TlpLevel.RED:
+            if _restricted_collection_label(item.get(key)):
                 return True
         metadata = item.get("metadata")
         if isinstance(metadata, dict) and is_restricted(metadata):

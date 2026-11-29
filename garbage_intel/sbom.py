@@ -762,10 +762,19 @@ def _component_from_spdx_fields(fields: Mapping[str, Any]) -> Component:
         fields.get("licenseDeclared"), fields.get("licenseConcluded"), fields.get("licenseInfoFromFiles"),
     ]
     purl = _text(fields.get("purl")) or _purl_from_refs(fields.get("externalRefs"))
+    supplier_value = fields.get("supplier")
+    originator_value = fields.get("originator")
+    supplier = supplier_value
+    # NOASSERTION is not a supplier: when it is the only supplier value, the
+    # declared originator must not be lost.
+    if not _supplier(supplier_value) and originator_value:
+        supplier = originator_value
+    extra = dict(fields.get("_extra") or {})
+    if originator_value and supplier is not originator_value:
+        extra.setdefault("originator", copy.deepcopy(originator_value))
     return _component(
         fields.get("name"), fields.get("versionInfo"), purl, hashes, licenses,
-        fields.get("supplier") or fields.get("originator"),
-        fields.get("_extra") or {},
+        supplier, extra,
     )
 
 
@@ -958,11 +967,15 @@ def _rdf_package_fields(element: ET.Element) -> dict[str, Any]:
             values.append(_rdf_text(license_nodes[0] if license_nodes else element_ref))
         licenses[key] = values
     supplier = ""
-    for key in ("supplier", "originator"):
-        if key in fields:
-            supplier = _rdf_text(fields[key][0])
-            if key == "supplier":
-                break
+    if "supplier" in fields:
+        supplier = _rdf_text(fields["supplier"][0])
+    originator = ""
+    if "originator" in fields:
+        originator = _rdf_text(fields["originator"][0])
+    if not _supplier(supplier) and originator:
+        supplier = originator
+    elif originator:
+        extra["originator"] = _rdf_value(fields["originator"][0])
     refs: list[dict[str, str]] = []
     for container in fields.get("externalRef", []):
         nodes = [container] + _descendants(container, "ExternalRef")

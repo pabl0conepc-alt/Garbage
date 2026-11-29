@@ -60,8 +60,10 @@ Nada de credencial é armazenado no `Finding`:
   parte da lista de campos que nunca entram na saída.
 - Como proteção adicional, `redact_secrets` substitui por `[REDACTED]` padrões
   presentes no texto de evidência: `Bearer`/`Basic`, JWT, chaves de nuvem,
-  atribuições `password=...`/`token: ...`, usuário em URL (`https://u:p@host`),
-  parâmetros de URL com segredos e elementos XML como
+  atribuições `password=...`/`token: ...` (também com chave entre aspas, como
+  `"password": "..."` ou `'api_token': '...'`, e com prefixo, como
+  `db_password=...` e `client_secret=...`), usuário em URL
+  (`https://u:p@host`), parâmetros de URL com segredos e elementos XML como
   `<password>...</password>`.
 - `target` também passa por essa limpeza e descarta usuário, consulta e
   fragmento de URLs.

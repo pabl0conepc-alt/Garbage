@@ -186,6 +186,10 @@ def validate_sarif(data: Any) -> dict[str, Any]:
             message = result.get("message")
             if message is not None and not isinstance(message, dict):
                 raise ValidationError(f"{r_where}.message must be an object")
+            if isinstance(message, dict):
+                text_value = message.get("text")
+                if text_value is not None and not isinstance(text_value, str):
+                    raise ValidationError(f"{r_where}.message.text must be a string")
             text = _message_text(result)
             result_summaries.append(
                 {

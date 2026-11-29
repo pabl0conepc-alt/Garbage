@@ -81,9 +81,13 @@ _SECRET_NAMES = (
     "private[_-]?key", "authorization", "authentication", "auth",
     "credential(?:s)?", "session[_-]?(?:key|id)", "cookie", "bearer", "basic",
 )
+# The key may be quoted (JSON-like evidence quotes) and carry a prefix such as
+# ``db_password`` or ``client_secret``; a bare ``\bpassword\b`` misses both.
 _ASSIGNMENT = re.compile(
-    r"(?i)\b(?P<key>" + "|".join(_SECRET_NAMES) + r")\b\s*[:=]\s*"
-    r"(?P<quote>[\"']?)(?P<value>[^\s,;\[\]{}\"']{1,200})(?![A-Za-z0-9_])(?P=quote)"
+    r"(?i)(?<!\w)(?P<key_quote>[\"']?)"
+    r"(?P<key>(?:[A-Za-z0-9]+[_-])*(?:" + "|".join(_SECRET_NAMES) + r"))\b(?P=key_quote)"
+    r"\s*[:=]\s*(?P<value_quote>[\"']?)"
+    r"(?P<value>[^\s,;\[\]{}\"']{1,200})(?![A-Za-z0-9_])(?P=value_quote)"
     r"(?!\s*\[REDACTED\])"
 )
 _SCHEME_SECRET = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{8,}")

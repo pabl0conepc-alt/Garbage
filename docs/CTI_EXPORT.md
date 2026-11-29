@@ -39,8 +39,10 @@ Recognised fields: `classification`, `classificacao`, `tlp`, `sensitivity`,
 `sensibilidade`, `handling`, plus a nested `metadata` object. The database's
 `collection_basis` field is also consulted, but only explicit restricted
 labels there are honoured: unrecognised values are not treated as restricted
-because the field is free-form. **An unrecognised value in an explicit
-classification field fails closed as TLP:RED.**
+because the field is free-form. TLP spellings such as `TLP:RED`, `tlp:red`,
+`TLP RED` and `TLP:AMBER+STRICT` count as explicit restricted labels there.
+**An unrecognised value in an explicit classification field fails closed as
+TLP:RED.**
 
 ## Distribution validation
 
