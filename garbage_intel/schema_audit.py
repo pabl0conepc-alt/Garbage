@@ -533,8 +533,24 @@ def _columns(connection: sqlite3.Connection) -> dict[str, list[str]]:
 
 def _snapshot(path: Path) -> dict[str, Any]:
     with _readonly(path) as connection:
-        tables = sorted(_tables(connection))
-        indexes = sorted(_indexes(connection))
+        # Keep definitions, not just names: a migration that rewrites an
+        # index/trigger/table in place is non-idempotent even though the set
+        # of object names never changes.
+        table_defs = sorted(
+            (row[0], row[1])
+            for row in connection.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'table'"
+            )
+            if not _is_shadow(row[0])
+        )
+        index_defs = sorted(
+            (row[0], row[1])
+            for row in connection.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'index'"
+            )
+            if not _is_shadow(row[0])
+        )
+        tables = [name for name, _ in table_defs]
         columns = {
             table: [
                 [row[1], row[2], int(row[3]), row[4], int(row[5])]
@@ -544,10 +560,10 @@ def _snapshot(path: Path) -> dict[str, Any]:
             ]
             for table in tables
         }
-        triggers = sorted(
-            row[0]
+        trigger_defs = sorted(
+            (row[0], row[1])
             for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+                "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"
             )
             if not _is_shadow(row[0])
         )
@@ -571,9 +587,9 @@ def _snapshot(path: Path) -> dict[str, Any]:
                 )
     migrations.sort()
     return {
-        "tables": tables,
-        "indexes": indexes,
-        "triggers": triggers,
+        "tables": table_defs,
+        "indexes": index_defs,
+        "triggers": trigger_defs,
         "columns": columns,
         "migrations": migrations,
         "registry_counts": registry_counts,
@@ -587,10 +603,13 @@ def _differences(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
         ("indexes", "index"),
         ("triggers", "trigger"),
     ):
-        old = set(before[key])
-        new = set(after[key])
-        changes.extend(f"{label} added: {name}" for name in sorted(new - old))
-        changes.extend(f"{label} removed: {name}" for name in sorted(old - new))
+        old = {name: sql for name, sql in before[key]}
+        new = {name: sql for name, sql in after[key]}
+        changes.extend(f"{label} added: {name}" for name in sorted(new.keys() - old.keys()))
+        changes.extend(f"{label} removed: {name}" for name in sorted(old.keys() - new.keys()))
+        for name in sorted(old.keys() & new.keys()):
+            if old[name] != new[name]:
+                changes.append(f"{label} changed: {name}")
 
     old_columns = before["columns"]
     new_columns = after["columns"]

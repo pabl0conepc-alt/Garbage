@@ -78,6 +78,19 @@ class ParserLimitsTests(unittest.TestCase):
         with self.assertRaises(LimitExceeded):
             check_number(10**5000, limits)
 
+    def test_int_digit_count_is_exact_across_chunks(self):
+        limits = Limits(max_number_digits=18)
+        self.assertEqual(check_number(10**18 - 1, limits), 18)
+        # 10**18 has 19 digits: the old chunk counter reported 18 and let it
+        # through, so a huge int could evade the digit ceiling entirely.
+        with self.assertRaises(LimitExceeded) as caught:
+            check_number(10**18, limits)
+        self.assertEqual((caught.exception.kind, caught.exception.value), ("number", 19))
+        with self.assertRaises(LimitExceeded) as caught:
+            check_number(-(10**18 + 1), limits)
+        self.assertEqual(caught.exception.value, 19)
+        self.assertEqual(check_number(10**36 - 1, Limits(max_number_digits=36)), 36)
+
     def test_budget_is_cumulative_across_reads(self):
         budget = Budget(Limits(max_expansion_bytes=10))
         self.assertEqual(read_bounded(io.BytesIO(b"12345"), budget), b"12345")

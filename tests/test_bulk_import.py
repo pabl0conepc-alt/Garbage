@@ -270,6 +270,30 @@ class ParquetTests(unittest.TestCase):
         with self.assertRaisesRegex(bulk_import.BulkImportError, "encrypted"):
             bulk_import.read_parquet_metadata(path)
 
+    def test_rejects_malformed_footer_field_types(self):
+        # A scalar where a list is expected used to escape as a raw TypeError.
+        path = self.directory / "malformed.parquet"
+        for field_id, field, message in (
+            (2, (2, 4, _zigzag(5)), "schema"),
+            (5, (5, 4, _zigzag(7)), "metadata"),
+            (4, (4, 4, _zigzag(9)), "row groups"),
+        ):
+            valid = {
+                2: (2, 9, _sequence([], 12)),
+                4: (4, 9, _sequence([], 12)),
+                5: (5, 9, _sequence([], 12)),
+            }
+            valid[field_id] = field
+            valid[1] = (1, 4, _zigzag(2))
+            valid[3] = (3, 6, _zigzag(1))
+            footer = _struct([valid[key] for key in sorted(valid)])
+            path.write_bytes(
+                b"PAR1" + b"\x00" * 8 + footer
+                + struct.pack("<I", len(footer)) + b"PAR1"
+            )
+            with self.assertRaisesRegex(bulk_import.BulkImportError, message):
+                bulk_import.read_parquet_metadata(path)
+
 
 class IncrementalReaderTests(unittest.TestCase):
     def setUp(self):
@@ -341,6 +365,26 @@ class IncrementalReaderTests(unittest.TestCase):
 
         reader.reset(self.path)
         self.assertEqual(reader.read_new(self.path), [{"id": 9}])
+
+    def test_detects_symlink_repoint_as_rotation(self):
+        first = self.directory / "first.jsonl"
+        second = self.directory / "second.jsonl"
+        first.write_text('{"id": 1}\n', encoding="utf-8")
+        second.write_text('{"id": 9}\n', encoding="utf-8")
+        link = self.directory / "feed-link.jsonl"
+        link.symlink_to(first)
+        reader = bulk_import.IncrementalReader()
+        self.assertEqual(reader.read_new(link), [{"id": 1}])
+
+        temporary = self.directory / "link.tmp"
+        temporary.symlink_to(second)
+        os.replace(temporary, link)
+        # The path still exists and has a new inode: this is a rotation, not
+        # an unrelated file to import from byte zero (which would duplicate).
+        with self.assertRaisesRegex(bulk_import.FileRotatedError, "rotated"):
+            reader.read_new(link)
+        reader.reset(link)
+        self.assertEqual(reader.read_new(link), [{"id": 9}])
 
     def test_detects_same_size_in_place_change(self):
         self.path.write_text('{"id": 1}\n', encoding="utf-8")

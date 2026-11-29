@@ -62,7 +62,10 @@ assert verify_deletion_report(report, database)  # also checks the database
 `content_sha256` covers the exact SQLite rows as read before removal. Raw
 payloads are **not** copied into the report. Each `proof_hash` covers the
 record fields and the previous proof hash (a chain), and `digest` covers the
-whole report; editing any field invalidates verification.
+whole report; editing any field invalidates verification. Groups larger than
+`MAX_KEYS` (500) are split into several chained records so **every** removed
+row key is listed and checked; `quantity` always equals the number of keys in
+that record, and verification rejects a mismatch.
 `verify_deletion_report(report)` checks schema, types, the allowed targets,
 the chain, summary counts and digest. With a `database` argument it also
 checks that recorded rows are absent and that evidence is unchanged while the

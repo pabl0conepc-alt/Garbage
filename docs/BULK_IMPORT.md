@@ -66,6 +66,8 @@ schema (`type`, `repetition_type`, `converted_type`, `num_children`) e
   página de dicionário, índice de página, bloom filter nem estatísticas de
   coluna. Não é um leitor de Parquet: é apenas um inspetor do footer.
 - Row groups aparecem só como contagem; não há detalhe por coluna.
+- Campos obrigatórios com tipo inesperado (por exemplo `schema` escalar) são
+  rejeitados com `BulkImportError`, não com `TypeError` cru.
 - `logicalType` aninhado e `column_orders` são ignorados. O schema devolvido
   usa os tipos primitivos e `converted_type` (o enum legado); tipos lógicos
   modernos não são traduzidos.
@@ -104,6 +106,13 @@ memória. Por arquivo monitorado são guardados:
 - `mtime_ns`: horário de modificação nanossegundos;
 - `frame`: SHA-256 do conteúdo da última linha consumida;
 - `line_number`: última linha consumida.
+
+O estado é indexado pelo **caminho usado pelo chamador** (absoluto, sem
+resolver symlinks), não pelo `realpath`. Assim, reposicionar um symlink para
+outro arquivo troca a identidade sob a mesma chave e dispara
+`FileRotatedError`, em vez de criar um estado novo e reimportar o arquivo desde
+o byte zero. Checkpoints antigos gravados sob `realpath` são adotados na
+primeira leitura seguinte.
 
 Comportamento:
 

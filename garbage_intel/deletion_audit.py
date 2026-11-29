@@ -150,7 +150,7 @@ def _make_record(
         proof_hash="",
         content_sha256=content_hash,
         previous_hash=previous_hash,
-        keys=tuple(tuple(key) for key in keys[:MAX_KEYS]),
+        keys=tuple(tuple(key) for key in keys),
     )
     return replace(record, proof_hash=_proof(record))
 
@@ -264,8 +264,15 @@ def deletion_report(
         previous = GENESIS
         for target in _ORDER:
             rows = collected[target]
-            if rows:
-                record = _make_record(target, rows, _keys(rows, target), moment, previous)
+            keys = _keys(rows, target)
+            # Split large groups into chained records so every removed row key
+            # is recorded. Truncating keys made the extra deletions invisible
+            # to verify_deletion_report() and forgeable after the fact.
+            for start in range(0, len(rows), MAX_KEYS):
+                stop = start + MAX_KEYS
+                record = _make_record(
+                    target, rows[start:stop], keys[start:stop], moment, previous
+                )
                 records.append(record)
                 previous = record.proof_hash
             _delete_rows(connection, target, rows)
@@ -360,6 +367,10 @@ def verify_deletion_report(
                     or not all(isinstance(part, str) and part for part in key)
                 ):
                     return False
+            # Every reported row must have a recorded key; otherwise a record
+            # can claim extra deletions that the database check never sees.
+            if item["quantity"] != len(keys):
+                return False
             record = DeletionRecord(
                 id=item["id"],
                 timestamp=item["timestamp"],
