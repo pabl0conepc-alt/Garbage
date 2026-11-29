@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from .errors import ValidationError
 from .intel import get_run
 from .modules.intel_account_connectors import normalise_username
+from .reporting import MAX_ITEMS, clean_text, clean_value
 
 NAME_TYPES = {"username", "persona-name", "telegram-name", "custom-url", "previous-username", "user-id"}
 DISPLAY_KEYS = ("display_name", "global_name")
@@ -30,7 +31,15 @@ _WORD = re.compile(r"[a-z0-9à-ú]{3,}")
 
 
 def _findings(run: dict[str, Any]) -> list[dict[str, Any]]:
-    return [item for item in run.get("results") or [] if item.get("status") == "ok" and item.get("result_type")]
+    """Only successful findings, with credentials masked and values bounded."""
+    result = []
+    for raw in (run.get("results") or [])[:MAX_ITEMS]:
+        item = clean_value(raw)
+        if not isinstance(item, dict):
+            continue
+        if item.get("status") == "ok" and item.get("result_type"):
+            result.append(item)
+    return result
 
 
 def _names(items: list[dict[str, Any]], query: str) -> set[str]:
@@ -75,9 +84,15 @@ def compare_runs(database: str, run_a: str, run_b: str) -> dict[str, Any]:
     signals: list[dict[str, Any]] = []
 
     def signal(name: str, weight: int, detail: str, evidence: list[str]) -> None:
-        signals.append({"signal": name, "weight": weight, "detail": detail, "evidence": evidence[:10]})
+        signals.append({
+            "signal": name,
+            "weight": weight,
+            "detail": clean_text(detail),
+            "evidence": [clean_text(item, limit=500) for item in evidence[:10]],
+        })
 
-    names_a, names_b = _names(items_a, a["query_value"]), _names(items_b, b["query_value"])
+    query_a, query_b = clean_text(a["query_value"]), clean_text(b["query_value"])
+    names_a, names_b = _names(items_a, query_a), _names(items_b, query_b)
     exact = sorted(names_a & names_b)
     if exact:
         signal("same-name", 25, "The same name or handle appears in both.", exact)
@@ -121,8 +136,8 @@ def compare_runs(database: str, run_a: str, run_b: str) -> dict[str, Any]:
     score = min(100, sum(item["weight"] for item in signals))
     level = "strong" if score >= 60 else "moderate" if score >= 30 else "weak" if score else "none"
     return {
-        "a": {"run_id": a["id"], "query_type": a["query_type"], "query_value": a["query_value"], "findings": len(items_a)},
-        "b": {"run_id": b["id"], "query_type": b["query_type"], "query_value": b["query_value"], "findings": len(items_b)},
+        "a": {"run_id": a["id"], "query_type": a["query_type"], "query_value": query_a, "findings": len(items_a)},
+        "b": {"run_id": b["id"], "query_type": b["query_type"], "query_value": query_b, "findings": len(items_b)},
         "score": score,
         "level": level,
         "signals": sorted(signals, key=lambda item: -item["weight"]),

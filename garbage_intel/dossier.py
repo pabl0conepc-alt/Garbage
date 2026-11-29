@@ -17,6 +17,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
+from .reporting import clean_text, clean_value
+
 MAX_LIST = 500
 SOURCE_NAMES = {
     "abuseipdb": "AbuseIPDB", "brasilapi-cnpj": "BrasilAPI", "br-documents": "verificação offline",
@@ -73,16 +75,22 @@ class Facts:
 
     def __init__(self, results: Iterable[dict[str, Any]]) -> None:
         self.by_type: dict[str, dict[str, dict[str, Any]]] = {}
-        for item in results:
-            value = str(item.get("value") or "").strip()
+        for raw in results:
+            item = clean_value(raw)
+            if not isinstance(item, dict):
+                continue
+            value = clean_text(item.get("value"), limit=2000).strip()
             if not value or item.get("status") not in ("ok", None):
                 continue
-            bucket = self.by_type.setdefault(item["result_type"], {})
+            bucket = self.by_type.setdefault(str(item["result_type"]), {})
+            if value.lower() not in bucket and len(bucket) >= MAX_LIST:
+                continue
             entry = bucket.setdefault(value.lower(), {"value": value, "data": {}, "sources": []})
             for key, data_value in (item.get("data") or {}).items():
                 entry["data"].setdefault(key, data_value)
-            if item["connector_id"] not in entry["sources"]:
-                entry["sources"].append(item["connector_id"])
+            source = clean_text(item.get("connector_id"), limit=200)
+            if source and source not in entry["sources"]:
+                entry["sources"].append(source)
 
     def all(self, *types: str) -> list[dict[str, Any]]:
         merged: dict[str, dict[str, Any]] = {}
@@ -1183,7 +1191,8 @@ def _own_intel(body: dict[str, Any], facts: Facts) -> None:
 
 def build(run: dict[str, Any], labels: dict[str, str] | None = None) -> dict[str, Any]:
     """Dossier for one stored run (as returned by intel.get_run)."""
-    query_type, value = run.get("query_type", ""), run.get("query_value", "")
+    query_type = clean_text(run.get("query_type", ""), limit=120)
+    value = clean_text(run.get("query_value", ""), limit=2000)
     facts = Facts(run.get("results") or [])
     if query_type == "domain":
         body = _domain(value, facts)

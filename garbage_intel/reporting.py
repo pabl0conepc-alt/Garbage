@@ -1,14 +1,22 @@
-"""Interchange renderers for integrated investigation reports."""
+"""Interchange renderers for integrated investigation reports.
+
+HTML, Markdown, JSON and CSV all go through :func:`sanitize_report`, so the
+same section choice, the same credential masking and the same size limits
+apply to every export. Nothing here fetches data or writes to the database.
+"""
 
 from __future__ import annotations
 
 import csv
 import html
 import json
+import re
 from collections import defaultdict
+from html.parser import HTMLParser
 from io import StringIO
 from typing import Any
 
+from .redaction import mask_secrets
 
 CSV_FIELDS = (
     "investigation_id",
@@ -29,6 +37,182 @@ CSV_FIELDS = (
     "record_class",
 )
 
+# One field is never allowed to dominate an export; collections are capped
+# before rendering so no format can grow without bound.
+MAX_TEXT_CHARS = 4000
+MAX_ITEMS = 500
+MAX_SVG_CHARS = 100_000
+MAX_SVG_ATTR_CHARS = 200
+TRUNCATION_MARK = "… [truncated]"
+_NOTE_TRUNCATED = "Some report fields or lists were shortened to keep the export bounded."
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_UNSAFE_SCHEME = re.compile(r"^\s*(?:javascript|vbscript|data):", re.IGNORECASE)
+
+# Only the small vocabulary emitted by report_sections.graph_svg is kept.
+_SVG_TAGS = frozenset({"svg", "g", "rect", "line", "circle", "text", "title", "desc"})
+_SVG_ATTRS = frozenset({
+    "xmlns", "viewbox", "width", "height", "role", "aria-label", "fill",
+    "stroke", "stroke-width", "x1", "y1", "x2", "y2", "cx", "cy", "r",
+    "x", "y", "font-family", "font-size", "text-anchor", "class", "id",
+})
+
+
+def clean_text(value: object, *, limit: int = MAX_TEXT_CHARS) -> str:
+    """Mask credentials, drop control characters and bound a text value."""
+    text = "" if value is None else str(value)
+    text = mask_secrets(text)
+    text = _CONTROL_CHARS.sub(" ", text)
+    if len(text) > limit:
+        return text[:limit] + TRUNCATION_MARK
+    return text
+
+
+def clean_value(value: object) -> object:
+    """Recursively apply :func:`clean_text` to strings and cap collections."""
+    if isinstance(value, str):
+        return clean_text(value)
+    if isinstance(value, dict):
+        return {
+            str(key): clean_value(item)
+            for key, item in list(value.items())[:MAX_ITEMS]
+        }
+    if isinstance(value, (list, tuple)):
+        return [clean_value(item) for item in value[:MAX_ITEMS]]
+    return value
+
+
+def _has_truncation(value: object) -> bool:
+    if isinstance(value, str):
+        return TRUNCATION_MARK in value
+    if isinstance(value, dict):
+        return any(_has_truncation(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_truncation(item) for item in value)
+    return False
+
+
+class _SvgSanitizer(HTMLParser):
+    """Rebuild an SVG from an allowlist of tags and attributes."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.stack: list[str] = []
+        self.skipped = 0
+
+    def _attributes(self, attrs: list[tuple[str, str | None]]) -> list[str]:
+        result = []
+        for name, value in attrs:
+            key = name.lower()
+            if key not in _SVG_ATTRS or not value:
+                continue
+            if key == "xmlns" and value != "http://www.w3.org/2000/svg":
+                continue
+            if _UNSAFE_SCHEME.match(value):
+                continue
+            # HTMLParser lowercases names; SVG's viewBox is case-sensitive.
+            key = "viewBox" if key == "viewbox" else key
+            safe = html.escape(clean_text(value, limit=MAX_SVG_ATTR_CHARS), quote=True)
+            result.append(f'{key}="{safe}"')
+        return result
+
+    def _tag(self, tag: str, attrs: list[tuple[str, str | None]], close: bool = False) -> str:
+        rendered = "<" + tag
+        attributes = self._attributes(attrs)
+        if attributes:
+            rendered += " " + " ".join(attributes)
+        return rendered + ("/>" if close else ">")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.skipped:
+            self.skipped += 1
+            return
+        if tag not in _SVG_TAGS:
+            self.skipped = 1
+            return
+        self.parts.append(self._tag(tag, attrs))
+        self.stack.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.skipped or tag not in _SVG_TAGS:
+            return
+        self.parts.append(self._tag(tag, attrs, close=True))
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.skipped:
+            self.skipped -= 1
+            return
+        if self.stack and self.stack[-1] == tag:
+            self.parts.append("</" + tag + ">")
+            self.stack.pop()
+
+    def handle_data(self, data: str) -> None:
+        if self.skipped or not self.stack:
+            return
+        self.parts.append(html.escape(clean_text(data, limit=MAX_SVG_ATTR_CHARS), quote=True))
+
+
+def sanitize_svg(source: object) -> str:
+    """Return a safe, bounded SVG fragment, or an empty string."""
+    if not isinstance(source, str) or not source.lstrip().lower().startswith("<svg"):
+        return ""
+    parser = _SvgSanitizer()
+    try:
+        parser.feed(source)
+        parser.close()
+    except Exception:  # malformed markup must never break a report
+        return ""
+    result = "".join(parser.parts)
+    if (parser.stack or not result.startswith("<svg") or not result.endswith("</svg>")
+            or len(result) > MAX_SVG_CHARS):
+        return ""
+    return result
+
+
+def sanitize_report(report: dict[str, Any]) -> dict[str, Any]:
+    """Validate, mask, bound and normalise a report for every export format."""
+    if not isinstance(report, dict):
+        raise ValueError("invalid report data")
+    expected = {
+        "investigation": dict,
+        "observations": list,
+        "indicators": list,
+        "correlations": list,
+        "limitations": list,
+    }
+    for key, kind in expected.items():
+        if not isinstance(report.get(key), kind):
+            raise ValueError("invalid report data")
+    for key in ("observations", "indicators", "correlations"):
+        if any(not isinstance(item, dict) for item in report[key]):
+            raise ValueError("invalid report data")
+    from .report_sections import parse_sections
+
+    source = dict(report)
+    svg = source.pop("graph_svg", None)
+    cleaned = clean_value(source)
+    if not isinstance(cleaned, dict):  # pragma: no cover - source is a dict
+        raise ValueError("invalid report data")
+    raw_sections = report.get("sections")
+    if isinstance(raw_sections, (list, tuple)):
+        raw_sections = ",".join(str(item) for item in raw_sections)
+    cleaned["sections"] = list(parse_sections(raw_sections))
+    if not isinstance(cleaned.get("options"), dict):
+        cleaned["options"] = {}
+    metadata = cleaned.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    metadata["report_limits"] = {
+        "text_chars": MAX_TEXT_CHARS,
+        "max_items": MAX_ITEMS,
+        "truncated": _has_truncation(cleaned),
+    }
+    cleaned["metadata"] = metadata
+    safe_svg = sanitize_svg(svg)
+    if safe_svg:
+        cleaned["graph_svg"] = safe_svg
+    return cleaned
+
 
 def _spreadsheet_safe(value: object) -> str:
     text = str(value)
@@ -38,7 +222,7 @@ def _spreadsheet_safe(value: object) -> str:
 
 
 def _esc(value: object) -> str:
-    return html.escape(str(value if value is not None else ""))
+    return html.escape(clean_text(value), quote=True)
 
 
 def _json_list(value: object) -> list[dict[str, Any]]:
@@ -48,75 +232,12 @@ def _json_list(value: object) -> list[dict[str, Any]]:
 
 
 def render_csv_report(report: dict[str, Any]) -> str:
-    investigation = report.get("investigation")
-    observations = report.get("observations")
-    indicators = report.get("indicators")
-    correlations = report.get("correlations")
-    limitations = report.get("limitations")
-    if (
-        not isinstance(investigation, dict)
-        or not isinstance(observations, list)
-        or not isinstance(indicators, list)
-        or not isinstance(correlations, list)
-        or not isinstance(limitations, list)
-    ):
-        raise ValueError("invalid report data")
-
-    indicators_by_observation: dict[str, list[dict[str, str]]] = defaultdict(list)
-    for indicator in indicators:
-        if not isinstance(indicator, dict):
-            raise ValueError("invalid indicator data")
-        observation_id = str(indicator.get("source_observation_id", ""))
-        indicators_by_observation[observation_id].append(
-            {
-                "type": str(indicator.get("type", "")),
-                "value": str(indicator.get("value", "")),
-                "verification_status": str(
-                    indicator.get("verification_status", "")
-                ),
-            }
-        )
-
+    report = sanitize_report(report)
+    investigation = report["investigation"]
+    chosen = set(report["sections"])
     output = StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=CSV_FIELDS, lineterminator="\n")
     writer.writeheader()
-    for observation in observations or [None]:
-        has_observation = observation is not None
-        if has_observation and not isinstance(observation, dict):
-            raise ValueError("invalid observation data")
-        if observation is None:
-            observation = {}
-        row = {
-            "investigation_id": investigation.get("id", ""),
-            "investigation_name": investigation.get("name", ""),
-            "investigation_status": investigation.get("status", ""),
-            "record_type": "observation" if has_observation else "investigation",
-            "observation_id": observation.get("id", ""),
-            "title": observation.get("title", ""),
-            "content": observation.get("content", ""),
-            "source_reference": observation.get("source_reference", ""),
-            "collection_basis": observation.get("collection_basis", ""),
-            "observed_at": observation.get("observed_at", ""),
-            "recorded_at": observation.get("recorded_at", ""),
-            "indicators": json.dumps(
-                indicators_by_observation.get(str(observation.get("id", "")), []),
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ),
-            "correlations": json.dumps(
-                correlations, ensure_ascii=False, separators=(",", ":")
-            ),
-            "limitations": json.dumps(
-                limitations, ensure_ascii=False, separators=(",", ":")
-            ),
-            "record_id": "",
-            "record_class": "Observation (analyst-recorded, not independently verified)"
-            if has_observation
-            else "Investigation record",
-        }
-        writer.writerow(
-            {field: _spreadsheet_safe(value) for field, value in row.items()}
-        )
 
     def base_row(record_type: str, record_class: str) -> dict[str, Any]:
         return {
@@ -138,47 +259,104 @@ def render_csv_report(report: dict[str, Any]) -> str:
             "record_class": record_class,
         }
 
-    for entity in _json_list(report.get("entities")):
-        row = base_row("entity", "Entity registry record")
-        row.update(
-            record_id=entity.get("id", ""),
-            title=entity.get("name", ""),
-            content=entity.get("description", ""),
-            source_reference=entity.get("source_reference", ""),
-            collection_basis=entity.get("collection_basis", ""),
-            recorded_at=entity.get("created_at", ""),
-        )
+    def write(row: dict[str, Any]) -> None:
         writer.writerow({field: _spreadsheet_safe(value) for field, value in row.items()})
-    for relationship in _json_list(report.get("relationships")):
-        row = base_row("relationship", "Analyst-entered relationship")
-        row.update(
-            record_id=relationship.get("id", ""),
-            title=relationship.get("relationship_type", ""),
-            content=relationship.get("description", ""),
-            source_reference=relationship.get("source_reference", ""),
-            recorded_at=relationship.get("created_at", ""),
+
+    investigation_row = base_row("investigation", "Investigation record")
+    write(investigation_row)
+
+    include_observations = "observations" in chosen
+    observations = report["observations"]
+    indicators_by_observation: dict[str, list[dict[str, str]]] = defaultdict(list)
+    for indicator in report["indicators"]:
+        if not isinstance(indicator, dict):
+            raise ValueError("invalid indicator data")
+        indicators_by_observation[str(indicator.get("source_observation_id", ""))].append(
+            {
+                "type": str(indicator.get("type", "")),
+                "value": str(indicator.get("value", "")),
+                "verification_status": str(indicator.get("verification_status", "")),
+            }
         )
-        writer.writerow({field: _spreadsheet_safe(value) for field, value in row.items()})
-    for record in _json_list(report.get("evidence")):
-        row = base_row("evidence", "Hashed evidence record")
+    for observation in observations if include_observations else []:
+        if not isinstance(observation, dict):
+            raise ValueError("invalid observation data")
+        row = base_row("observation", "Observation (analyst-recorded, not independently verified)")
         row.update(
-            record_id=record.get("id", ""),
-            title=record.get("title", ""),
-            content=record.get("description", ""),
-            source_reference=record.get("source_reference", ""),
-            recorded_at=record.get("recorded_at", ""),
+            observation_id=observation.get("id", ""),
+            title=observation.get("title", ""),
+            content=observation.get("content", ""),
+            source_reference=observation.get("source_reference", ""),
+            collection_basis=observation.get("collection_basis", ""),
+            observed_at=observation.get("observed_at", ""),
+            recorded_at=observation.get("recorded_at", ""),
+            indicators=json.dumps(
+                indicators_by_observation.get(str(observation.get("id", "")), []),
+                ensure_ascii=False, separators=(",", ":"),
+            ),
+            correlations=json.dumps(report["correlations"], ensure_ascii=False, separators=(",", ":")),
+            limitations=json.dumps(report["limitations"], ensure_ascii=False, separators=(",", ":")),
         )
-        writer.writerow({field: _spreadsheet_safe(value) for field, value in row.items()})
-    for source in _json_list(report.get("sources")):
-        row = base_row("source", "Consulted source record")
-        row.update(
-            record_id=source.get("id", ""),
-            title=source.get("title", ""),
-            content=source.get("description", ""),
-            source_reference=source.get("reference", ""),
-            recorded_at=source.get("accessed_at", ""),
-        )
-        writer.writerow({field: _spreadsheet_safe(value) for field, value in row.items()})
+        write(row)
+
+    # When observations are absent from the export, the related records still
+    # need rows so the CSV carries the same facts as the other formats.
+    if not include_observations or not observations:
+        for indicator in report["indicators"] if "indicators" in chosen else []:
+            row = base_row("indicator", "Pattern-based indicator")
+            row.update(title=str(indicator.get("type", "")), content=str(indicator.get("value", "")),
+                       source_reference=str(indicator.get("source_reference", "")))
+            write(row)
+        for correlation in report["correlations"] if "correlations" in chosen else []:
+            row = base_row("correlation", "Exact-value correlation")
+            row.update(title=str(correlation.get("type", "")), content=str(correlation.get("value", "")))
+            write(row)
+        for limitation in report["limitations"] if "limitations" in chosen else []:
+            row = base_row("limitation", "Report limitation")
+            row.update(content=limitation)
+            write(row)
+
+    records = (
+        ("entities", "entity", "Entity registry record", "name", "description", "source_reference", "created_at"),
+        ("relationships", "relationship", "Analyst-entered relationship", "relationship_type", "description", "source_reference", "created_at"),
+        ("evidence", "evidence", "Hashed evidence record", "title", "description", "source_reference", "recorded_at"),
+        ("sources", "source", "Consulted source record", "title", "description", "reference", "accessed_at"),
+    )
+    for key, record_type, record_class, title_key, content_key, reference_key, time_key in records:
+        if key not in chosen:
+            continue
+        for record in _json_list(report.get(key)):
+            row = base_row(record_type, record_class)
+            row.update(
+                record_id=record.get("id", ""),
+                title=record.get(title_key, ""),
+                content=record.get(content_key, ""),
+                source_reference=record.get(reference_key, ""),
+                recorded_at=record.get(time_key, ""),
+            )
+            write(row)
+
+    if "techniques" in chosen:
+        for technique in report.get("techniques") or []:
+            if not isinstance(technique, dict):
+                continue
+            row = base_row("technique", "MITRE ATT&CK technique (analyst mapping)")
+            row.update(record_id=technique.get("technique_id", ""), title=technique.get("name", ""),
+                       content=technique.get("note", ""), source_reference=technique.get("source", ""))
+            write(row)
+    if "custody" in chosen:
+        for item in report.get("custody") or []:
+            if not isinstance(item, dict):
+                continue
+            row = base_row("custody", "Hash-chained custody record")
+            row.update(record_id=item.get("evidence_id", ""), title=item.get("title", ""),
+                       content=", ".join(str(action) for action in item.get("actions") or []),
+                       collection_basis="intact" if item.get("intact") else "BROKEN")
+            write(row)
+    if report["metadata"]["report_limits"]["truncated"]:
+        row = base_row("limit", "Export limit notice")
+        row.update(content=_NOTE_TRUNCATED)
+        write(row)
     return output.getvalue()
 
 
@@ -204,31 +382,16 @@ def _html_observation_sections(observations: list[dict[str, Any]]) -> str:
 
 
 def render_html_report(report: dict[str, Any]) -> str:
+    report = sanitize_report(report)
     investigation = report["investigation"]
     observations = report["observations"]
-    indicators = report["indicators"]
-    correlations = report["correlations"]
-    limitations = report["limitations"]
-    options = report.get("options")
-    metadata = report.get("metadata")
+    metadata = report["metadata"]
     entities = _json_list(report.get("entities"))
     relationships = _json_list(report.get("relationships"))
     evidence = _json_list(report.get("evidence"))
     sources = _json_list(report.get("sources"))
-    if (
-        not isinstance(investigation, dict)
-        or not isinstance(observations, list)
-        or not isinstance(indicators, list)
-        or not isinstance(correlations, list)
-        or not isinstance(limitations, list)
-    ):
-        raise ValueError("invalid report data")
-    if not isinstance(options, dict):
-        options = {}
-    if not isinstance(metadata, dict):
-        metadata = {}
 
-    include_raw = options.get("include_raw_observations", True) is not False
+    include_raw = report["options"].get("include_raw_observations", True) is not False
     observation_sections = (
         _html_observation_sections(observations)
         if include_raw
@@ -239,7 +402,7 @@ def render_html_report(report: dict[str, Any]) -> str:
         )
     )
     limitation_items = "".join(
-        f"<li>{_esc(limitation)}</li>" for limitation in limitations
+        f"<li>{_esc(limitation)}</li>" for limitation in report["limitations"]
     )
     indicator_sections = [
         "<li><strong>{}</strong>: <code>{}</code>"
@@ -252,7 +415,7 @@ def render_html_report(report: dict[str, Any]) -> str:
             _esc(indicator.get("observed_at", "")),
             _esc(indicator.get("verification_status", "")),
         )
-        for indicator in indicators
+        for indicator in report["indicators"]
         if isinstance(indicator, dict)
     ]
     correlation_items = "".join(
@@ -262,7 +425,7 @@ def render_html_report(report: dict[str, Any]) -> str:
             _esc(correlation.get("value", "")),
             _esc(correlation.get("observation_count", "")),
         )
-        for correlation in correlations
+        for correlation in report["correlations"]
         if isinstance(correlation, dict)
     )
     entity_rows = "".join(
@@ -321,64 +484,114 @@ def render_html_report(report: dict[str, Any]) -> str:
             f"<li><strong>{_esc(key)}</strong>: {_esc(value)}</li>"
             for key, value in record_classes.items()
         )
-    chosen = report.get("sections") or [
-        "summary", "entities", "relationships", "evidence", "sources", "observations", "indicators", "correlations", "limitations",
-    ]
 
     def table(headers: list[str], rows: str, empty: str, columns: int) -> str:
         head = "".join(f"<th>{_esc(item)}</th>" for item in headers)
         return f"<table><thead><tr>{head}</tr></thead><tbody>{rows or f'<tr><td colspan={columns}>{_esc(empty)}</td></tr>'}</tbody></table>"
 
-    blocks: dict[str, str] = {
-        "entities": f"<section><h2>Entities ({len(entities)})</h2>"
-        + table(["Type", "Name", "Identifier", "Verification", "Source"], entity_rows, "No entities linked.", 5)
-        + "<p class=\"report-note\">Entities are analyst-entered records and are not independently verified.</p></section>",
-        "relationships": f"<section><h2>Relationships ({len(relationships)})</h2>"
-        + table(["Source", "Type", "Target", "Verification", "Source reference"], relationship_rows, "No relationships recorded.", 5)
-        + "<p class=\"report-note\">Relationships are analyst-entered links; the verification status is recorded per link.</p></section>",
-        "evidence": f"<section><h2>Evidence ({len(evidence)})</h2>"
-        + table(["Title", "Type", "SHA-256", "Size (bytes)", "Integrity", "Image"], evidence_rows, "No evidence recorded.", 6)
-        + "<p class=\"report-note\">Digests confirm file identity only; they do not establish authenticity.</p></section>",
-        "sources": f"<section><h2>Sources ({len(sources)})</h2>"
-        + table(["Title", "Category", "Reference", "Accessed", "Verification"], source_rows, "No sources linked.", 5)
-        + "<p class=\"report-note\">Sources record where information was consulted and when.</p></section>",
-        "observations": f"<section><h2>Observations ({len(observations)})</h2>{observation_sections or '<p>No observations recorded.</p>'}</section>",
-        "indicators": f"<section><h2>Extracted indicators ({len(indicator_sections)})</h2><ul>{''.join(indicator_sections) or '<li>No indicators detected.</li>'}</ul></section>",
-        "correlations": f"<section><h2>Exact-value correlations ({len(correlations)})</h2><ul>{correlation_items or '<li>No repeated indicators detected.</li>'}</ul></section>",
-        "limitations": f"<section><h2>Record classes</h2><ul>{record_class_items or '<li>No record classes reported.</li>'}</ul></section>"
-        f"<section><h2>Limitations</h2><ul>{limitation_items or '<li>No limitations recorded.</li>'}</ul></section>",
-    }
+    blocks: dict[str, str] = {}
+    if entities:
+        blocks["entities"] = (
+            f"<section><h2>Entities ({len(entities)})</h2>"
+            + table(["Type", "Name", "Identifier", "Verification", "Source"], entity_rows, "No entities linked.", 5)
+            + "<p class=\"report-note\">Entities are analyst-entered records and are not independently verified.</p></section>"
+        )
+    if relationships:
+        blocks["relationships"] = (
+            f"<section><h2>Relationships ({len(relationships)})</h2>"
+            + table(["Source", "Type", "Target", "Verification", "Source reference"], relationship_rows, "No relationships recorded.", 5)
+            + "<p class=\"report-note\">Relationships are analyst-entered links; the verification status is recorded per link.</p></section>"
+        )
+    if evidence:
+        blocks["evidence"] = (
+            f"<section><h2>Evidence ({len(evidence)})</h2>"
+            + table(["Title", "Type", "SHA-256", "Size (bytes)", "Integrity", "Image"], evidence_rows, "No evidence recorded.", 6)
+            + "<p class=\"report-note\">Digests confirm file identity only; they do not establish authenticity.</p></section>"
+        )
+    if sources:
+        blocks["sources"] = (
+            f"<section><h2>Sources ({len(sources)})</h2>"
+            + table(["Title", "Category", "Reference", "Accessed", "Verification"], source_rows, "No sources linked.", 5)
+            + "<p class=\"report-note\">Sources record where information was consulted and when.</p></section>"
+        )
+    if observations:
+        blocks["observations"] = (
+            f"<section><h2>Observations ({len(observations)})</h2>"
+            + (observation_sections or "<p>No observations recorded.</p>")
+            + "</section>"
+        )
+    if indicator_sections:
+        blocks["indicators"] = (
+            f"<section><h2>Extracted indicators ({len(indicator_sections)})</h2>"
+            f"<ul>{''.join(indicator_sections)}</ul></section>"
+        )
+    if correlation_items:
+        blocks["correlations"] = (
+            f"<section><h2>Exact-value correlations ({len(report['correlations'])})</h2>"
+            f"<ul>{correlation_items}</ul></section>"
+        )
+    limitation_blocks = []
+    if record_class_items:
+        limitation_blocks.append(f"<section><h2>Record classes</h2><ul>{record_class_items}</ul></section>")
+    if limitation_items:
+        limitation_blocks.append(f"<section><h2>Limitations</h2><ul>{limitation_items}</ul></section>")
+    if limitation_blocks:
+        blocks["limitations"] = "".join(limitation_blocks)
+
     method = report.get("methodology")
     if isinstance(method, dict):
+        period = method.get("period") if isinstance(method.get("period"), dict) else {}
+
+        def rows_for(key: str) -> list[dict[str, Any]]:
+            return [row for row in method.get(key, []) if isinstance(row, dict)]
+
         queried = "".join(
-            f"<tr><td>{_esc(row['connector_id'])}</td><td>{_esc(row['runs'])}</td><td>{_esc(row['findings'])}</td>"
-            f"<td>{_esc(row['error_rows'])}</td><td>{_esc(row['first_at'])} – {_esc(row['last_at'])}</td></tr>"
-            for row in method.get("sources_queried", [])
+            f"<tr><td>{_esc(row.get('connector_id', ''))}</td><td>{_esc(row.get('runs', ''))}</td>"
+            f"<td>{_esc(row.get('findings', ''))}</td><td>{_esc(row.get('error_rows', ''))}</td>"
+            f"<td>{_esc(row.get('first_at', ''))} – {_esc(row.get('last_at', ''))}</td></tr>"
+            for row in rows_for("sources_queried")
         )
         transforms = "".join(
-            f"<li>{_esc(row['transform_id'])}: {_esc(row['runs'])} run(s), {_esc(row['created'])} new entities, {_esc(row['relationships'])} relationships</li>"
-            for row in method.get("transforms", [])
+            f"<li>{_esc(row.get('transform_id', ''))}: {_esc(row.get('runs', ''))} run(s), "
+            f"{_esc(row.get('created', ''))} new entities, {_esc(row.get('relationships', ''))} relationships</li>"
+            for row in rows_for("transforms")
         )
-        analyses = ", ".join(f"{_esc(row['format'])} ({_esc(row['count'])})" for row in method.get("file_analyses", []))
-        counts = lambda mapping: ", ".join(f"{_esc(key)}: {_esc(value)}" for key, value in mapping.items()) or "none"  # noqa: E731
-        imports = "".join(f"<li>{_esc(row['created_at'])}: {_esc(row['summary'])}</li>" for row in method.get("imports", []))
+        analyses = ", ".join(
+            f"{_esc(row.get('format', ''))} ({_esc(row.get('count', ''))})"
+            for row in rows_for("file_analyses")
+        )
+
+        def counts(mapping: object) -> str:
+            if not isinstance(mapping, dict):
+                return "none"
+            return ", ".join(f"{_esc(key)}: {_esc(value)}" for key, value in mapping.items()) or "none"
+
+        imports = "".join(
+            f"<li>{_esc(row.get('created_at', ''))}: {_esc(row.get('summary', ''))}</li>"
+            for row in rows_for("imports")
+        )
         blocks["methodology"] = (
             "<section><h2>Methodology</h2>"
             f"<p>{_esc(method.get('statement', ''))}</p>"
-            f"<p>Recorded activity from <time>{_esc(method['period']['first'])}</time> to <time>{_esc(method['period']['last'])}</time>.</p>"
+            f"<p>Recorded activity from <time>{_esc(period.get('first', ''))}</time> "
+            f"to <time>{_esc(period.get('last', ''))}</time>.</p>"
             "<h3>Sources queried</h3>"
-            + table(["Source", "Queries", "Findings", "Errors", "When"], queried, "No multi-source queries were linked to this case.", 5)
+            + table(["Source", "Queries", "Findings", "Errors", "When"], queried,
+                    "No multi-source queries were linked to this case.", 5)
             + f"<h3>Transforms</h3><ul>{transforms or '<li>None run on this case.</li>'}</ul>"
             f"<h3>Files analysed</h3><p>{analyses or 'None.'}</p>"
-            f"<h3>Collection basis of observations</h3><p>{counts(method.get('collection_bases', {}))}</p>"
-            f"<h3>Verification</h3><p>Entities: {counts(method.get('entity_verification', {}))}. Relationships: {counts(method.get('relationship_verification', {}))}.</p>"
+            f"<h3>Collection basis of observations</h3><p>{counts(method.get('collection_bases'))}</p>"
+            f"<h3>Verification</h3><p>Entities: {counts(method.get('entity_verification'))}. "
+            f"Relationships: {counts(method.get('relationship_verification'))}.</p>"
             f"<h3>Imports</h3><ul>{imports or '<li>None.</li>'}</ul></section>"
         )
-    techniques = report.get("techniques")
-    if isinstance(techniques, list):
+
+    techniques = [row for row in report.get("techniques", []) if isinstance(row, dict)]
+    if techniques:
         rows = "".join(
-            f"<tr><td><code>{_esc(row['technique_id'])}</code></td><td>{_esc(row['name'])}</td><td>{_esc(row['tactics'])}</td>"
-            f"<td>{_esc(row['source'])}</td><td>{_esc(row['note'])}</td></tr>"
+            f"<tr><td><code>{_esc(row.get('technique_id', ''))}</code></td>"
+            f"<td>{_esc(row.get('name', ''))}</td><td>{_esc(row.get('tactics', ''))}</td>"
+            f"<td>{_esc(row.get('source', ''))}</td><td>{_esc(row.get('note', ''))}</td></tr>"
             for row in techniques
         )
         blocks["techniques"] = (
@@ -386,11 +599,14 @@ def render_html_report(report: dict[str, Any]) -> str:
             + table(["Technique", "Name", "Tactics", "Origin", "Note"], rows, "No techniques linked.", 5)
             + "<p class=\"report-note\">Techniques mapped by the analyst or accepted from suggestions; a shared technique is not attribution.</p></section>"
         )
-    custody_rows = report.get("custody")
-    if isinstance(custody_rows, list):
+
+    custody_rows = [row for row in report.get("custody", []) if isinstance(row, dict)]
+    if custody_rows:
         rows = "".join(
-            f"<tr><td>{_esc(row['title'])}</td><td>{_esc(row['events'])}</td><td>{'intact' if row['intact'] else 'BROKEN'}</td>"
-            f"<td>{_esc(', '.join(row['actions']))}</td><td><code>{_esc(row['head'][:16])}</code></td></tr>"
+            f"<tr><td>{_esc(row.get('title', ''))}</td><td>{_esc(row.get('events', ''))}</td>"
+            f"<td>{'intact' if row.get('intact') else 'BROKEN'}</td>"
+            f"<td>{_esc(', '.join(str(item) for item in row.get('actions', []) if isinstance(item, str)))}</td>"
+            f"<td><code>{_esc(str(row.get('head', ''))[:16])}</code></td></tr>"
             for row in custody_rows
         )
         blocks["custody"] = (
@@ -398,185 +614,239 @@ def render_html_report(report: dict[str, Any]) -> str:
             + table(["Evidence", "Events", "Chain", "Actions", "Head hash"], rows, "No evidence recorded.", 5)
             + "<p class=\"report-note\">Hash-chained log kept by this workstation; it reveals later edits but is not a signature or trusted timestamp.</p></section>"
         )
+
     if report.get("graph_svg"):
-        blocks["graph"] = f"<section><h2>Graph</h2><figure class=\"report-graph\">{report['graph_svg']}</figure></section>"
+        blocks["graph"] = (
+            "<section><h2>Graph</h2>"
+            f"<figure class=\"report-graph\">{report['graph_svg']}</figure></section>"
+        )
+
     objective = investigation.get("objective") or ""
     header = (
         "<header><p class=\"eyebrow\">GARBAGE INVESTIGATION REPORT</p>"
-        f"<h1>{_esc(investigation.get('name', 'Investigation'))}</h1><p>{_esc(investigation.get('description', ''))}</p>"
+        f"<h1>{_esc(investigation.get('name', 'Investigation'))}</h1>"
+        f"<p>{_esc(investigation.get('description', ''))}</p>"
         + (f"<p><strong>Objective:</strong> {_esc(objective)}</p>" if objective else "")
-        + f"<p>Status: {_esc(investigation.get('status', 'open'))}</p><p>Created: <time>{_esc(investigation.get('created_at', ''))}</time></p>"
+        + f"<p>Status: {_esc(investigation.get('status', 'open'))}</p>"
+        f"<p>Created: <time>{_esc(investigation.get('created_at', ''))}</time></p>"
         f"<p>Generated: <time>{_esc(metadata.get('generated_at', ''))}</time></p>"
         "<button id=\"print-button\" type=\"button\">Print report</button></header>"
     )
-    body = "".join(blocks[name] for name in chosen if name in blocks)
+    body = "".join(blocks[name] for name in report["sections"] if name in blocks)
+    notice = (
+        f"<p class=\"report-note\">{_NOTE_TRUNCATED}</p>"
+        if metadata["report_limits"]["truncated"] else ""
+    )
     return (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-        f"<title>{_esc(investigation.get('name', 'Investigation'))} | GARBAGE report</title><link rel=\"stylesheet\" href=\"/style.css\">"
+        f"<title>{_esc(investigation.get('name', 'Investigation'))} | GARBAGE report</title>"
+        "<link rel=\"stylesheet\" href=\"/style.css\">"
         "<script src=\"/report.js\" defer></script>"
         "</head><body class=\"report-page\"><main class=\"report-main\">"
-        f"{header if 'summary' in chosen else ''}{body}"
+        f"{header if 'summary' in report['sections'] else ''}{body}{notice}"
         "<p><a href=\"/\">Return to the GARBAGE workspace</a></p>"
         "</main></body></html>"
     )
 
 
 def render_markdown_report(report: dict[str, Any]) -> str:
+    report = sanitize_report(report)
     investigation = report["investigation"]
-    options = report.get("options") if isinstance(report.get("options"), dict) else {}
-    include_raw = options.get("include_raw_observations", True) is not False
-    lines = [
-        f"# {investigation.get('name', 'Investigation')}",
+    include_raw = report["options"].get("include_raw_observations", True) is not False
+    blocks: dict[str, list[str]] = {}
+    blocks["summary"] = [
+        f"# {clean_text(investigation.get('name', 'Investigation'))}",
         "",
         "GARBAGE investigation report",
         "",
-        f"- Status: {investigation.get('status', 'open')}",
-        f"- Created: {investigation.get('created_at', '')}",
-        f"- Investigation ID: `{investigation.get('id', '')}`",
+        f"- Status: {clean_text(investigation.get('status', 'open'))}",
+        f"- Created: {clean_text(investigation.get('created_at', ''))}",
+        f"- Investigation ID: `{clean_text(investigation.get('id', ''))}`",
         "",
-        str(investigation.get("description", "")) or "_No description recorded._",
-        "",
-        "## Entities",
-        "",
+        clean_text(investigation.get("description", "")) or "_No description recorded._",
     ]
+    objective = clean_text(investigation.get("objective", ""))
+    if objective:
+        blocks["summary"].extend(["", f"Objective: {objective}"])
+
+    def escape_cell(value: object) -> str:
+        return clean_text(value).replace("|", "\\|").replace("\n", " ")
+
     entities = _json_list(report.get("entities"))
+    block = []
     if entities:
-        lines.extend(
-            [
-                "| Type | Name | Identifier | Verification |",
-                "| --- | --- | --- | --- |",
-            ]
-        )
-        for entity in entities:
-            lines.append(
-                "| {} | {} | `{}` | {} |".format(
-                    str(entity.get("entity_type", "")).replace("|", "\\|"),
-                    str(entity.get("name", "")).replace("|", "\\|"),
-                    str(entity.get("identifier", "")).replace("|", "\\|"),
-                    str(entity.get("verification_status", "")).replace("|", "\\|"),
-                )
+        block.extend([
+            "| Type | Name | Identifier | Verification |",
+            "| --- | --- | --- | --- |",
+        ])
+        block.extend(
+            "| {} | {} | `{}` | {} |".format(
+                escape_cell(entity.get("entity_type", "")),
+                escape_cell(entity.get("name", "")),
+                escape_cell(entity.get("identifier", "")),
+                escape_cell(entity.get("verification_status", "")),
             )
-    else:
-        lines.append("_No entities linked._")
-    lines.extend(["", "## Relationships", ""])
+            for entity in entities
+        )
+    blocks["entities"] = block
+
     relationships = _json_list(report.get("relationships"))
-    if relationships:
-        for relationship in relationships:
-            lines.append(
-                "- {} --**{}**--> {} ({})".format(
-                    relationship.get("source_name", relationship.get("source_entity_id", "")),
-                    relationship.get("relationship_type", ""),
-                    relationship.get("target_name", relationship.get("target_entity_id", "")),
-                    relationship.get("verification_status", ""),
-                )
-            )
-    else:
-        lines.append("_No relationships recorded._")
-    lines.extend(["", "## Evidence", ""])
-    evidence = _json_list(report.get("evidence"))
-    if evidence:
-        for record in evidence:
-            image = (
-                f" · {record.get('image_format')} {record.get('image_width')}×"
-                f"{record.get('image_height')}"
-                if record.get("image_format")
-                else ""
-            )
-            lines.append(
-                "- **{}** · {} · `{}` · {} bytes · integrity {}{}".format(
-                    record.get("title", ""),
-                    record.get("evidence_type", ""),
-                    record.get("sha256", ""),
-                    record.get("size_bytes", ""),
-                    record.get("integrity_status", ""),
-                    image,
-                )
-            )
-    else:
-        lines.append("_No evidence recorded._")
-    lines.extend(["", "## Sources", ""])
-    sources = _json_list(report.get("sources"))
-    if sources:
-        lines.extend(
-            f"- **{source.get('title', '')}** · {source.get('category', '')} · "
-            f"`{source.get('reference', '')}` · accessed "
-            f"{source.get('accessed_at', '')}"
-            for source in sources
+    blocks["relationships"] = [
+        "- {} --**{}**--> {} ({})".format(
+            clean_text(relationship.get("source_name", relationship.get("source_entity_id", ""))),
+            clean_text(relationship.get("relationship_type", "")),
+            clean_text(relationship.get("target_name", relationship.get("target_entity_id", ""))),
+            clean_text(relationship.get("verification_status", "")),
         )
-    else:
-        lines.append("_No sources linked._")
-    lines.extend(["", "## Observations", ""])
+        for relationship in relationships
+    ]
+
+    evidence = _json_list(report.get("evidence"))
+    block = []
+    for record in evidence:
+        image = (
+            f" · {clean_text(record.get('image_format'))} {clean_text(record.get('image_width'))}×"
+            f"{clean_text(record.get('image_height'))}"
+            if record.get("image_format") else ""
+        )
+        block.append(
+            "- **{}** · {} · `{}` · {} bytes · integrity {}{}".format(
+                clean_text(record.get("title", "")),
+                clean_text(record.get("evidence_type", "")),
+                clean_text(record.get("sha256", "")),
+                clean_text(record.get("size_bytes", "")),
+                clean_text(record.get("integrity_status", "")),
+                image,
+            )
+        )
+    blocks["evidence"] = block
+
+    sources = _json_list(report.get("sources"))
+    blocks["sources"] = [
+        f"- **{clean_text(source.get('title', ''))}** · {clean_text(source.get('category', ''))} · "
+        f"`{clean_text(source.get('reference', ''))}` · accessed "
+        f"{clean_text(source.get('accessed_at', ''))}"
+        for source in sources
+    ]
+
     observations = report["observations"]
-    if not include_raw:
-        lines.append(
+    block = []
+    if observations and not include_raw:
+        block.append(
             f"_{len(observations)} observation(s) retained; raw text excluded by "
             "the current report setting._"
         )
     elif observations:
         for observation in observations:
-            lines.extend(
-                [
-                    f"### {observation.get('title', '')}",
-                    "",
-                    str(observation.get("content", "")),
-                    "",
-                    f"- Source: `{observation.get('source_reference', '')}`",
-                    f"- Collection basis: {observation.get('collection_basis', '')}",
-                    f"- Observed at: {observation.get('observed_at', '')}",
-                    "",
-                ]
-            )
-    else:
-        lines.append("_No observations recorded._")
-    lines.extend(["", "## Extracted indicators", ""])
+            block.extend([
+                f"### {clean_text(observation.get('title', ''))}",
+                "",
+                clean_text(observation.get("content", "")),
+                "",
+                f"- Source: `{clean_text(observation.get('source_reference', ''))}`",
+                f"- Collection basis: {clean_text(observation.get('collection_basis', ''))}",
+                f"- Observed at: {clean_text(observation.get('observed_at', ''))}",
+            ])
+    blocks["observations"] = block
+
     indicators = [item for item in report["indicators"] if isinstance(item, dict)]
-    if indicators:
-        for indicator in indicators:
-            lines.append(
-                f"- **{indicator.get('type', '')}** `{indicator.get('value', '')}` "
-                f"· source observation {indicator.get('source_observation_id', '')} "
-                f"· {indicator.get('verification_status', '')}"
-            )
-    else:
-        lines.append("_No indicators detected._")
-    lines.extend(["", "## Exact-value correlations", ""])
+    blocks["indicators"] = [
+        f"- **{clean_text(indicator.get('type', ''))}** `{clean_text(indicator.get('value', ''))}` "
+        f"· source observation {clean_text(indicator.get('source_observation_id', ''))} "
+        f"· {clean_text(indicator.get('verification_status', ''))}"
+        for indicator in indicators
+    ]
+
     correlations = [item for item in report["correlations"] if isinstance(item, dict)]
-    if correlations:
-        for correlation in correlations:
-            lines.append(
-                f"- **{correlation.get('type', '')}** "
-                f"`{correlation.get('value', '')}` · matched across "
-                f"{correlation.get('observation_count', '')} observations"
-            )
-    else:
-        lines.append("_No repeated indicators detected._")
-    lines.extend(["", "## Limitations", ""])
-    limitations = report["limitations"]
-    if limitations:
-        lines.extend(f"- {limitation}" for limitation in limitations)
-    else:
-        lines.append("_No limitations recorded._")
+    blocks["correlations"] = [
+        f"- **{clean_text(correlation.get('type', ''))}** "
+        f"`{clean_text(correlation.get('value', ''))}` · matched across "
+        f"{clean_text(correlation.get('observation_count', ''))} observations"
+        for correlation in correlations
+    ]
+
+    block = []
+    record_classes = report["metadata"].get("record_classes")
+    if isinstance(record_classes, dict) and record_classes:
+        block.extend(["## Record classes", ""])
+        block.extend(
+            f"- **{clean_text(key)}**: {clean_text(value)}"
+            for key, value in record_classes.items()
+        )
+    if report["limitations"]:
+        if block:
+            block.append("")
+        block.extend(["## Limitations", ""])
+        block.extend(f"- {clean_text(item)}" for item in report["limitations"])
+    blocks["limitations"] = block
+
     method = report.get("methodology")
     if isinstance(method, dict):
-        lines.extend(["", "## Methodology", "", method.get("statement", ""), "",
-                      f"Recorded activity from {method['period']['first']} to {method['period']['last']}.", ""])
+        period = method.get("period") if isinstance(method.get("period"), dict) else {}
+        block = [clean_text(method.get("statement", "")), "",
+                 f"Recorded activity from {clean_text(period.get('first', ''))} "
+                 f"to {clean_text(period.get('last', ''))}."]
         for row in method.get("sources_queried", []):
-            lines.append(f"- Source `{row['connector_id']}`: {row['runs']} query(ies), {row['findings']} finding(s), {row['error_rows']} error(s)")
+            if isinstance(row, dict):
+                block.append(
+                    f"- Source `{clean_text(row.get('connector_id', ''))}`: "
+                    f"{clean_text(row.get('runs', ''))} query(ies), "
+                    f"{clean_text(row.get('findings', ''))} finding(s), "
+                    f"{clean_text(row.get('error_rows', ''))} error(s)"
+                )
         for row in method.get("transforms", []):
-            lines.append(f"- Transform `{row['transform_id']}`: {row['runs']} run(s), {row['created']} new entities")
-    techniques = report.get("techniques")
-    if isinstance(techniques, list):
-        lines.extend(["", "## MITRE ATT&CK techniques", ""])
-        lines.extend(f"- `{row['technique_id']}` {row['name']} ({row['source']})" for row in techniques)
-        if not techniques:
-            lines.append("_No techniques linked._")
-    custody_rows = report.get("custody")
-    if isinstance(custody_rows, list):
-        lines.extend(["", "## Chain of custody", ""])
-        lines.extend(
-            f"- {row['title']}: {row['events']} event(s), chain {'intact' if row['intact'] else 'BROKEN'}, head `{row['head'][:16]}`"
-            for row in custody_rows
-        )
+            if isinstance(row, dict):
+                block.append(
+                    f"- Transform `{clean_text(row.get('transform_id', ''))}`: "
+                    f"{clean_text(row.get('runs', ''))} run(s), "
+                    f"{clean_text(row.get('created', ''))} new entities"
+                )
+        blocks["methodology"] = block
+
+    techniques = [row for row in report.get("techniques", []) if isinstance(row, dict)]
+    blocks["techniques"] = [
+        f"- `{clean_text(row.get('technique_id', ''))}` {clean_text(row.get('name', ''))} "
+        f"({clean_text(row.get('source', ''))})"
+        for row in techniques
+    ]
+
+    custody_rows = [row for row in report.get("custody", []) if isinstance(row, dict)]
+    blocks["custody"] = [
+        f"- {clean_text(row.get('title', ''))}: {clean_text(row.get('events', ''))} event(s), "
+        f"chain {'intact' if row.get('intact') else 'BROKEN'}, "
+        f"head `{clean_text(str(row.get('head', ''))[:16])}`"
+        for row in custody_rows
+    ]
+    if report.get("graph_svg"):
+        blocks["graph"] = [
+            f"_Static case graph with {len(entities)} entity record(s); "
+            "open the HTML export to view it._"
+        ]
+
+    titles = {
+        "entities": "Entities", "relationships": "Relationships", "evidence": "Evidence",
+        "sources": "Sources", "observations": "Observations",
+        "indicators": "Extracted indicators", "correlations": "Exact-value correlations",
+        "limitations": "Limitations", "methodology": "Methodology",
+        "techniques": "MITRE ATT&CK techniques", "custody": "Chain of custody", "graph": "Graph",
+    }
+    lines: list[str] = []
+    for name in report["sections"]:
+        content = blocks.get(name)
+        if not content:
+            continue
+        if lines:
+            lines.append("")
+        if name not in ("summary", "limitations"):
+            lines.extend([f"## {titles.get(name, name)}", ""])
+        lines.extend(content)
+    if report["metadata"]["report_limits"]["truncated"]:
+        lines.extend(["", f"_{_NOTE_TRUNCATED}_"])
     lines.append("")
     return "\n".join(lines)
+
+
+def render_json_report(report: dict[str, Any]) -> str:
+    """The same masked, bounded data as the other exports."""
+    return json.dumps(sanitize_report(report), ensure_ascii=False, indent=2)
