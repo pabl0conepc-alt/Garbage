@@ -108,6 +108,65 @@ class NativeEngineTests(unittest.TestCase):
         self.assertIsNone(hardening.describe_hardening("elf", b"\x7fELF"))
         self.assertIsNone(hardening.describe_hardening("pe", b"MZ"))
 
+    def test_short_elf_prefixes_are_rejected_by_both_paths(self):
+        path = next(
+            (item for item in (Path("/bin/ls"), Path("/usr/bin/env")) if item.is_file()),
+            None,
+        )
+        if path is None:
+            self.skipTest("no ELF sample on this host")
+        payload = path.read_bytes()
+        for size in (0, 1, 4, 5, 6, 16, 51, 63):
+            with self.subTest(size=size):
+                data = payload[:size]
+                self.assertIsNone(native.hardening_raw("elf", data))
+                self.assertIsNone(hardening._elf_raw(data))
+
+    def test_pe_optional_header_edge_cases_match_fallback(self):
+        data = bytearray(pe_sample())
+        for magic in (0x10B, 0x20B, 0x107, 0x0000):
+            with self.subTest(magic=magic):
+                struct.pack_into("<H", data, 0x58, magic)
+                payload = bytes(data)
+                self.assertEqual(
+                    native.hardening_raw("pe", payload) is not None,
+                    hardening._pe_raw(payload) is not None,
+                )
+        # A small declared optional size is parsed but, as in Python, the
+        # reads remain bounded by the caller buffer.
+        struct.pack_into("<H", data, 0x58, 0x20B)
+        struct.pack_into("<H", data, 0x54, 2)
+        native_raw = native.hardening_raw("pe", bytes(data))
+        fallback_raw = hardening._pe_raw(bytes(data))
+        self.assertIsNotNone(native_raw)
+        self.assertIsNotNone(fallback_raw)
+        self.assertEqual(native_raw["flags"], fallback_raw["flags"])
+
+    def test_out_of_range_elf_tables_are_ignored_by_both_paths(self):
+        data = bytearray(64)
+        data[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<H", data, 16, 3)
+        struct.pack_into("<Q", data, 32, 0xFFFFFFFFFFFFFFF0)
+        struct.pack_into("<Q", data, 40, 0xFFFFFFFFFFFFFFF0)
+        struct.pack_into("<H", data, 54, 56)
+        struct.pack_into("<H", data, 56, 3)
+        struct.pack_into("<H", data, 58, 64)
+        struct.pack_into("<H", data, 60, 3)
+        native_raw = native.hardening_raw("elf", bytes(data))
+        fallback_raw = hardening._elf_raw(bytes(data))
+        self.assertIsNotNone(native_raw)
+        self.assertEqual(native_raw["flags"], fallback_raw["flags"])
+        self.assertEqual(native_raw["section_count"], fallback_raw["section_count"])
+
+    def test_entropy_matches_python_on_varied_distributions(self):
+        for data in (b"\0" * 4096, bytes(range(256)), bytes(range(256)) * 3, b"abc" * 1000):
+            with self.subTest(size=len(data)):
+                expected = 0.0
+                for value in set(data):
+                    probability = data.count(value) / len(data)
+                    expected -= probability * math.log2(probability)
+                self.assertAlmostEqual(native.entropy(data), expected, places=12)
+
     def test_file_analysis_exposes_hardening(self):
         data = pe_sample()
         analysis = analyze_bytes(data, "sample.exe")
