@@ -957,6 +957,23 @@ def cancel_run(database: str, run_id: str) -> dict[str, Any]:
                 if run_id not in _CANCEL_EVENTS:
                     break
             time.sleep(0.05)
+        with _CANCEL_LOCK:
+            queued = _CANCEL_EVENTS.pop(run_id, None) is not None
+        if queued:
+            # The worker never started (the background pool was saturated), so
+            # nobody ran _execute's finally block. Close the run out here and
+            # unregister the event to avoid leaking it. If the job starts later
+            # it sees the cancel event and finalizes again with the same state.
+            with _connection(database) as connection:
+                connection.execute(
+                    """UPDATE intel_results SET status = 'cancelled', error = 'the run was cancelled'
+                       WHERE run_id = ? AND status IN ('pending', 'running')""",
+                    (run_id,),
+                )
+                connection.execute(
+                    "UPDATE intel_runs SET status = 'cancelled', finished_at = ? WHERE id = ?",
+                    (utc_now(), run_id),
+                )
     else:
         # Started by another process that is gone: close it here.
         with _connection(database) as connection:

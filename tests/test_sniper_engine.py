@@ -250,6 +250,22 @@ class RuntimeTests(Base):
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertEqual(cancelled["sources"][0]["status"], "cancelled")
 
+    def test_cancel_run_when_background_pool_is_saturated(self):
+        """Cancelling must be durable even if the queued job never starts."""
+        blocker = threading.Event()
+        # The background pool has four workers; five blockers guarantee that
+        # run_query's job stays queued while cancel_run is called.
+        futures = [intel._BACKGROUND.submit(blocker.wait, 10) for _ in range(5)]
+        try:
+            run = intel.run_query(self.database, value="example.com", connector_ids=["t-slow"], wait=False)
+            cancelled = intel.cancel_run(self.database, run["id"])
+            self.assertEqual(cancelled["status"], "cancelled")
+            self.assertEqual(cancelled["sources"][0]["status"], "cancelled")
+        finally:
+            blocker.set()
+            for future in futures:
+                future.result(timeout=10)
+
     def test_cache_is_used(self):
         calls = []
 
