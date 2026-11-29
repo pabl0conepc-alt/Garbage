@@ -18,6 +18,7 @@ marks unimplemented capabilities as `planned` and refuses to enable them.
 | 4 | Entities, sources, relationships, search | Complete for the implemented scope |
 | 5 | Evidence and file/media intelligence | Complete except OCR and video frames: documents, archives, images with EXIF/GPS and perceptual hashes, executables, YARA, custody |
 | 6 | CTI/OSINT | Complete for infrastructure and threats: 92 connectors, transforms, ATT&CK, Sigma, TAXII 2.1, STIX/MISP export; people are out of scope — see [PLANO_OSINT_CSINT.md](PLANO_OSINT_CSINT.md) |
+| 6b | Offline tool coverage (wave 1) | Complete as libraries: 29 standard-library-only modules for artifacts, captures, inventories, imports and diagnostics, plus browser tools and a fixture audit; no HTTP routes or schema changes — see the index below |
 | 7 | Automation and plugin SDK | Complete: local plugins in a separate process, transforms, monitors on a schedule; no free-form flow runner by design |
 | 8 | Native C/C++/Rust engines | Optional helpers implemented with tested Python fallbacks; no benchmark |
 | 9 | Workstation UI | Complete for enabled modules; no UI for planned modules |
@@ -67,7 +68,8 @@ Delivered:
 Not delivered:
 
 - Bulk import of STIX bundles, CSV mappings or MISP events (TAXII objects can
-  be promoted into a case).
+  be promoted into a case). The wave-1 `bulk_import` module covers JSON Lines,
+  Parquet footers and incremental reads, not those record formats.
 
 ## Phase 5 — evidence and files
 
@@ -167,7 +169,8 @@ Not delivered:
 
 Delivered:
 
-- 295 Python tests passing with native helpers (`make -C native`); 9 parity tests skip without the build.
+- 915 Python tests run, OK (14 native parity tests skip without `make -C native`).
+  Per-module commands and the skip list are in [TESTING.md](TESTING.md).
 - Compile checks for all Python files.
 - `node --check` for all classic scripts.
 - jsdom smoke over every route with a seeded database: 0 failure records,
@@ -189,11 +192,38 @@ Delivered:
 
 - README, development status, architecture, OpenArchive matrix, API, schema,
   module guide, testing, security, installation and development docs.
+- One document per offline module and tool (29 modules, browser tools,
+  accessibility and the hex viewer), indexed from the
+  [README](../README.md#offline-module-and-tool-index).
 - Each increment lands as a reviewed pull request.
 
 Pending:
 
 - Release and merge only with the repository owner's approval.
+
+## Wave 1 — offline tool coverage
+
+These additions are standalone, standard-library-only libraries. They add no
+HTTP routes, no database migrations and no UI navigation beyond the operator
+tools already listed; each is documented with its own limits.
+
+| Area | Modules | Documents |
+| --- | --- | --- |
+| Acquisition and transfer | `acquisition`, `bagit` | [ACQUISITION.md](ACQUISITION.md), [BAGIT.md](BAGIT.md) |
+| Host and browser artifacts | `browser_artifacts`, `linux_artifacts`, `macos_artifacts`, `mobile_artifacts`, `windows_artifacts` | [BROWSER_ARTIFACTS.md](BROWSER_ARTIFACTS.md), [LINUX_ARTIFACTS.md](LINUX_ARTIFACTS.md), [MACOS_ARTIFACTS.md](MACOS_ARTIFACTS.md), [MOBILE_ARTIFACTS.md](MOBILE_ARTIFACTS.md), [WINDOWS_ARTIFACTS.md](WINDOWS_ARTIFACTS.md) |
+| Disks, captures and documents | `partition_tables`, `pcap_offline`, `smb_parser`, `pdf_revisions` | [PARTITION_TABLES.md](PARTITION_TABLES.md), [PCAP_OFFLINE.md](PCAP_OFFLINE.md), [SMB_PARSER.md](SMB_PARSER.md), [PDF_REVISIONS.md](PDF_REVISIONS.md) |
+| Inventories and cloud | `oci_inventory`, `cloud_audit` | [OCI_INVENTORY.md](OCI_INVENTORY.md), [CLOUD_AUDIT.md](CLOUD_AUDIT.md) |
+| Imports, exports and detections | `bulk_import`, `capa_import`, `reverse_export`, `sarif_code`, `sbom`, `sigma_validator`, `vuln_import` | [BULK_IMPORT.md](BULK_IMPORT.md), [CAPA_IMPORT.md](CAPA_IMPORT.md), [REVERSE_EXPORT.md](REVERSE_EXPORT.md), [SARIF_CODE.md](SARIF_CODE.md), [SBOM.md](SBOM.md), [SIGMA_VALIDATOR.md](SIGMA_VALIDATOR.md), [VULN_IMPORT.md](VULN_IMPORT.md) |
+| Local work and governance | `deletion_audit`, `hunt_notebook`, `incident_model`, `redaction`, `fixture_audit` | [DELETION_AUDIT.md](DELETION_AUDIT.md), [HUNT_NOTEBOOK.md](HUNT_NOTEBOOK.md), [INCIDENT_MODEL.md](INCIDENT_MODEL.md), [SECURITY.md](SECURITY.md#error-and-log-redaction) |
+| Shared limits and diagnostics | `offline_guard`, `parser_cache`, `parser_limits`, `schema_audit` | [OFFLINE_GUARD.md](OFFLINE_GUARD.md), [PARSER_CACHE.md](PARSER_CACHE.md), [PARSER_LIMITS.md](PARSER_LIMITS.md), [SCHEMA_AUDIT.md](SCHEMA_AUDIT.md) |
+
+Tools: `tools/check_fixtures.py` (fixture audit), `web/tools.js` (timestamp,
+subnet and JSON tools — [FERRAMENTAS_OPERADOR.md](FERRAMENTAS_OPERADOR.md)),
+`web/hexview.js` + `web/hexview.css` ([HEX_VIEWER.md](HEX_VIEWER.md)),
+`web/a11y.js` + `web/a11y.css` ([ACCESSIBILITY.md](ACCESSIBILITY.md)),
+`web/views-ops.js` (operations screen over existing API routes) and
+`tools/a11y_audit.js` ([TESTING.md](TESTING.md)). CTI export labelling was
+hardened in the same pass; see [CTI_EXPORT.md](CTI_EXPORT.md).
 
 ## Recommended next increments
 

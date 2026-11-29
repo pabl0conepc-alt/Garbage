@@ -4,10 +4,13 @@ Storage: SQLite 3, one file chosen by the analyst (`.garbage/intelligence.sqlite
 by default, or `GARBAGE_DATABASE`). Foreign keys are enabled. The schema is
 migrated additively; no migration drops user data.
 
-Declared schema version: **17** (`SCHEMA_VERSION` in `garbage_intel/db.py`).
+Declared schema version: **20** (`SCHEMA_VERSION` in `garbage_intel/db.py`).
 That constant is informational only: it appears in `GET /api/system` and is not
 used to apply migrations. Startup replays the `MIGRATIONS` ledger below, which
-has 20 entries and reaches version 20; the two numbers are not kept in step.
+also has 20 entries and ends at version 20 (Sniper cascade searches). The
+wave-1 offline libraries add no tables and no migrations. Diagnostics for
+repeatable migrations, schema/API drift and WAL checkpoints are in
+[SCHEMA_AUDIT.md](SCHEMA_AUDIT.md).
 
 ## Tables
 

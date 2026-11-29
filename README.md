@@ -22,7 +22,7 @@ zipapp. There is no telemetry, no cloud account and no hidden collection.
 | Preservation | Capture a page as evidence (exact bytes, final URL, status, redirects, server address, headers, time) with a text-only working copy; verifiable package (manifest with custody chain, SHA256SUMS, stand-alone verify.py); daily integrity re-check |
 | Companies | CNPJ: public Receita record (partners as counts only, the owner's CPF masked in individual entrepreneurs' names), map by CEP, the company's .br domains, IP blocks and AS counted by Registro.br, likely sites confirmed by the domain holder's CNPJ, and, with a free Portal da Transparência key, federal sanctions (CEIS, CNEP, CEPIM, leniency), federal contracts and the largest payments of the last two years |
 | Sources and entities | Source registry with access time and verification; canonical entities with aliases, confidence and relationships; entity resolution (exact, probable, weak candidates, analyst-approved merge) |
-| Multi-source search | One artifact (domain, IP, CIDR, URL, email, hash, ASN, CVE, CNPJ, address or coordinates) fanned out to 50 connectors with live per-source status, cache, rate limits and async runs; CPF and phone numbers are checked offline only (validity, region, line type), never looked up |
+| Multi-source search | One artifact (domain, IP, CIDR, URL, email, hash, ASN, CVE, CNPJ, address or coordinates) fanned out to 92 connectors with live per-source status, cache, rate limits and async runs; CPF and phone numbers are checked offline only (validity, region, line type), never looked up |
 | Sniper (cascade search) | One indicator plus a stated purpose; related indicators (DNS answers, certificate names, subdomains, ASNs, CVEs, an organisation's official site) are discovered and queried in turn within depth, query and per-level budgets, a relevance threshold and a scope lock. Findings carry source, method, time, confidence (confirmed, probable, possible, unverified, contradictory) and raw data; personal data of third parties is suppressed with a stated reason; graph, history, connector panel with per-source switches, JSON/CSV/HTML/PDF reports, audit, retention and deletion on demand. New sources: GLEIF, SEC EDGAR, Wikidata, ICIJ Offshore Leaks, PNCP, CIRCL Vulnerability-Lookup, mempool.space, Blockscout, Blockchair; with keys from the environment: SecurityTrails, Netlas, Hunter (counts), EmailRep, Brave, Google Programmable Search, Tavily, Exa, Etherscan, OpenCorporates, Companies House, OpenSanctions; Sherlock, Maigret and theHarvester when installed. See [docs/SNIPER.md](docs/SNIPER.md) |
 | Accounts and usernames | Discord IDs and invites, Roblox, Telegram, Minecraft and Steam public profiles; a username across 17 sites plus offline variations; Have I Been Pwned breach names with your own key |
 | News and research | `topic:` search across GDELT, Hacker News, Wikipedia/Wikidata, Crossref and OpenAlex; RSS/Atom feeds by URL |
@@ -32,6 +32,7 @@ zipapp. There is no telemetry, no cloud account and no hidden collection.
 | Monitoring | Saved queries on a local schedule, differences between runs (what appeared, what disappeared, ignoring counts that drift on their own), warnings for TLS certificates and domain registrations within 30 days of expiry, in-app notifications and a webhook (Discord, Slack or JSON) for changes, failures and evidence integrity |
 | Graph and board | Relationship graph with eight layouts, multi-select, pin/hide, undo/redo, minimap, matrix and timeline views, path finding, PNG/SVG/GraphML/JSON export and GraphML/JSON import; investigation board with layers and autosave |
 | Analysis | Indicator extraction with refanging and provenance, correlation, analytics dashboard, typosquatting candidates (Rust) |
+| Offline analysis library | 29 standard-library-only modules for operator-supplied bytes and exports: acquisition metadata, partition tables, Windows/Linux/macOS/mobile/browser artifacts, PCAP/SMB2, PDF revision chains, OCI/CloudTrail inventories and IAM policies, CAPA/SARIF/SBOM/vulnerability/bulk imports, a Ghidra bridge, incident model, hunt notebook, deletion audit and diagnostics. No network, no execution of input; index below |
 | E-mail | .eml files and pasted headers: the Received chain with delays and the first public IP, SPF/DKIM/DMARC verdicts, Return-Path / Reply-To / DKIM / Message-ID domains that differ from the sender, display-name spoofing, disguised links and attachments (hashed, never opened) |
 | E-mail and domain posture | Grade A–F for SPF, DMARC, DKIM (common selectors), DNSSEC, MTA-STS, TLS-RPT, BIMI and CAA from public DNS, mail provider and disposable-mail domains |
 | Live URL check | On request: every redirect hop (status, address, server), the final page read without running it (title, forms and where a password field posts, other hosts it loads, frames, obfuscated scripts, downloads, technologies) and a screenshot from a headless Chromium or Firefox with a throwaway profile, JavaScript off unless chosen; stored with its screenshot |
@@ -296,13 +297,14 @@ web/ (vanilla JS) ── same-origin JSON ──> garbage_intel/api.py
                                               │
                                               ├─ validation + module gate
                                               ├─ store / entities / sources / evidence / boards
-                                              ├─ modules/ (indicators, hardening, lookalikes, imaging, file_intel, kev)
+                                              ├─ modules/ (indicators, hardening, lookalikes, imaging, file_intel, kev, connectors)
+                                              ├─ offline libraries/ (29 stdlib-only readers, see the index above)
                                               ├─ optional native/ C, C++ and Rust helpers
                                               └─ SQLite + evidence files
 ```
 
 - No framework, bundler or CDN.
-- SQLite migrations are additive; schema version 3 adds file-analysis history.
+- SQLite migrations are additive; schema version 20 adds the Sniper cascade-search tables.
 - The HTTP server enforces loopback Host/Origin, a strict CSP, `no-store`,
   `nosniff`, `no-referrer` and bounded bodies.
 - Reports and UI escape record content.
@@ -316,6 +318,14 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 python3 -m unittest discover -s tests -v
 python3 -m compileall -q garbage_intel tests
 for f in web/*.js; do node --check "$f"; done
+```
+
+Local helper commands (no network):
+
+```sh
+python3 tools/check_fixtures.py
+python3 -m unittest tests.test_sbom -v   # any single module, e.g. test_pcap_offline
+python3 tools/build_world_map.py <land.geojson> <borders.geojson> web/world.json
 ```
 
 Current result (2026-11-29): **963 tests run, OK (14 skipped)** — 949 executed
@@ -377,6 +387,20 @@ Report vulnerabilities privately; see [SECURITY.md](docs/SECURITY.md).
 - [Development](docs/DEVELOPMENT.md)
 - [Development status](DEVELOPMENT_STATUS.md)
 - [Sniper: cascade OSINT search and API key setup](docs/SNIPER.md)
+- [Offline module and tool index](#offline-module-and-tool-index)
+- [OSINT/CTI expansion plan](docs/PLANO_OSINT_CSINT.md)
+- [Tool catalogue and scope](docs/CATALOGO_FERRAMENTAS.md)
+
+### Offline module documents
+
+- [Acquisition metadata](docs/ACQUISITION.md) · [BagIt transfer](docs/BAGIT.md) · [Browser artifacts](docs/BROWSER_ARTIFACTS.md)
+- [Linux artifacts](docs/LINUX_ARTIFACTS.md) · [macOS artifacts](docs/MACOS_ARTIFACTS.md) · [Mobile artifacts](docs/MOBILE_ARTIFACTS.md) · [Windows artifacts](docs/WINDOWS_ARTIFACTS.md)
+- [Partition tables](docs/PARTITION_TABLES.md) · [PCAP/PCAPNG](docs/PCAP_OFFLINE.md) · [SMB2/SMB3](docs/SMB_PARSER.md) · [PDF revisions](docs/PDF_REVISIONS.md)
+- [OCI inventory](docs/OCI_INVENTORY.md) · [Cloud audit](docs/CLOUD_AUDIT.md)
+- [Bulk import](docs/BULK_IMPORT.md) · [CAPA import](docs/CAPA_IMPORT.md) · [Ghidra bridge](docs/REVERSE_EXPORT.md) · [SARIF code](docs/SARIF_CODE.md) · [SBOM](docs/SBOM.md) · [Sigma validator](docs/SIGMA_VALIDATOR.md) · [Vulnerability import](docs/VULN_IMPORT.md)
+- [Deletion audit](docs/DELETION_AUDIT.md) · [Hunt notebook](docs/HUNT_NOTEBOOK.md) · [Incident model](docs/INCIDENT_MODEL.md) · [Offline guard](docs/OFFLINE_GUARD.md)
+- [Parser cache](docs/PARSER_CACHE.md) · [Parser limits](docs/PARSER_LIMITS.md) · [Schema audit](docs/SCHEMA_AUDIT.md)
+- [CTI export labelling](docs/CTI_EXPORT.md) · [Operator tools](docs/FERRAMENTAS_OPERADOR.md) · [Hex viewer](docs/HEX_VIEWER.md) · [Accessibility](docs/ACCESSIBILITY.md)
 
 ## Licence and provenance
 

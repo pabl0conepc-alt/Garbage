@@ -1,8 +1,10 @@
 # Development status
 
-Updated 2026-11-29, after the Sniper cascade search
-([docs/SNIPER.md](docs/SNIPER.md)). Schema migration 20. The feature list is
-in the [README](README.md); what each test covers is in
+Updated 2026-11-29, after the wave-1 consolidation of offline modules and
+tools ([index](README.md#offline-module-and-tool-index)) on top of the Sniper
+cascade search ([docs/SNIPER.md](docs/SNIPER.md)). Schema version 20. Current
+suite: **915 tests run, OK (14 skipped)**. The feature list is in the
+[README](README.md); what each test covers is in
 [docs/TESTING.md](docs/TESTING.md).
 
 Test suite (2026-11-29): **963 tests run, OK (14 skipped)** — 949 executed
@@ -41,6 +43,15 @@ builds.
   print.
 - **Native helpers:** C, C++ and Rust, each with a Python fallback and parity
   tests.
+- **Offline library (wave 1):** 29 standard-library-only modules that read
+  operator-supplied bytes and exports: acquisition/BagIt, host and browser
+  artifacts, partition tables, PCAP/SMB2, PDF revision chains, OCI/CloudTrail,
+  CAPA/SARIF/SBOM/vulnerability/bulk imports, Ghidra bridge, incident model,
+  hunt notebook, deletion audit, redaction, fixture audit and diagnostics.
+  No HTTP routes, no migrations, no network and no execution of input.
+- **Operator tools (wave 1):** browser timestamp/subnet/JSON tools, hex
+  viewer, accessibility panel, operations screen over existing API routes and
+  the local fixture audit (`tools/check_fixtures.py`).
 
 ## Not implemented
 
@@ -62,6 +73,10 @@ builds.
   OpenSanctions) were not run against the live APIs.
 - Sherlock, Maigret and theHarvester were tested with a simulated
   subprocess; they were not installed on the development machine.
+- The wave-1 offline readers were exercised with synthetic fixtures only;
+  Parquet support reads the footer and was not cross-checked against files
+  from other implementations (no `pyarrow`, `duckdb`, `pandas` or
+  `fastparquet` available). Each module document states its limits.
 
 ## Dependencies
 

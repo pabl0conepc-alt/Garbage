@@ -1,8 +1,9 @@
 # Plano — expansão OSINT / CTI do GARBAGE
 
-Data da pesquisa: 2026-11-12. O documento começou como plano, mas as fases
-1–11 abaixo foram implementadas e seus resultados estão registrados na
-seção 8; as tabelas descrevem entregas, não trabalho pendente. "CSINT" foi
+Data da pesquisa: 2026-11-12; revisão: 2026-11-29. O documento começou como
+plano, mas as fases 1–11 abaixo foram implementadas e seus resultados estão
+registrados na seção 8; a seção 11 registra a chamada wave 1 de módulos
+offline. As tabelas descrevem entregas, não trabalho pendente. "CSINT" foi
 interpretado como inteligência cibernética (CTI — infraestrutura, malware,
 vulnerabilidades e ameaças). As exclusões por política (pessoas, vazamentos,
 *stealer logs*, rastreamento) continuam válidas.
@@ -109,7 +110,7 @@ Motores nativos opcionais (C, C++, Rust) com fallback Python
 | Grafo | Expansão por pivô com profundidade limitada, centralidade, comunidades (Louvain), caminhos mais curtos, layout em C++ para grafos grandes | C++ |
 | Quadro | Soltar resultados de consulta direto no quadro; agrupar por fonte; linha do tempo do quadro | JS |
 | Pesquisa global | SQLite FTS5 com ranking e filtros | Python |
-| CISA KEV | Cruzar KEV com CVEs vistos no caso; adicionar EPSS (FIRST) e NVD (marcado como planejado hoje) | Python |
+| CISA KEV | Cruzar KEV com CVEs vistos no caso; EPSS (FIRST) e NVD entregues como conectores (`first-epss`, `nvd`) | Python |
 | Relatórios | Exportação STIX 2.1 e MISP JSON; PDF via fluxo de impressão | Python |
 
 ## 5. Ferramentas novas (não existem no GARBAGE)
@@ -188,6 +189,9 @@ ameaças.
 
 ## 9. Testes
 
+- Suíte atual: **915 testes executados, OK (14 ignorados)** em 2026-11-29; os
+  14 ignorados são os testes de paridade nativa (C/C++/Rust não compilados).
+  Detalhes em [TESTING.md](TESTING.md).
 - Cada conector com respostas gravadas (fixtures) e sem rede nos testes.
 - Testes de anti-SSRF: IPs privados, DNS rebinding, redirecionamentos, limite
   de bytes e de tempo.
@@ -203,3 +207,28 @@ ameaças.
 2. Pode haver dependências nativas opcionais (libyara, LIEF), ou tudo deve ser
    implementado do zero no repositório?
 3. Monitoramento agendado é desejado, ou só execução manual?
+
+## 11. Wave 1 — cobertura offline (concluída)
+
+A wave 1 acrescentou 29 módulos Python somente `stdlib`, offline, sem rotas
+HTTP e sem migrações de banco. Eles leem bytes e exportações que o operador já
+possui; nenhum executa o conteúdo recebido nem abre socket. O índice completo
+(com links) está no [README](../README.md#offline-module-and-tool-index).
+
+| Área | Módulos | Documentos |
+| --- | --- | --- |
+| Aquisição e transferência | `acquisition`, `bagit` | [ACQUISITION.md](ACQUISITION.md), [BAGIT.md](BAGIT.md) |
+| Artefatos de host e navegador | `browser_artifacts`, `linux_artifacts`, `macos_artifacts`, `mobile_artifacts`, `windows_artifacts` | [BROWSER_ARTIFACTS.md](BROWSER_ARTIFACTS.md), [LINUX_ARTIFACTS.md](LINUX_ARTIFACTS.md), [MACOS_ARTIFACTS.md](MACOS_ARTIFACTS.md), [MOBILE_ARTIFACTS.md](MOBILE_ARTIFACTS.md), [WINDOWS_ARTIFACTS.md](WINDOWS_ARTIFACTS.md) |
+| Discos, capturas e documentos | `partition_tables`, `pcap_offline`, `smb_parser`, `pdf_revisions` | [PARTITION_TABLES.md](PARTITION_TABLES.md), [PCAP_OFFLINE.md](PCAP_OFFLINE.md), [SMB_PARSER.md](SMB_PARSER.md), [PDF_REVISIONS.md](PDF_REVISIONS.md) |
+| Inventários e nuvem | `oci_inventory`, `cloud_audit` | [OCI_INVENTORY.md](OCI_INVENTORY.md), [CLOUD_AUDIT.md](CLOUD_AUDIT.md) |
+| Importação, exportação e detecções | `bulk_import`, `capa_import`, `reverse_export`, `sarif_code`, `sbom`, `sigma_validator`, `vuln_import` | [BULK_IMPORT.md](BULK_IMPORT.md), [CAPA_IMPORT.md](CAPA_IMPORT.md), [REVERSE_EXPORT.md](REVERSE_EXPORT.md), [SARIF_CODE.md](SARIF_CODE.md), [SBOM.md](SBOM.md), [SIGMA_VALIDATOR.md](SIGMA_VALIDATOR.md), [VULN_IMPORT.md](VULN_IMPORT.md) |
+| Trabalho local e governança | `deletion_audit`, `hunt_notebook`, `incident_model`, `redaction`, `fixture_audit` | [DELETION_AUDIT.md](DELETION_AUDIT.md), [HUNT_NOTEBOOK.md](HUNT_NOTEBOOK.md), [INCIDENT_MODEL.md](INCIDENT_MODEL.md), [SECURITY.md](SECURITY.md#error-and-log-redaction) |
+| Limites compartilhados e diagnóstico | `offline_guard`, `parser_cache`, `parser_limits`, `schema_audit` | [OFFLINE_GUARD.md](OFFLINE_GUARD.md), [PARSER_CACHE.md](PARSER_CACHE.md), [PARSER_LIMITS.md](PARSER_LIMITS.md), [SCHEMA_AUDIT.md](SCHEMA_AUDIT.md) |
+
+Ferramentas: `tools/check_fixtures.py`, `web/tools.js`
+([FERRAMENTAS_OPERADOR.md](FERRAMENTAS_OPERADOR.md)),
+`web/hexview.js`/`web/hexview.css` ([HEX_VIEWER.md](HEX_VIEWER.md)),
+`web/a11y.js`/`web/a11y.css` ([ACCESSIBILITY.md](ACCESSIBILITY.md)),
+`web/views-ops.js` e `tools/a11y_audit.js` ([TESTING.md](TESTING.md)). A
+rotulagem TLP da exportação CTI foi reforçada na mesma passagem
+([CTI_EXPORT.md](CTI_EXPORT.md)).

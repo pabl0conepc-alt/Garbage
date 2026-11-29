@@ -10,6 +10,13 @@ python3 -m compileall -q garbage_intel tests
 for f in web/*.js; do node --check "$f"; done
 ```
 
+One module or the fixture audit can be run on its own:
+
+```sh
+python3 -m unittest tests.test_sbom -v
+python3 tools/check_fixtures.py
+```
+
 The suite uses only the Python standard library and creates temporary databases
 and evidence directories. It does not need network access.
 
@@ -23,16 +30,20 @@ python3 -m unittest discover -s tests -v
 
 - **963 tests run: OK (14 skipped)** — 949 executed and passed, 14 skipped
   because the optional native build is absent. A full run takes a few minutes
-  on this host.
-- An earlier full run on 2026-11-29 had one intermittent failure in
-  `test_sniper_engine.RuntimeTests.test_cancel_run` (run still `running` after
-  the cancel request). The test passes in isolation, in its module and in the
-  subsequent full run; treat it as a timing flake under load, not a baseline
-  failure.
+  on this host. The added tests cover the offline modules and the new tools and
+  UI views listed in the [README index](../README.md#modules-and-tools-added-in-waves-1-and-2).
+- An earlier intermittent failure in
+  `test_sniper_engine.RuntimeTests.test_cancel_run` was fixed: cancellation is
+  now durable even when the background pool is saturated, and
+  `test_cancel_run_when_background_pool_is_saturated` covers that case.
 - `node --check` passes for every browser script.
-- `tools/a11y_audit.js`, run in a real browser on all 21 navigation screens
-  and the detail screens (case, entity, graph, board, query run, monitor), in
-  the dark and contrast themes, reports no issues.
+- `tools/a11y_audit.js`, run in a real browser on all 27 navigation screens
+  and the four extra views (investigations, activity, modules, compare) plus
+  the detail screens (case, entity, graph, board, query run, monitor), in the
+  dark and contrast themes, reports no issues.
+- `python3 tools/check_fixtures.py` scans `tests/fixtures` without printing
+  suspicious values; it reports a clean run on the shipped fixtures. See
+  [SECURITY.md](SECURITY.md#error-and-log-redaction).
 
 Native tests compare C, C++ and Rust helpers with the Python fallback for
 entropy, ELF/PE hardening, graph metrics, fuzzy hashes, embedded signatures
@@ -84,6 +95,12 @@ run and pass.
 | Plugins | `test_plugins.py` | Manifest validation, approval by SHA-256, process isolation, brokered network, refused personal types |
 | Files and media | `test_file_intel.py`, `test_imaging.py`, `test_geoint.py`, `test_yara.py`, `test_fuzzy_hash.py` | Parsers with malformed input, EXIF/GPS, perceptual hashes, map points, YARA, TLSH/ssdeep |
 | Evidence and boards | `test_evidence.py`, `test_boards.py` | Upload limits, hashing, verification, preview, deletion; layout revisions |
+| Offline acquisition and host artifacts | `test_acquisition.py`, `test_bagit.py`, `test_browser_artifacts.py`, `test_linux_artifacts.py`, `test_macos_artifacts.py`, `test_mobile_artifacts.py`, `test_partition_tables.py`, `test_pdf_revisions.py`, `test_windows_artifacts.py` | Operator-supplied exports and byte streams, bounded reads, malformed input, no network |
+| Network captures | `test_pcap_offline.py`, `test_smb_parser.py` | PCAP/PCAPNG block validation, TCP/UDP flow summaries, SMB2 session and command grouping |
+| Inventories and cloud | `test_cloud_audit.py`, `test_oci_inventory.py` | CloudTrail/IAM expansion and OCI layer metadata from local files only |
+| Imports and exchanges | `test_bulk_import.py`, `test_capa_import.py`, `test_reverse_export.py`, `test_sarif_code.py`, `test_sbom.py`, `test_sigma_validator.py`, `test_vuln_import.py` | JSONL/Parquet footer/incremental reading, CAPA, Ghidra, SARIF, CycloneDX/SPDX, Sigma pinning, SARIF/GVM/Nessus with credential scrubbing |
+| Local work and governance | `test_deletion_audit.py`, `test_hunt_notebook.py`, `test_incident_model.py`, `test_redaction.py` | Deletion plans, question/byte-history notebook, local incident checklist, secret masking |
+| Diagnostics, limits and UI assets | `test_fixture_audit.py`, `test_offline_guard.py`, `test_parser_cache.py`, `test_parser_limits.py`, `test_schema_audit.py`, `test_ui_assets.py` | Fixture scan, no-network mode and egress report, parser cache/bounds, migration and schema checks, served asset regression checks |
 | Native parity | `test_native.py` | C, C++ and Rust against Python fallbacks |
 
 ## 4. What is not verified
@@ -103,6 +120,14 @@ run and pass.
 - **Live sources** are tested against recorded responses. Live runs were done
   by hand (for example TAXII against MITRE, Sigma from SigmaHQ, GitHub on a
   public organisation).
+- **Offline modules use synthetic fixtures.** The new readers were checked
+  against bounded, synthetic inputs; no cross-validation with real Parquet
+  files was possible in this environment (no `pyarrow`, `duckdb`, `pandas` or
+  `fastparquet`), so `read_parquet_metadata` inspects the footer only. Each
+  module's document states its own limits.
+- **No live validation of external tool output** (for example Ghidra exports
+  or CloudTrail dumps from a real account); integration points are exercised
+  with representative local files.
 
 ## 5. Accessibility audit
 
