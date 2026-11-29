@@ -4,6 +4,7 @@ each one is, and whether it stays inside the authorised scope.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -13,8 +14,15 @@ from ..modules.indicator_tools import inspect_value
 from ..resolution import registrable_parts
 
 # Types that identify or reach a person, or an account: recorded when found,
-# never expanded by the cascade (catalogue §5.4).
-NEVER_EXPANDED = frozenset(PERSONAL_ARTIFACT_TYPES) | frozenset(ACCOUNT_TYPES) | {"email"}
+# never expanded by the cascade (catalogue §5.4). This is the single definition
+# used both by the scope gate and by search admission in the engine.
+PERSON_TYPES = frozenset(PERSONAL_ARTIFACT_TYPES) | frozenset(ACCOUNT_TYPES) | {"email"}
+NEVER_EXPANDED = PERSON_TYPES
+
+
+def is_personal(kind: str) -> bool:
+    """True for an identifier that belongs to a person (never a search root)."""
+    return kind in PERSON_TYPES
 
 # result_type -> (child type, relation, base relevance)
 RULES: dict[str, tuple[str, str, float]] = {
@@ -77,6 +85,18 @@ def domain_of(indicator_type: str, value: str) -> str:
     if indicator_type == "email":
         return value.rsplit("@", 1)[-1].lower()
     return ""
+
+
+# Underscores are allowed as DNS service labels (_acme-challenge, _sip._tcp).
+_HOST_LABEL = re.compile(r"[a-z0-9_-]{1,63}\Z")
+
+
+def valid_host(host: str) -> bool:
+    """Syntactically safe host name (no credentials, spaces or empty labels)."""
+    host = host.strip().lower().rstrip(".")
+    if not host or len(host) > 253 or host.startswith(".") or ".." in host:
+        return False
+    return all(_HOST_LABEL.fullmatch(label) for label in host.split("."))
 
 
 def _clean_domain(raw: str) -> str:
@@ -146,13 +166,15 @@ class Scope:
     domains: set[str]
 
     def admits(self, lead_type: str, lead_value: str, parent_type: str, parent_in_scope: bool, parent_depth: int) -> tuple[bool, str]:
-        if lead_type in NEVER_EXPANDED:
+        if is_personal(lead_type):
             return False, "dado pessoal ou conta: registrado, nunca expandido"
         if not self.locked:
             return True, ""
         if lead_type in {"domain", "url"}:
             host = domain_of(lead_type, lead_value)
-            if host and registrable(host) in self.domains:
+            if not host or not valid_host(host):
+                return False, "fora do escopo: host inválido ou incompleto"
+            if registrable(host) in self.domains:
                 return True, ""
             return False, "fora do escopo: domínio de outra organização"
         if not parent_in_scope:
@@ -171,7 +193,7 @@ class Scope:
         """An organisation's own website (from its root record) joins the scope."""
         if self.locked and relation == "official-website" and parent_depth == 0 and lead_type in {"domain", "url"}:
             host = domain_of(lead_type, lead_value)
-            if host:
+            if host and valid_host(host):
                 self.domains.add(registrable(host))
 
 
