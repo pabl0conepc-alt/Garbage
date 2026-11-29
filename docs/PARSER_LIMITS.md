@@ -18,7 +18,7 @@ disk, executes input or resolves a URL. It only measures and counts.
 | `check_depth(depth, limits=None)` | Rejects nesting deeper than `max_depth`. |
 | `check_item(count, limits=None)` | Rejects item number `count` above `max_items`; call before appending/reserving. |
 | `check_string(value, limits=None)` | Measures `str` as UTF-8 **without encoding a copy**, or bytes-like by length; returns the byte count. |
-| `check_number(value, limits=None)` | Counts decimal digits in an int or numeric token without converting a huge int to `str`; returns the digit count. |
+| `check_number(value, limits=None)` | Counts decimal digits in an int or numeric token without converting a huge int to `str`; returns the digit count. Counts every base-10^18 chunk plus the most-significant chunk, so values at/above `10**18` are not undercounted. |
 | `read_bounded(stream, budget, chunk_size=65536)` | Reads a binary stream in bounded chunks, charging every produced byte to the shared budget. Extra bytes past an exhausted budget raise `LimitExceeded`. |
 
 Depth and items are independent on purpose: a deep, narrow structure and a

@@ -409,8 +409,13 @@ def read_parquet_metadata(
     if 8 in fields:
         raise BulkImportError("encrypted Parquet footers are not supported")
 
+    # A malformed footer must fail as BulkImportError, never as a raw TypeError
+    # from iterating a non-list field. Field 2 is FileMetaData.schema (a list).
+    schema_field = fields.get(2)
+    if not isinstance(schema_field, list):
+        raise BulkImportError("invalid schema list in Parquet footer")
     schema = []
-    for element in fields.get(2) or []:
+    for element in schema_field:
         if not isinstance(element, dict):
             continue
         schema.append(
@@ -430,14 +435,19 @@ def read_parquet_metadata(
             }
         )
 
+    metadata_field = fields.get(5)
+    if not isinstance(metadata_field, list):
+        raise BulkImportError("invalid key/value metadata in Parquet footer")
+    row_groups = fields.get(4)
+    if row_groups is not None and not isinstance(row_groups, list):
+        raise BulkImportError("invalid row groups in Parquet footer")
     key_values: dict[str, str] = {}
-    for pair in fields.get(5) or []:
+    for pair in metadata_field:
         if isinstance(pair, dict):
             key = _text(pair.get(1))
             if key is not None:
                 key_values[key] = _text(pair.get(2)) or ""
 
-    row_groups = fields.get(4)
     return {
         "signature": "PAR1",
         "size_bytes": size,
@@ -577,10 +587,35 @@ class IncrementalReader:
                 f"cannot save incremental state: {error}"
             ) from error
 
+    @staticmethod
+    def _state_key(path: str | Path) -> str:
+        """Key a checkpoint by the path the caller uses, without resolving it.
+
+        Keying by ``realpath`` hides symlink rotation: repointing the symlink
+        produces a *new* realpath, so the new target looks like an unrelated
+        file and is silently re-imported from byte zero. The file identity is
+        still taken from the resolved target (see ``read_new``).
+        """
+        return os.path.abspath(str(path))
+
+    def _lookup_state(self, key: str) -> tuple[str, ReaderState | None]:
+        """Return the state for ``key``, adopting legacy realpath-keyed states."""
+        state = self._states.get(key)
+        if state is not None:
+            return key, state
+        real = os.path.realpath(key)
+        if real != key and real in self._states:
+            # Earlier versions stored symlink checkpoints under the resolved
+            # target path. Keep the old entry as well so other aliases of the
+            # same file do not lose their position.
+            state = self._states[real]
+            self._states[key] = state
+            return key, state
+        return key, None
+
     def snapshot(self, path: str | Path) -> dict[str, Any] | None:
         """Return a copy of the checkpoint for a path, if one exists."""
-        key = os.path.realpath(os.path.abspath(str(path)))
-        state = self._states.get(key)
+        key, state = self._lookup_state(self._state_key(path))
         return asdict(state) if state is not None else None
 
     def reset(self, path: str | Path | None = None) -> None:
@@ -588,7 +623,11 @@ class IncrementalReader:
         if path is None:
             self._states.clear()
         else:
-            self._states.pop(os.path.realpath(os.path.abspath(str(path))), None)
+            key = self._state_key(path)
+            self._states.pop(key, None)
+            real = os.path.realpath(key)
+            if real != key:
+                self._states.pop(real, None)
         self._save()
 
     def read_new(
@@ -609,10 +648,9 @@ class IncrementalReader:
             if max_records is None
             else _bounded_int(max_records, "max_records", 1, 2**31 - 1)
         )
-        key = os.path.realpath(os.path.abspath(str(path)))
+        key, state = self._lookup_state(self._state_key(path))
         info = _stat_file(key)
         identity = [info.st_dev, info.st_ino]
-        state = self._states.get(key)
 
         if state is None:
             state = ReaderState(

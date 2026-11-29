@@ -48,8 +48,10 @@ if not report["consistent"]:
 Copies the target into a temporary database using SQLite's backup API (so WAL
 contents are included), then calls `db.initialize()` twice and takes a
 structural snapshot before the first run and after each run. Snapshots cover
-tables, indexes, triggers, column definitions, recorded migrations and seeded
-registry counts.
+tables, indexes, triggers (their SQL definitions, not only their names),
+column definitions, recorded migrations and seeded registry counts. A
+migration that rewrites an index/trigger/table in place is therefore reported
+as changed instead of silently passing as idempotent.
 
 - `first_run_differences`: changes from applying migrations to a database that
   had not been initialised (informational);

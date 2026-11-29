@@ -173,10 +173,14 @@ def _int_digits(value: int) -> int:
         return 1
     digits = 0
     chunk = 10**18
+    # Each peeled chunk contributes exactly 18 digits; the final, most
+    # significant chunk is always < chunk and contributes its own length.
+    # The previous implementation dropped that final length and undercounted
+    # every value >= 10**18, letting huge ints bypass max_number_digits.
     while magnitude >= chunk:
-        magnitude, remainder = divmod(magnitude, chunk)
-        digits += 18 if magnitude else len(str(remainder))
-    return digits + (len(str(magnitude)) if not digits else 0)
+        magnitude, _ = divmod(magnitude, chunk)
+        digits += 18
+    return digits + len(str(magnitude))
 
 
 def check_number(value: int | str | bytes | bytearray, limits: Limits | None = None) -> int:

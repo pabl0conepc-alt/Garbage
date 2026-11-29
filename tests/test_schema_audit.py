@@ -140,6 +140,34 @@ class IdempotentMigrationTests(unittest.TestCase):
         self.assertEqual(report["second_run_differences"], [])
         self.assertEqual(report["migration_count"], len(db.MIGRATIONS))
 
+    def test_repeated_trigger_redefinition_is_detected(self):
+        database = self.directory / "case.sqlite3"
+        db.initialize(database)
+        original = db.initialize
+        counter = iter(range(10))
+
+        def drifting_initialize(path):
+            original(path)
+            connection = sqlite3.connect(path)
+            try:
+                value = next(counter)
+                connection.execute("DROP TRIGGER IF EXISTS audit_drift")
+                connection.execute(
+                    "CREATE TRIGGER audit_drift AFTER INSERT ON investigations "
+                    f"BEGIN SELECT {value}; END"
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+        with mock.patch.object(schema_audit.db, "initialize", side_effect=drifting_initialize):
+            report = schema_audit.check_idempotent_migrations(database)
+
+        self.assertFalse(report["consistent"])
+        self.assertIn(
+            "trigger changed: audit_drift", report["second_run_differences"]
+        )
+
     def test_repeated_column_drift_is_detected(self):
         database = self.directory / "case.sqlite3"
         db.initialize(database)

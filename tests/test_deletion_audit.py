@@ -195,6 +195,58 @@ class DeletionAuditTests(unittest.TestCase):
         self.assertEqual(len(self.rows("SELECT * FROM file_analyses")), 2)
         self.assertEqual(deletion_audit.purge_investigation_caches(self.database, self.case_a)["removed"], 0)
 
+    def test_large_group_records_every_key_and_detects_reintroduction(self):
+        case = self.case_a
+        with _connection(self.database) as connection:
+            for index in range(deletion_audit.MAX_KEYS + 5):
+                value = f"bulk-{index:04d}"
+                connection.execute(
+                    """INSERT INTO intel_runs
+                       (id, investigation_id, query_type, query_value, status,
+                        connector_count, result_count, started_at)
+                       VALUES (?, ?, 'domain', ?, 'ok', 1, 1, ?)""",
+                    (f"bulk-run-{index}", case, value, utc_now()),
+                )
+                connection.execute(
+                    """INSERT INTO intel_results
+                       (id, run_id, connector_id, status, cached, result_type,
+                        value, data_json, fetched_at)
+                       VALUES (?, ?, 'bulk', 'ok', 0, 'fact', ?, '{}', ?)""",
+                    (f"bulk-result-{index}", f"bulk-run-{index}", value, utc_now()),
+                )
+                connection.execute(
+                    """INSERT INTO intel_cache
+                       (connector_id, query_type, query_value, payload_json,
+                        fetched_at, expires_at)
+                       VALUES ('bulk', 'domain', ?, '{}', ?, ?)""",
+                    (value, utc_now(), "2099-01-01T00:00:00Z"),
+                )
+        report = deletion_audit.deletion_report(self.database, case)
+        cache_records = [
+            item for item in report["artifacts"] if item["target"] == "intel_cache"
+        ]
+        self.assertEqual(len(cache_records), 2)
+        total_keys = sum(len(item["keys"]) for item in cache_records)
+        self.assertGreater(total_keys, deletion_audit.MAX_KEYS)
+        self.assertEqual(total_keys, report["summary"]["cache"])
+        for item in cache_records:
+            self.assertEqual(item["quantity"], len(item["keys"]))
+        self.assertTrue(deletion_audit.verify_deletion_report(report, self.database))
+        # A key beyond the old MAX_KEYS truncation is now covered too.
+        with _connection(self.database) as connection:
+            connection.execute(
+                """INSERT INTO intel_cache
+                   (connector_id, query_type, query_value, payload_json,
+                    fetched_at, expires_at)
+                   VALUES ('bulk', 'domain', ?, '{}', ?, ?)""",
+                (f"bulk-{deletion_audit.MAX_KEYS + 4:04d}", utc_now(), "2099-01-01T00:00:00Z"),
+            )
+        self.assertFalse(deletion_audit.verify_deletion_report(report, self.database))
+        # A claim with more rows than keys is rejected as well.
+        forged = copy.deepcopy(report)
+        forged["artifacts"][0]["quantity"] += 1
+        self.assertFalse(deletion_audit.verify_deletion_report(forged))
+
     def test_unknown_case_and_invalid_id_are_rejected(self):
         with self.assertRaises(NotFoundError):
             deletion_audit.purge_investigation_caches(self.database, "missing")
