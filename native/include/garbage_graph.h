@@ -11,6 +11,13 @@ extern "C" {
 
 #define GI_GRAPH_ABI_VERSION 1u
 
+/* Input caps, matching garbage_intel.native.GRAPH_MAX_NODES / GRAPH_MAX_EDGES.
+ * node_count <= 5000 and edge_count <= 15000; larger inputs return -2. Empty
+ * graphs (node_count == 0, edge_count == 0) are valid and produce zeroed or
+ * empty outputs. */
+#define GI_GRAPH_MAX_NODES 5000u
+#define GI_GRAPH_MAX_EDGES 15000u
+
 typedef struct {
     uint32_t abi_version;
     uint64_t nodes;

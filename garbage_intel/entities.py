@@ -764,8 +764,10 @@ def delete_relationship(database: str, relationship_id: str) -> dict[str, Any]:
     return {"deleted": True, "relationship_id": relationship_id}
 
 
-GRAPH_MAX_NODES = 5000
-GRAPH_MAX_EDGES = 15000
+# Single source of truth for the caps used by the graph view and by every
+# native/Python graph helper (see native.canonical_graph).
+GRAPH_MAX_NODES = native.GRAPH_MAX_NODES
+GRAPH_MAX_EDGES = native.GRAPH_MAX_EDGES
 
 
 def graph_payload(
@@ -774,6 +776,7 @@ def graph_payload(
     investigation_id: str | None = None,
     entity_type: str | None = None,
     search: str = "",
+    compute_analytics: bool = True,
 ) -> dict[str, Any]:
     clauses: list[str] = []
     parameters: list[Any] = []
@@ -844,7 +847,9 @@ def graph_payload(
         for edge in all_edges:
             degree[edge["source_entity_id"]] = degree.get(edge["source_entity_id"], 0) + 1
             degree[edge["target_entity_id"]] = degree.get(edge["target_entity_id"], 0) + 1
-        ranked = sorted(candidates, key=lambda node: -degree.get(node["id"], 0))[:GRAPH_MAX_NODES]
+        ranked = sorted(
+            candidates, key=lambda node: (-degree.get(node["id"], 0), node["id"])
+        )[:GRAPH_MAX_NODES]
         kept = {node["id"] for node in ranked}
         nodes = [node for node in candidates if node["id"] in kept]
         edges = [edge for edge in all_edges if edge["source_entity_id"] in kept and edge["target_entity_id"] in kept][:GRAPH_MAX_EDGES]
@@ -860,7 +865,7 @@ def graph_payload(
         "edges": edges,
         "truncated": truncated,
         "metrics": native.graph_metrics(nodes, edges),
-        "analytics": native.graph_analytics(nodes, edges),
+        "analytics": native.graph_analytics(nodes, edges) if compute_analytics else None,
         "entity_types": entity_types(),
         "relationship_types": relationship_types(),
     }

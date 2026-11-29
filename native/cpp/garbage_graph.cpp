@@ -11,7 +11,16 @@
 
 namespace {
 
-constexpr size_t kMaxNodes = 2'000'000u;
+/* Match garbage_intel.native.GRAPH_MAX_NODES / GRAPH_MAX_EDGES: the Python
+ * layer canonicalises and caps input before dispatch, so both backends see
+ * the same bounded graph. These checks are defence in depth for callers that
+ * use the shared library directly. */
+constexpr size_t kMaxNodes = GI_GRAPH_MAX_NODES;
+constexpr size_t kMaxEdges = GI_GRAPH_MAX_EDGES;
+
+bool within_limits(size_t node_count, size_t edge_count) {
+    return node_count <= kMaxNodes && edge_count <= kMaxEdges;
+}
 
 class DisjointSet {
   public:
@@ -71,7 +80,7 @@ extern "C" int gi_graph_metrics_calculate(
     if (out == nullptr) {
         return -1;
     }
-    if (node_count > kMaxNodes) {
+    if (!within_limits(node_count, edge_count)) {
         return -2;
     }
     if (edge_count != 0u && (sources == nullptr || targets == nullptr)) {
@@ -192,7 +201,7 @@ extern "C" int gi_graph_centrality(size_t node_count, const uint32_t *sources,
         (node_count && (!degree || !betweenness || !harmonic))) {
         return -1;
     }
-    if (node_count > kMaxNodes) {
+    if (!within_limits(node_count, edge_count)) {
         return -2;
     }
     std::vector<std::vector<uint32_t>> adjacency;
@@ -286,7 +295,7 @@ extern "C" int gi_graph_communities(size_t node_count, const uint32_t *sources,
     if ((edge_count && (!sources || !targets)) || (node_count && !labels) || !modularity) {
         return -1;
     }
-    if (node_count > kMaxNodes) {
+    if (!within_limits(node_count, edge_count)) {
         return -2;
     }
     *modularity = 0.0;
@@ -425,7 +434,10 @@ extern "C" int gi_graph_shortest_path(size_t node_count, const uint32_t *sources
         return -1;
     }
     *path_length = 0;
-    if (node_count > kMaxNodes || start >= node_count || goal >= node_count) {
+    if (!within_limits(node_count, edge_count)) {
+        return -2;
+    }
+    if (start >= node_count || goal >= node_count) {
         return -2;
     }
     std::vector<std::vector<uint32_t>> adjacency;

@@ -232,21 +232,79 @@ def hardening_raw(kind: str, data: bytes | bytearray | memoryview) -> dict[str, 
     }
 
 
-def graph_metrics(nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]) -> dict[str, Any]:
-    """Compute graph facts natively when possible, otherwise in Python."""
-    identifiers = [str(node.get("id", "")) for node in nodes]
+# Shared graph caps. The graph view applies the same numbers when it prepares
+# its payload (see entities.graph_payload). One definition here means the native
+# and Python helpers always receive the same, bounded input.
+GRAPH_MAX_NODES = 5000
+GRAPH_MAX_EDGES = 15000
+
+
+def canonical_graph(
+    nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]
+) -> tuple[list[str], list[int], list[int], dict[str, int] | None]:
+    """Normalise raw node/edge rows before either backend sees them.
+
+    Node ids are kept once in first-appearance order. Edges with an endpoint
+    outside the kept set are ignored; self-loops and parallel edges are kept
+    because ``graph_metrics`` reports them. When a cap is exceeded, the most
+    connected nodes (ties resolved by first appearance) and then the first
+    edges between them are kept. The last value describes what was dropped, or
+    is ``None`` when the input already fit.
+    """
+    identifiers: list[str] = []
+    seen: set[str] = set()
+    for node in nodes:
+        identifier = str(node.get("id", ""))
+        if identifier in seen:
+            continue
+        seen.add(identifier)
+        identifiers.append(identifier)
     index = {identifier: position for position, identifier in enumerate(identifiers)}
-    sources: list[int] = []
-    targets: list[int] = []
+    pairs: list[tuple[int, int]] = []
     for edge in edges:
         source = index.get(str(edge.get("source_entity_id", "")))
         target = index.get(str(edge.get("target_entity_id", "")))
         if source is None or target is None:
             continue
-        sources.append(source)
-        targets.append(target)
+        pairs.append((source, target))
 
-    if _CPP is not None and identifiers:
+    truncated: dict[str, int] | None = None
+    if len(identifiers) > GRAPH_MAX_NODES or len(pairs) > GRAPH_MAX_EDGES:
+        degree = [0] * len(identifiers)
+        for source, target in pairs:
+            degree[source] += 1
+            degree[target] += 1
+        ranked = sorted(
+            range(len(identifiers)), key=lambda position: (-degree[position], position)
+        )
+        kept_positions = sorted(ranked[:GRAPH_MAX_NODES])
+        keep = set(kept_positions)
+        kept_pairs = [(s, t) for s, t in pairs if s in keep and t in keep]
+        if len(kept_pairs) > GRAPH_MAX_EDGES:
+            kept_pairs = kept_pairs[:GRAPH_MAX_EDGES]
+        truncated = {
+            "nodes_total": len(identifiers),
+            "edges_total": len(pairs),
+            "nodes_shown": len(kept_positions),
+            "edges_shown": len(kept_pairs),
+        }
+        remap = {position: new for new, position in enumerate(kept_positions)}
+        identifiers = [identifiers[position] for position in kept_positions]
+        pairs = [(remap[source], remap[target]) for source, target in kept_pairs]
+
+    return (
+        identifiers,
+        [source for source, _ in pairs],
+        [target for _, target in pairs],
+        truncated,
+    )
+
+
+def graph_metrics(nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]) -> dict[str, Any]:
+    """Compute graph facts natively when possible, otherwise in Python."""
+    identifiers, sources, targets, truncated = canonical_graph(nodes, edges)
+
+    if _CPP is not None:
         source_array = (ctypes.c_uint32 * len(sources))(*sources)
         target_array = (ctypes.c_uint32 * len(targets))(*targets)
         metrics = _GraphMetrics()
@@ -271,9 +329,10 @@ def graph_metrics(nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]
                 "max_degree": int(metrics.max_degree),
                 "max_degree_node": identifiers[max_node] if max_node < len(identifiers) else "",
                 "density": float(metrics.density),
+                "truncated": truncated,
             }
 
-    return _python_graph_metrics(identifiers, sources, targets)
+    return {**_python_graph_metrics(identifiers, sources, targets), "truncated": truncated}
 
 
 def _python_graph_metrics(
@@ -424,19 +483,9 @@ def python_graph_components(nodes: list[Mapping[str, Any]], edges: list[Mapping[
 
 def _graph_indexes(
     nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]
-) -> tuple[list[str], list[int], list[int]]:
-    identifiers = [str(node.get("id", "")) for node in nodes]
-    index = {identifier: position for position, identifier in enumerate(identifiers)}
-    sources: list[int] = []
-    targets: list[int] = []
-    for edge in edges:
-        source = index.get(str(edge.get("source_entity_id", "")))
-        target = index.get(str(edge.get("target_entity_id", "")))
-        if source is None or target is None:
-            continue
-        sources.append(source)
-        targets.append(target)
-    return identifiers, sources, targets
+) -> tuple[list[str], list[int], list[int], dict[str, int] | None]:
+    """Canonical indexes shared by analytics and path finding."""
+    return canonical_graph(nodes, edges)
 
 
 def _simple_adjacency(count: int, sources: list[int], targets: list[int]) -> list[list[int]]:
@@ -571,9 +620,14 @@ def _modularity(weights: list[dict[int, float]], membership: list[int], total: f
         for neighbour, weight in row.items():
             if membership[neighbour] == label:
                 inside[label] = inside.get(label, 0.0) + weight
-    return sum(
-        inside.get(label, 0.0) / total - (degrees[label] / total) ** 2 for label in degrees
-    )
+    # Plain left-to-right accumulation, matching the C++ loop exactly.
+    # ``sum()`` uses compensated summation on Python 3.12+, which can land one
+    # ULP away from the native result and round to a different 6th decimal.
+    quality = 0.0
+    for label in degrees:
+        ratio = degrees[label] / total
+        quality += inside.get(label, 0.0) / total - ratio * ratio
+    return quality
 
 
 def python_shortest_path(
@@ -607,16 +661,16 @@ def graph_analytics(
     nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]
 ) -> dict[str, Any]:
     """Per-node centrality and community labels, native when available."""
-    identifiers, sources, targets = _graph_indexes(nodes, edges)
+    identifiers, sources, targets, truncated = _graph_indexes(nodes, edges)
     count = len(identifiers)
-    engine = "python-fallback"
-    result = _native_analytics(count, sources, targets) if count else None
+    result = _native_analytics(count, sources, targets)
     if result is not None:
         degree, betweenness, harmonic, labels, modularity = result
         engine = "cpp-native"
     else:
         degree, betweenness, harmonic = python_centrality(count, sources, targets)
         labels, modularity = python_communities(count, sources, targets)
+        engine = "python-fallback"
     sizes: dict[int, int] = {}
     for label in labels:
         sizes[label] = sizes.get(label, 0) + 1
@@ -624,6 +678,7 @@ def graph_analytics(
         "engine": engine,
         "communities": len(sizes),
         "modularity": round(modularity, 6),
+        "truncated": truncated,
         "nodes": {
             identifiers[position]: {
                 "degree": round(degree[position], 6),
@@ -640,10 +695,10 @@ def graph_analytics(
 def shortest_path(
     nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]], start_id: str, goal_id: str
 ) -> dict[str, Any]:
-    identifiers, sources, targets = _graph_indexes(nodes, edges)
+    identifiers, sources, targets, truncated = _graph_indexes(nodes, edges)
     index = {identifier: position for position, identifier in enumerate(identifiers)}
     if start_id not in index or goal_id not in index:
-        return {"engine": "none", "path": [], "hops": None}
+        return {"engine": "none", "path": [], "hops": None, "truncated": truncated}
     start, goal = index[start_id], index[goal_id]
     path = _native_path(len(identifiers), sources, targets, start, goal)
     engine = "cpp-native"
@@ -654,6 +709,7 @@ def shortest_path(
         "engine": engine,
         "path": [identifiers[position] for position in path],
         "hops": len(path) - 1 if path else None,
+        "truncated": truncated,
     }
 
 
