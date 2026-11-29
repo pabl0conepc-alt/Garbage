@@ -15,7 +15,11 @@ What leaves the machine: with a remote provider, the conversation including
 tool results goes to that provider; a local model keeps it on the machine or
 the local network. The key is stored with the other API keys and is never
 returned or logged. The model client is shared with the AI investigator
-(garbage_intel.llm).
+(garbage_intel.llm). Every provider call is checked against offline_guard
+before DNS or a socket is opened, including local servers and the model
+catalogue. Errors are masked before they reach a conversation or the caller's
+log, and a restart keeps pending confirmations and unfinished investigations
+resumable instead of discarding their saved state.
 """
 
 from __future__ import annotations
@@ -41,6 +45,10 @@ from .entities import (
 from .errors import ConflictError, NotFoundError, ValidationError
 from .intel import get_run, run_query
 from .net import FetchResult, NetworkError
+from .offline_guard import OfflineModeError
+from .offline_guard import assert_network_allowed as _assert_network_allowed
+from .offline_guard import egress_log as _egress_log
+from .offline_guard import is_enabled as _offline
 from .redaction import mask_secrets
 from .store import add_observation, create_investigation, get_investigation, list_investigations
 
@@ -607,9 +615,12 @@ def status(database: str) -> dict[str, Any]:
         "local": settings["local"],
         "key_hint": f"…{key[-4:]}" if len(key) >= 8 else "",
         "model": settings["model"],
+        "offline": _offline(),
         "files": list_files(database),
         "conversations": conversations,
-        "data_notice": "The model runs on this machine or the local network; nothing leaves it."
+        "data_notice": "Offline mode is on: model requests are refused."
+        if _offline()
+        else "The model runs on this machine or the local network; nothing leaves it."
         if settings["local"]
         else f"Messages and tool results are sent to {settings['base_url'] or 'the model provider'} and the chosen model.",
     }
@@ -640,6 +651,11 @@ _MODELS_CACHE: dict[str, Any] = {"at": 0.0, "items": []}
 def list_models() -> dict[str, Any]:
     """OpenRouter's public catalogue, only models that accept tools."""
     if time.monotonic() - _MODELS_CACHE["at"] > 3600 or not _MODELS_CACHE["items"]:
+        try:
+            _assert_network_allowed(llm.NETWORK_LABEL)
+        except OfflineModeError as exc:
+            raise AssistantError(str(exc)) from exc
+        _egress_log(llm.NETWORK_LABEL, "openrouter.ai", "model catalogue")
         result = FETCH(f"{API}/models", allowed_hosts=("openrouter.ai",), max_bytes=16 * 1024 * 1024, timeout=30.0)
         if result.status >= 400:
             raise AssistantError(f"OpenRouter answered HTTP {result.status}")
@@ -833,12 +849,49 @@ def stop(database: str, conversation_id: str) -> dict[str, Any]:
     return get_conversation(database, conversation_id)
 
 
-def recover(database: str) -> int:
-    """Conversations left running by a previous process are closed at startup."""
+def recover(database: str) -> dict[str, int]:
+    """Restore AI state after a restart without discarding unfinished work.
+
+    No message is deleted or rewritten. A conversation with a tool call still
+    waiting for the analyst returns to ``waiting`` so ``confirm`` keeps working;
+    the others return to ``idle`` and a new message resumes any unanswered tool
+    call from the saved transcript. AI investigator sessions are marked
+    ``interrupted`` but keep their steps for ``ai_agent.resume_session``.
+    """
+    def pending(row: dict[str, Any]) -> bool:
+        try:
+            action = json.loads(row["action_json"] or "{}")
+        except (ValueError, TypeError):
+            return False
+        return row["role"] == "tool" and isinstance(action, dict) and action.get("status") == "pending"
+
+    waiting = 0
+    resumable = 0
     with _connection(database) as connection:
-        return connection.execute(
-            "UPDATE assistant_conversations SET status = 'error', error = 'interrupted by a restart' WHERE status = 'running'"
-        ).rowcount
+        stale = connection.execute(
+            "SELECT id FROM assistant_conversations WHERE status IN ('running', 'waiting')"
+        ).fetchall()
+        for row in stale:
+            has_pending = any(pending(dict(message)) for message in _messages(connection, row["id"]))
+            status = "waiting" if has_pending else "idle"
+            connection.execute(
+                "UPDATE assistant_conversations SET status = ?, error = '', updated_at = ? WHERE id = ?",
+                (status, utc_now(), row["id"]),
+            )
+            if has_pending:
+                waiting += 1
+            else:
+                resumable += 1
+    # Local import keeps startup wiring in one hook without a module cycle.
+    from . import ai_agent
+
+    interrupted = ai_agent.recover_sessions(database)
+    return {
+        "waiting": waiting,
+        "resumable": resumable,
+        "interrupted_sessions": interrupted,
+        "total": waiting + resumable,
+    }
 
 
 def _launch(database: str, conversation_id: str) -> None:
@@ -867,6 +920,7 @@ def _truncate(value: Any) -> str:
 
 
 def _execute(database: str, name: str, arguments: dict[str, Any], action: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    secret = llm.api_key(database)
     try:
         result, extra = _run_server_tool(database, name, arguments)
         action.update(status="done", **extra)
@@ -875,8 +929,9 @@ def _execute(database: str, name: str, arguments: dict[str, Any], action: dict[s
                 record_activity(connection, action="assistant", target_type="assistant", target_id=name, summary=f"Assistant: {extra.get('summary', name)}")
         return _truncate(result), action
     except (ValueError, OSError) as exc:
-        action.update(status="error", summary=f"Falhou: {name}", error=str(exc)[:300])
-        return f"Error: {exc}", action
+        safe = mask_secrets(exc, secret)[:300]
+        action.update(status="error", summary=f"Falhou: {name}", error=safe)
+        return f"Error: {safe}", action
 
 
 def _run_tool_calls(database: str, conversation_id: str) -> bool:
@@ -916,8 +971,9 @@ def _run_tool_calls(database: str, conversation_id: str) -> bool:
                 action.update(status="done", ui=ui, summary=_UI_SUMMARIES[ui["type"]])
                 result = "Done on the analyst's screen."
             except (ValueError, OSError) as exc:
-                action.update(status="error", summary=f"Falhou: {name}", error=str(exc)[:300])
-                result = f"Error: {exc}"
+                safe = mask_secrets(exc, llm.api_key(database))[:300]
+                action.update(status="error", summary=f"Falhou: {name}", error=safe)
+                result = f"Error: {safe}"
         else:
             result, action = _execute(database, name, arguments, action)
         with _connection(database) as connection:
@@ -953,7 +1009,11 @@ def _chat(database: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _loop(database: str, conversation_id: str) -> None:
     try:
-        steps = 0
+        # Count turns already stored so a resumed conversation keeps the same
+        # step budget instead of starting a fresh one after a confirmation.
+        with _connection(database) as connection:
+            stored = _messages(connection, conversation_id)
+        steps = sum(1 for row in stored if row["role"] == "assistant" and row["tool_calls_json"])
         while True:
             if conversation_id in _STOP:
                 with _connection(database) as connection:
@@ -987,4 +1047,4 @@ def _loop(database: str, conversation_id: str) -> None:
     except AssistantError as exc:
         _set_status(database, conversation_id, "error", str(exc))
     except Exception as exc:  # noqa: BLE001 - the panel must see why the run ended
-        _set_status(database, conversation_id, "error", f"{type(exc).__name__}: {exc}")
+        _set_status(database, conversation_id, "error", f"{type(exc).__name__}: {mask_secrets(exc, llm.api_key(database))}")
