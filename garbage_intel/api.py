@@ -167,6 +167,7 @@ _STATIC_FILES = {
     "views-ops.js": "text/javascript; charset=utf-8",
     "graph-tools.js": "text/javascript; charset=utf-8",
     "image-hash.js": "text/javascript; charset=utf-8",
+    "tools.js": "text/javascript; charset=utf-8",
     "world.json": "application/json; charset=utf-8",
     "views-geoint.js": "text/javascript; charset=utf-8",
     "views-feeds.js": "text/javascript; charset=utf-8",
