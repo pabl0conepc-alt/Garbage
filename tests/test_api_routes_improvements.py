@@ -60,9 +60,9 @@ class ApiRoutesImprovementTests(unittest.TestCase):
             parsed = raw
         return status, parsed, response_headers
 
-    def test_route_catalogue_stays_at_183_routes(self):
+    def test_route_catalogue_stays_at_190_routes(self):
         routes = api.ROUTES
-        self.assertEqual(len(routes), 183)
+        self.assertEqual(len(routes), 190)
         signatures = [(method, pattern.pattern) for method, pattern, _, _ in routes]
         self.assertEqual(len(signatures), len(set(signatures)))
         for method, pattern, handler_name, limit in routes:

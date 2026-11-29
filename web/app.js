@@ -110,6 +110,7 @@ G.NAV = [
       { view: "toolsJson", label: "Visualizador de JSON", tab: "JSON", icon: "list" },
       { view: "hexview", label: "Visualizador hexadecimal", tab: "Hex", icon: "list" },
       { view: "a11y", label: "Acessibilidade", tab: "Acessibilidade", icon: "activity" },
+      { view: "keyboard", label: "Atalhos de teclado", tab: "Teclado", icon: "keyboard" },
     ],
   },
   {
@@ -130,6 +131,9 @@ G.EXTRA_VIEWS = [
   { view: "investigations", label: "Investigações", icon: "investigations", module: "investigations", group: "Configurações", home: "settings" },
   { view: "activity", label: "Linha do tempo", icon: "activity", module: "activity-log", group: "Configurações", home: "settings" },
   { view: "modules", label: "Gerenciador de módulos", icon: "modules", module: "module-manager", group: "Configurações", home: "settings" },
+  { view: "schemaAudit", label: "Auditoria de schema", tab: "Schema", icon: "activity", module: "settings", group: "Configurações", home: "ops" },
+  { view: "deletionAudit", label: "Auditoria de exclusão", tab: "Exclusão", icon: "trash", module: "settings", group: "Configurações", home: "ops" },
+  { view: "parserCache", label: "Cache de parser", tab: "Cache", icon: "list", module: "settings", group: "Configurações", home: "ops" },
   { view: "compare", label: "Comparar consultas", icon: "radar", module: "intel-orchestrator", group: "Pesquisa", home: "multisearch" },
 ];
 
@@ -2589,5 +2593,14 @@ async function boot() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  /* keyboard.js é carregado depois do núcleo; proteja os atalhos que já
+     pertencem à aplicação antes que o módulo distribua os seus. */
+  if (G.keyboard && typeof G.keyboard.declareExternal === "function") {
+    G.keyboard.declareExternal([
+      { id: "search", combo: "Ctrl+K", label: "Pesquisa e comandos" },
+      { id: "help", combo: "?", label: "Ajuda da aplicação" },
+      { id: "focus-search", combo: "/", label: "Focar a pesquisa" },
+    ]);
+  }
   boot();
 });

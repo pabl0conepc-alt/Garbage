@@ -8,6 +8,7 @@ import json
 import re
 import sqlite3
 import sys
+import tempfile
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -80,7 +81,8 @@ from .intel import (
     recover_interrupted_runs,
     run_query,
 )
-from . import ai_agent, compare, geoint, preservation
+from . import ai_agent, compare, deletion_audit, geoint, preservation, schema_audit
+from .parser_cache import CacheKey, ParserCache
 from .modules.cisa_kev import CisaKevError, list_cached, refresh_cisa_kev
 from .modules.file_intel import (
     MAX_FILE_BYTES,
@@ -161,6 +163,7 @@ _ERROR_CODES = {
     502: "UPSTREAM_ERROR",
 }
 _ID_PATTERN = r"([0-9a-fA-F-]{36})"
+_CACHE_ID_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
 _WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 _STATIC_FILES = {
     "index.html": "text/html; charset=utf-8",
@@ -187,7 +190,10 @@ _STATIC_FILES = {
     "tools.js": "text/javascript; charset=utf-8",
     "a11y.js": "text/javascript; charset=utf-8",
     "hexview.js": "text/javascript; charset=utf-8",
-    "hexview.css": "text/css; charset=utf-8",
+    "i18n.js": "text/javascript; charset=utf-8",
+    "forms.js": "text/javascript; charset=utf-8",
+    "keyboard.js": "text/javascript; charset=utf-8",
+    "views-utilities.js": "text/javascript; charset=utf-8",
     "world.json": "application/json; charset=utf-8",
     "views-geoint.js": "text/javascript; charset=utf-8",
     "views-feeds.js": "text/javascript; charset=utf-8",
@@ -198,6 +204,8 @@ _STATIC_FILES = {
     "graph.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
     "a11y.css": "text/css; charset=utf-8",
+    "responsive.css": "text/css; charset=utf-8",
+    "print.css": "text/css; charset=utf-8",
     # Carregado dinamicamente por web/hexview.js (ensureStyles).
     "hexview.css": "text/css; charset=utf-8",
     "favicon.svg": "image/svg+xml",
@@ -291,6 +299,29 @@ def _page_items(payload: object, query: dict[str, list[str]]) -> object:
 
 def _reject_json_constant(value: str) -> None:
     raise ValidationError(f"Request body must not contain {value}")
+
+
+def _diagnostic_payload(report: dict[str, Any]) -> dict[str, Any]:
+    """Remove o caminho do banco local dos relatórios enviados à interface."""
+    return {key: value for key, value in report.items() if key != "database"}
+
+
+def _create_parser_cache(database: str | Path) -> ParserCache:
+    """Cache de parser local ao lado do banco, nunca em um diretório compartilhado."""
+    if str(database) in {"", ":memory:"}:
+        directory = Path(tempfile.gettempdir()) / "garbage-intel-parser-cache-api"
+    else:
+        directory = Path(database).parent / "garbage-intel-parser-cache"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return ParserCache(directory)
+
+
+def _parser_cache_for(handler: "RequestHandler") -> ParserCache:
+    cache = getattr(handler, "parser_cache", None)
+    if cache is None:
+        cache = _create_parser_cache(getattr(handler, "database_path", ":memory:"))
+        handler.parser_cache = cache
+    return cache
 
 
 def _attachment_disposition(filename: str, *, inline: bool = False) -> str:
@@ -1488,6 +1519,118 @@ class RequestHandler(BaseHTTPRequestHandler):
             set_module_state(self.database_path, match.group(1), payload["state"]),
         )
 
+    # --- utilidades locais (somente diagnóstico, sem dados de pessoas) -------
+
+    def api_utilities_schema_audit(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("settings")
+        self._json(
+            200, _diagnostic_payload(schema_audit.audit_schema(self.database_path))
+        )
+
+    def api_utilities_schema_migrations(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("settings")
+        self._json(
+            200,
+            _diagnostic_payload(
+                schema_audit.check_idempotent_migrations(self.database_path)
+            ),
+        )
+
+    def api_utilities_schema_wal(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("settings")
+        self._json(
+            200, _diagnostic_payload(schema_audit.wal_report(self.database_path))
+        )
+
+    def api_utilities_deletion_verify(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module("settings")
+        _reject_unknown_fields(payload, {"report"}, "deletion audit fields")
+        if "report" not in payload:
+            raise ValidationError("provide a deletion report")
+        valid = deletion_audit.verify_deletion_report(
+            payload.get("report"), self.database_path
+        )
+        self._json(
+            200,
+            {
+                "valid": valid,
+                "reasons": (
+                    [] if valid else ["relatório inválido ou divergente do banco local"]
+                ),
+            },
+        )
+
+    def api_utilities_deletion_report(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module("settings")
+        _reject_unknown_fields(
+            payload, {"investigation_id", "actor"}, "deletion audit fields"
+        )
+        investigation_id = self._text(payload, "investigation_id") or ""
+        # A interface nunca escolhe quem assina o relatório: ator genérico.
+        actor = payload.get("actor", "interface")
+        if actor != "interface":
+            raise ValidationError("actor must be 'interface'")
+        report = deletion_audit.deletion_report(
+            self.database_path, investigation_id, actor=actor
+        )
+        self._json(200, report)
+
+    def api_utilities_parser_cache_get(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("settings")
+        cache = _parser_cache_for(self)
+        data = cache.stats()
+        keys = []
+        for key in cache.keys():
+            metadata = cache.metadata(key) or {}
+            # Nenhum payload é lido: apenas metadados já sem dados de entrada.
+            keys.append(
+                {
+                    "identifier": metadata.get("key", key.identifier),
+                    "input_sha256": metadata.get("input_sha256", key.input_sha256),
+                    "parser_version": metadata.get("parser_version", key.parser_version),
+                    "options_sha256": metadata.get("options_sha256", key.options_sha256),
+                    "created_at": metadata.get("created_at"),
+                    "last_access": metadata.get("last_access"),
+                    "size_bytes": metadata.get("size_bytes", 0),
+                }
+            )
+        data["keys"] = keys
+        self._json(200, data)
+
+    def api_utilities_parser_cache_delete(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("settings")
+        cache = _parser_cache_for(self)
+        if "identifier" in query:
+            identifier = _query_text(query, "identifier", "")
+            if not _CACHE_ID_PATTERN.fullmatch(identifier):
+                raise ValidationError(
+                    "identifier must be a 64-character hexadecimal digest"
+                )
+            key = CacheKey(
+                input_sha256="",
+                parser_version="",
+                options_sha256="",
+                identifier=identifier,
+            )
+            removed = 1 if cache.invalidate(key) else 0
+        else:
+            removed = cache.clear()
+        self._json(200, {"removed": removed})
+
     def api_cisa_kev_get(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
@@ -2655,6 +2798,48 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
     ),
     (
         "GET",
+        re.compile(r"^/api/utilities/schema-audit$"),
+        "api_utilities_schema_audit",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "GET",
+        re.compile(r"^/api/utilities/schema-audit/migrations$"),
+        "api_utilities_schema_migrations",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "GET",
+        re.compile(r"^/api/utilities/schema-audit/wal$"),
+        "api_utilities_schema_wal",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "POST",
+        re.compile(r"^/api/utilities/deletion-audit/verify$"),
+        "api_utilities_deletion_verify",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "POST",
+        re.compile(r"^/api/utilities/deletion-audit$"),
+        "api_utilities_deletion_report",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "GET",
+        re.compile(r"^/api/utilities/parser-cache$"),
+        "api_utilities_parser_cache_get",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "DELETE",
+        re.compile(r"^/api/utilities/parser-cache$"),
+        "api_utilities_parser_cache_delete",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "GET",
         re.compile(r"^/api/intel/connectors$"),
         "api_intel_connectors",
         MAX_BODY_BYTES,
@@ -2828,8 +3013,11 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
 
 
 def create_server(database: str | Path, port: int = 8000) -> ThreadingHTTPServer:
+    cache = _create_parser_cache(database)
+
     class BoundRequestHandler(RequestHandler):
         database_path = database
+        parser_cache = cache
 
     server = ThreadingHTTPServer(("127.0.0.1", port), BoundRequestHandler)
     server.daemon_threads = True
