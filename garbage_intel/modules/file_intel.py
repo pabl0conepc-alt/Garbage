@@ -305,6 +305,7 @@ def _entropy(data: bytes) -> float:
     native_value = native.entropy(data)
     if native_value is not None:
         return round(native_value, 3)
+    native.fallback_notice("c_file_intelligence")
     counts = Counter(data)
     total = len(data)
     value = 0.0
