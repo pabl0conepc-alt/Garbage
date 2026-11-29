@@ -1,8 +1,10 @@
 """Catalogue block 8: topic queries, news, research and feeds."""
 
 import hashlib
+import json
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 
 from garbage_intel.errors import ValidationError
 from garbage_intel.intel import ConnectorContext, _run_one, connectors, detect_artifact
@@ -63,6 +65,33 @@ class TopicTests(unittest.TestCase):
         self.assertEqual((findings[0].value, findings[0].data["cited_by"], findings[0].data["venue"]), ("Paper B", 7, "Venue"))
         self.assertIn("api_key=oa-key-1234", calls[0][0])
         self.assertNotIn("oa-key-1234", findings[0].source_url)
+
+    def test_openalex_masks_key_echoed_in_redirect_url(self):
+        # The connector switched from a literal replace() to mask_secrets();
+        # without this case a provider echoing the encoded key in final_url
+        # would leak it into every finding's provenance.
+        key = "oa-key-1234"
+        encoded = quote(key, safe="")
+        body = json.dumps(
+            {"results": [{"id": "https://openalex.org/W1", "display_name": "Paper B"}]}
+        ).encode()
+
+        def echo(url, **_options):
+            final = url + "&echo=" + encoded
+            return FetchResult(
+                url, final, 200, {}, body, hashlib.sha256(body).hexdigest(),
+                "192.0.2.1", 1, [],
+            )
+
+        with patch.object(shared, "FETCH", echo):
+            status, findings, error, _ = _run_one(
+                BY_ID["openalex"], ConnectorContext("", "topic", "x", None, key)
+            )
+        self.assertEqual((status, error), ("ok", ""))
+        self.assertEqual(len(findings), 1)
+        self.assertNotIn(key, findings[0].source_url)
+        self.assertNotIn(encoded, findings[0].source_url)
+        self.assertIn("***", findings[0].source_url)
 
 
 RSS = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>Advisories</title>

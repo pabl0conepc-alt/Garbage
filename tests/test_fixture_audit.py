@@ -14,10 +14,13 @@ from garbage_intel.fixture_audit import (
     scan_paths,
 )
 
-# 123.456.789-09 and 00.000.000/0001-91 are well-known synthetic examples.
-CPF = "123.456.789-09"
+# A valid CPF that is *not* on the documented synthetic allow-list. The
+# scanner must flag it: using the better-known 123.456.789-09 here would test
+# the wrong thing, because that number is itself a synthetic teaching example.
+CPF = "135.792.468-28"
 CNNJ_INVALID = "123.456.789-00"
 CNPJ_SYNTHETIC = "00.000.000/0001-91"
+CNPJ_REAL_LOOKING = "33.000.167/0001-01"
 AWS_KEY = "AKIA" + "A" * 16
 
 
@@ -50,8 +53,17 @@ class FixtureAuditTests(unittest.TestCase):
         self.assertEqual([item.kind for item in findings], ["valid-looking cpf", "possible live credential"])
         self.assertEqual([item.line for item in findings], [1, 2])
         # The suspicious value is never echoed into a report or log.
-        self.assertNotIn("123.456.789", format_findings(findings))
+        self.assertNotIn("135.792.468", format_findings(findings))
         self.assertNotIn(AWS_KEY, format_findings(findings))
+
+    def test_flags_valid_looking_cnpj_used_as_a_real_company_example(self):
+        # This CNPJ appears in the documentation as a company example. It must
+        # be reported if somebody copies it into a shareable fixture.
+        path = self.write("company.json", f'{{"cnpj": "{CNPJ_REAL_LOOKING}"}}\n')
+        self.assertEqual(
+            [item.kind for item in scan_file(path)], ["valid-looking cnpj"]
+        )
+        self.assertNotIn("33.000.167", format_findings(scan_file(path)))
 
     def test_ignores_synthetic_and_invalid_documents(self):
         path = self.write(
@@ -68,6 +80,10 @@ class FixtureAuditTests(unittest.TestCase):
         self.assertEqual([item.kind for item in scan_paths([self.root])], ["valid-looking cpf"])
 
     def test_current_repository_fixtures_are_clean(self):
+        # scan_paths() returns [] for a missing or empty directory, so the
+        # guard is meaningless unless it first proves there are fixtures.
+        files = [item for item in DEFAULT_FIXTURES.rglob("*") if item.is_file()]
+        self.assertTrue(files, "the fixture directory must contain fixtures")
         self.assertEqual(scan_paths([DEFAULT_FIXTURES]), [])
 
 
