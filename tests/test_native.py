@@ -192,6 +192,28 @@ class NativeEngineTests(unittest.TestCase):
         self.assertEqual(native_result["items"], fallback["items"])
 
 
+@unittest.skipIf(native._RUST is None, "Rust library not built")
+class RustInputValidationTests(unittest.TestCase):
+    """Malformed inputs must be reported, never silently transformed."""
+
+    def test_non_ascii_inputs_delegate_to_python(self):
+        for value in ("páypal", "googleİ", "ＡＢＣ"):
+            with self.subTest(value=value):
+                self.assertIsNone(native.domain_distance(value, "example.com", 3))
+                self.assertIsNone(native.domain_skeleton(value))
+                self.assertIsNone(native.typosquat_variants(value))
+
+    def test_invalid_labels_match_the_reference(self):
+        from garbage_intel.modules import typosquat
+
+        for label in ("", "-bad", "bad-", "has.dot", "a" * 64, "páypal"):
+            with self.subTest(label=label):
+                if not label.isascii():
+                    self.assertIsNone(native.typosquat_variants(label))
+                else:
+                    self.assertEqual(native.typosquat_variants(label), typosquat.python_variants(label))
+
+
 if __name__ == "__main__":
     unittest.main()
 
