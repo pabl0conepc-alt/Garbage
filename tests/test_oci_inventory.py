@@ -277,6 +277,26 @@ class LayerReportTests(unittest.TestCase):
     def test_rejects_bad_uncompressed_annotation(self):
         with self.assertRaisesRegex(ValidationError, "uncompressed-size"):
             layer_report(make_manifest(annotations={"org.opencontainers.image.uncompressed-size": "big"}))
+        with self.assertRaisesRegex(ValidationError, "non-negative integer"):
+            layer_report(make_manifest(annotations={"org.opencontainers.image.uncompressed-size": -7}))
+
+    def test_truncated_gzip_blob_does_not_report_a_bogus_isize(self):
+        truncated = LAYER_GZIP[:-2]
+        manifest = make_manifest()
+        manifest["layers"][1]["digest"] = sha256_digest(truncated)
+        manifest["layers"][1]["size"] = len(truncated)
+        report = layer_report(manifest, blobs={sha256_digest(truncated): truncated})
+        second = report["layers"][1]
+        self.assertIsNone(second["size_uncompressed"])
+        self.assertIsNone(second["uncompressed_from"])
+
+    def test_multimember_gzip_blob_does_not_report_last_member_isize(self):
+        multi = gzip.compress(b"first") + gzip.compress(b"second")
+        manifest = make_manifest()
+        manifest["layers"][1]["digest"] = sha256_digest(multi)
+        manifest["layers"][1]["size"] = len(multi)
+        report = layer_report(manifest, blobs={sha256_digest(multi): multi})
+        self.assertIsNone(report["layers"][1]["size_uncompressed"])
 
 
 class OfflineTests(unittest.TestCase):

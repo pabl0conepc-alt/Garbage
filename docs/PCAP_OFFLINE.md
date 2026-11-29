@@ -37,7 +37,9 @@ devolver um relatório parcial.
 
 Blocos PCAPNG desconhecidos com tamanho válido são ignorados; apenas EPBs
 geram pacotes. Várias seções e várias interfaces por seção são aceitas, e a
-tabela de interfaces é reiniciada em cada SHB.
+tabela de interfaces é reiniciada em cada SHB. Cada SHB traz seu próprio BOM:
+uma seção posterior pode mudar a ordem de bytes, e os blocos seguintes são
+lidos com a ordem declarada por ela.
 
 ### `iter_packets(data) -> Iterator[(float, int, bytes)]`
 

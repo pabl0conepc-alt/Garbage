@@ -27,6 +27,7 @@ import gzip
 import json
 import os
 import re
+import zlib
 from copy import deepcopy
 from datetime import datetime, timezone
 from fnmatch import translate
@@ -256,7 +257,7 @@ def _read_bounded_json(path: Path) -> Any:
     try:
         with opener(path, "rb") as handle:
             raw = handle.read(_MAX_JSON_BYTES + 1)
-    except (OSError, EOFError, gzip.BadGzipFile) as exc:
+    except (OSError, EOFError, gzip.BadGzipFile, zlib.error) as exc:
         raise ValidationError(f"cannot read {path}: {exc}") from exc
     if len(raw) > _MAX_JSON_BYTES:
         raise ValidationError(f"file too large to review safely: {path}")
@@ -479,6 +480,7 @@ def expand_iam_policy(
         actions_universe: list[str] = sorted(_BUILTIN_UNIVERSE)
     else:
         actions_universe = _check_universe(known_actions, "known_actions")
+    actions_lower = {item.lower() for item in actions_universe}
     resources_inventory = _check_universe(known_resources, "known_resources")
 
     all_actions: set[str] = set()
@@ -504,11 +506,25 @@ def expand_iam_policy(
             excluded: set[str] = set()
             for pattern in not_actions_raw:
                 if _has_wildcard(pattern):
-                    excluded.update(_match_universe(pattern, actions_universe, ignore_case=True))
+                    matches = _match_universe(pattern, actions_universe, ignore_case=True)
+                    if matches:
+                        excluded.update(matches)
+                    else:
+                        unresolved_actions.add(pattern)
                 else:
-                    excluded.add(_canonical_action(pattern, actions_universe))
+                    canonical = _canonical_action(pattern, actions_universe)
+                    if canonical.lower() in actions_lower:
+                        excluded.add(canonical)
+                    else:
+                        unresolved_actions.add(pattern)
             actions.update(item for item in actions_universe if item not in excluded)
             warnings.append(f"statement {index}: NotAction expands to the complement of the catalogue")
+            if unresolved_actions:
+                warnings.append(
+                    f"statement {index}: some NotAction patterns did not match the catalogue "
+                    f"({'built-in subset' if using_builtin else 'known_actions'}); "
+                    "the complement below cannot account for them"
+                )
         else:
             for pattern in actions_raw:
                 if _has_wildcard(pattern):
@@ -536,9 +552,15 @@ def expand_iam_policy(
                 excluded_resources: set[str] = set()
                 for pattern in not_resources_raw:
                     if _has_wildcard(pattern):
-                        excluded_resources.update(_match_universe(pattern, resources_inventory))
-                    else:
+                        matches = _match_universe(pattern, resources_inventory)
+                        if matches:
+                            excluded_resources.update(matches)
+                        else:
+                            unresolved_resources.add(pattern)
+                    elif pattern in resources_inventory:
                         excluded_resources.add(pattern)
+                    else:
+                        unresolved_resources.add(pattern)
                 resources.update(item for item in resources_inventory if item not in excluded_resources)
         else:
             for pattern in resources_raw:
@@ -584,7 +606,7 @@ def expand_iam_policy(
         all_unresolved_actions.update(unresolved_actions)
         all_unresolved_resources.update(unresolved_resources)
 
-    if using_builtin and any(item["actions"] for item in expanded):
+    if using_builtin:
         warnings.insert(
             0,
             "actions were expanded with a curated built-in catalogue (a subset of AWS); "

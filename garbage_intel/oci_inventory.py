@@ -21,6 +21,7 @@ import hashlib
 import json
 import re
 import struct
+import zlib
 from collections import Counter
 from collections.abc import Mapping
 from typing import Any
@@ -312,17 +313,36 @@ def _uncompressed_annotation(annotations: Mapping[str, Any], label: str) -> int 
         if key not in annotations:
             continue
         value = annotations[key]
-        if isinstance(value, bool) or not (
-            isinstance(value, int) or (isinstance(value, str) and value.isdigit())
-        ):
+        if isinstance(value, bool):
             raise ValidationError(f"{label}.annotations.{key} must be a non-negative integer")
-        return int(value)
+        if isinstance(value, int):
+            if value < 0:
+                raise ValidationError(f"{label}.annotations.{key} must be a non-negative integer")
+            return value
+        if isinstance(value, str) and value.isdigit():
+            return int(value)
+        raise ValidationError(f"{label}.annotations.{key} must be a non-negative integer")
     return None
 
 
 def _gzip_size(blob: bytes) -> int | None:
-    """ISIZE (last four bytes, little-endian) of a gzip member, mod 2**32."""
+    """ISIZE (little-endian) of a *complete* single gzip member, mod 2**32.
+
+    The last four bytes of a truncated or corrupt blob are compressed data,
+    not a trailer.  Verify the member first (with a bounded output buffer) so
+    a bogus ISIZE is never reported as an uncompressed layer size.
+    """
     if len(blob) < 18 or blob[:2] != b"\x1f\x8b":
+        return None
+    try:
+        inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        pending = blob
+        while pending and not inflater.eof:
+            inflater.decompress(pending, 64 * 1024)
+            pending = inflater.unconsumed_tail
+    except zlib.error:
+        return None
+    if not inflater.eof or inflater.unused_data:
         return None
     return struct.unpack("<I", blob[-4:])[0]
 

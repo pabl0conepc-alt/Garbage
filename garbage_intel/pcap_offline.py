@@ -176,6 +176,19 @@ def _scan_pcapng(data: bytes, endian: str) -> Iterator[tuple]:
     count = 0
     while offset < len(data):
         _require(data, offset, 12, "pcapng block header")
+        # Every section declares its own byte order: a later SHB is allowed to
+        # switch endianness, and its block length must be read with the new
+        # order.  The SHB magic itself is byte-order independent.
+        if data[offset : offset + 4] == struct.pack(">I", _PCAPNG_SHB):
+            bom = data[offset + 8 : offset + 12]
+            if bom == _PCAPNG_BOM_LE:
+                endian = "<"
+            elif bom == _PCAPNG_BOM_BE:
+                endian = ">"
+            else:
+                raise ValidationError(
+                    f"invalid pcapng byte-order magic at offset {offset}: {bom.hex()}"
+                )
         block_type = struct.unpack_from(endian + "I", data, offset)[0]
         declared = struct.unpack_from(endian + "I", data, offset + 4)[0]
         if declared < 12 or declared % 4 or declared > len(data) - offset:

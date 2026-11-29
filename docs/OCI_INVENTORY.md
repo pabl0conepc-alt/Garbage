@@ -93,6 +93,8 @@ Lista as camadas com tamanho comprimido e não comprimido:
   `uncompressedSize`, `size_uncompressed`), senão o campo ISIZE do trailer
   gzip de um blob exportado. `uncompressed_from` diz qual foi a origem.
   ISIZE é módulo 2³²: para camadas gzip acima de 4 GiB, use um annotation.
+  Annotations negativos são rejeitados; blobs gzip truncados, corrompidos ou
+  com múltiplos membros não fornecem ISIZE confiável (o valor fica `None`).
 - `size` é um alias de `size_compressed` (compatível com o descritor OCI).
 - `count`, `total_size_compressed`, `total_size_uncompressed`, `compressed_known`
   e `uncompressed_known` resumem o inventário. Os totais somam apenas valores

@@ -32,10 +32,10 @@ dentro de diretórios não são seguidos. Caminhos remotos (`https://`, `s3://`,
 UNC) são recusados com `ValidationError`.
 
 Limites: 64 MiB por arquivo depois de descomprimir, 10 000 arquivos por
-diretório e 200 000 registros no total. JSON inválido, gzip corrompido,
-arquivo ausente e estouro de limite geram `ValidationError` com o caminho
-problemático. A função não deduplica registros; se o export tiver repetição,
-ela preserva as duas cópias.
+diretório e 200 000 registros no total. JSON inválido, gzip corrompido
+(inclusive erro de `zlib` no fluxo deflate), arquivo ausente e estouro de
+limite geram `ValidationError` com o caminho problemático. A função não
+deduplica registros; se o export tiver repetição, ela preserva as duas cópias.
 
 `group_by_service(events)` devolve `dict[str, list[dict]]` com as chaves em
 ordem alfabética. `eventSource`, `awsService` ou `service` são normalizados:
@@ -116,8 +116,10 @@ Regras de expansão:
   (quando há universo/inventário) e geram aviso: negação é fácil de errar na
   revisão.
 - Padrões que não casam com nada ficam em `unresolved`, nunca silenciosamente
-  descartados. `Sid`, `Effect`, `Principal` e `Condition` são preservados por
-  instrução para contexto.
+  descartados — vale também para `NotAction`/`NotResource`, cujo complemento
+  não pode dar a impressão de ter excluído um padrão desconhecido. `Sid`,
+  `Effect`, `Principal` e `Condition` são preservados por instrução para
+  contexto.
 - Sem `known_actions`, um aviso diz que o catálogo embutido é um subconjunto.
   Para revisão completa, o operador deve passar a lista de ações conhecidas
   da conta. Limites: 1 000 instruções e 10 000 ações/recursos por política.

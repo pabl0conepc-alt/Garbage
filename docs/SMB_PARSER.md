@@ -52,6 +52,8 @@ transformação não é confundido com cabeçalho SMB2.
 Rótulos desconhecidos são determinísticos: comando `UNKNOWN_0x1234`,
 status `STATUS_0xC000DEAD`. A classe do status vem dos dois bits de
 severidade do NTSTATUS (`success`, `informational`, `warning`, `error`).
+Passar um cabeçalho já parseado de volta a `parse_smb2` preserva tanto os
+rótulos quanto os códigos numéricos, inclusive nesses casos desconhecidos.
 
 ## API
 
@@ -114,8 +116,8 @@ Os testes usam apenas mensagens SMB2 sintéticas montadas com `struct` em
 python3 -m unittest tests.test_smb_parser -v
 ```
 
-São 9 testes: leitura de todos os campos do cabeçalho, status de sucesso,
+Os testes cobrem leitura de todos os campos do cabeçalho, status de sucesso,
 rejeição de SMB1/transformados/curtos, magic literal e códigos
-desconhecidos, entradas embrulhadas/já parseadas, agrupamento por sessão e
-árvore, contagem por comando/status e verificação de que corpos diferentes
-com o mesmo cabeçalho produzem o mesmo resumo.
+desconhecidos, entradas embrulhadas/já parseadas (incluindo a preservação de
+rótulos desconhecidos), agrupamento por sessão e árvore, contagem por
+comando/status, corpos diferentes com o mesmo cabeçalho e a ausência de rede.
