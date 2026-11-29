@@ -74,6 +74,23 @@ The output is create-only. Use `--output PATH` for a different location or
 remove the previous artifact yourself. The zipapp bundles the Python package and
 web assets, not the Python interpreter.
 
+## Local helper tools
+
+These commands are optional, read-only and need no network or extra packages:
+
+```sh
+python3 tools/check_fixtures.py
+python3 -m unittest tests.test_sbom -v
+python3 tools/build_world_map.py <land.geojson> <borders.geojson> web/world.json
+```
+
+The world-map builder needs Natural Earth 1:110m GeoJSON files supplied by the
+operator; they are not shipped with the repository. `check_fixtures.py` scans
+`tests/fixtures` (or paths given as arguments) and never prints a suspicious
+value; see [SECURITY.md](SECURITY.md). The 29 offline analysis libraries are
+Python modules with no HTTP routes or installation step; their index is in the
+[README](../README.md#offline-module-and-tool-index).
+
 ## Data locations
 
 - Database: `.garbage/intelligence.sqlite3` by default; override with
