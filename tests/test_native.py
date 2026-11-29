@@ -259,10 +259,14 @@ class GraphAnalyticsParityTests(unittest.TestCase):
             sources = [generator.randrange(count) for _ in range(edges)]
             targets = [generator.randrange(count) for _ in range(edges)]
             degree, betweenness, harmonic, labels, modularity = native._native_analytics(count, sources, targets)
-            self.assertEqual(
-                (degree, betweenness, harmonic),
-                tuple(list(values) for values in native.python_centrality(count, sources, targets)),
-            )
+            # Compilers may contract or reorder floating-point operations, so the
+            # last bit can differ from Python; anything beyond rounding is a bug.
+            for native_values, python_values in zip(
+                (degree, betweenness, harmonic), native.python_centrality(count, sources, targets)
+            ):
+                self.assertEqual(len(native_values), len(python_values))
+                for native_value, python_value in zip(native_values, python_values):
+                    self.assertAlmostEqual(native_value, python_value, delta=1e-12 * max(1.0, abs(python_value)))
             python_labels, python_modularity = native.python_communities(count, sources, targets)
             self.assertEqual(labels, python_labels)
             self.assertAlmostEqual(modularity, python_modularity, places=12)

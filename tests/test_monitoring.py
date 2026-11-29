@@ -1,6 +1,7 @@
 """Step 7: monitors, differences between runs, notifications, scheduler."""
 
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -72,7 +73,7 @@ class MonitoringTests(unittest.TestCase):
         later = self.monitor()
         paused = self.monitor()
         future = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("UPDATE monitors SET next_run_at = ? WHERE id = ?", (future, later["id"]))
         monitoring.update_monitor(self.database, paused["id"], {"enabled": False})
         scheduler = monitoring.Scheduler()

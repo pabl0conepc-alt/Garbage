@@ -2,6 +2,7 @@
 
 import copy
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -70,14 +71,14 @@ class CustodyTests(Base):
 
     def test_tampering_breaks_the_chain(self):
         verify_evidence(self.database, self.evidence["id"])
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("UPDATE evidence_events SET detail = 'edited' WHERE evidence_id = ? AND sequence = 1", (self.evidence["id"],))
         log = custody.chain(self.database, self.evidence["id"])
         self.assertFalse(log["intact"])
         self.assertEqual(log["broken_at"], 1)
 
     def test_backfill_for_older_evidence(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("DELETE FROM evidence_events")
             connection.execute("DELETE FROM schema_migrations WHERE version = 12")
         initialize(self.database)
@@ -104,7 +105,7 @@ class PackageTests(Base):
         listed = next(item for item in list_investigations(other) if item["id"] == imported["id"])
         self.assertEqual((listed["entity_count"], listed["observation_count"], listed["evidence_count"]), (2, 1, 1))
         self.assertEqual(get_investigation(other, imported["id"])["objective"], "Mapear a infraestrutura do kit")
-        with sqlite3.connect(other) as connection:
+        with closing(sqlite3.connect(other)) as connection, connection:
             evidence_id = connection.execute("SELECT id FROM evidence").fetchone()[0]
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM relationships").fetchone()[0], 1)
         data, *_ = read_evidence_file(other, evidence_id)

@@ -1,6 +1,7 @@
 """Foundation: module registry corrections, transforms and entity resolution."""
 
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -51,7 +52,7 @@ class Base(unittest.TestCase):
 
 class RegistryTests(Base):
     def test_legacy_planned_rows_are_corrected(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("UPDATE module_registry SET state = 'planned' WHERE module_id IN ('nvd-connector', 'external-osint-connectors')")
             connection.execute("DELETE FROM schema_migrations WHERE version = 8")
         initialize(self.database)
