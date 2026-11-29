@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from garbage_intel import intel
@@ -64,6 +65,17 @@ FAKES = (
 )
 ALL = ["t-dns", "t-dns2", "t-asn-a", "t-asn-b"]
 PURPOSE = "Teste automatizado do motor Sniper"
+
+
+class NeverStartsPool:
+    """Stand-in for a saturated executor: records jobs but never runs them."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, job, *args, **kwargs):
+        self.jobs.append((job, args, kwargs))
+        return None
 
 
 class Base(unittest.TestCase):
@@ -177,7 +189,9 @@ class CascadeTests(Base):
 class LifecycleTests(Base):
     def test_cancel(self):
         search = engine.start_search(self.database, value="example.com", purpose=PURPOSE, options={"connectors": ["t-slow"]})
-        time.sleep(0.5)
+        # The search is recorded as running before it is handed to the pool;
+        # no sleep is needed to make that precondition true.
+        self.assertEqual(search["status"], "running")
         cancelled = engine.cancel_search(self.database, search["id"])
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertEqual(self.node(cancelled, "example.com")["status"], "cancelled")
@@ -245,26 +259,34 @@ class RuntimeTests(Base):
 
     def test_cancel_run(self):
         run = intel.run_query(self.database, value="example.com", connector_ids=["t-slow"], wait=False)
-        time.sleep(0.3)
+        self.assertEqual(run["status"], "running")
         cancelled = intel.cancel_run(self.database, run["id"])
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertEqual(cancelled["sources"][0]["status"], "cancelled")
 
     def test_cancel_run_when_background_pool_is_saturated(self):
         """Cancelling must be durable even if the queued job never starts."""
-        blocker = threading.Event()
-        # The background pool has four workers; five blockers guarantee that
-        # run_query's job stays queued while cancel_run is called.
-        futures = [intel._BACKGROUND.submit(blocker.wait, 10) for _ in range(5)]
-        try:
-            run = intel.run_query(self.database, value="example.com", connector_ids=["t-slow"], wait=False)
+        pool = NeverStartsPool()
+        # Keep the process-wide pool, cancel-event table and clock out of this
+        # test. A fresh registry also lets us assert that cancel_run cleans up
+        # the event instead of leaking it into the next test.
+        ticks = iter((0.0, 10.0))
+        clock = SimpleNamespace(
+            monotonic=lambda: next(ticks, 10.0), sleep=lambda _seconds: None
+        )
+        with patch.object(intel, "_BACKGROUND", pool), patch.object(
+            intel, "_CANCEL_EVENTS", {}
+        ), patch.object(intel, "time", clock):
+            run = intel.run_query(
+                self.database, value="example.com", connector_ids=["t-slow"], wait=False
+            )
+            self.assertEqual(run["status"], "running")
+            self.assertEqual(len(pool.jobs), 1, "the job must remain queued")
             cancelled = intel.cancel_run(self.database, run["id"])
             self.assertEqual(cancelled["status"], "cancelled")
             self.assertEqual(cancelled["sources"][0]["status"], "cancelled")
-        finally:
-            blocker.set()
-            for future in futures:
-                future.result(timeout=10)
+            self.assertEqual(intel._CANCEL_EVENTS, {}, "cancel event leaked")
+            self.assertEqual(len(pool.jobs), 1, "the queued job must not be run")
 
     def test_cancel_waits_for_the_committed_final_state(self):
         """cancel_run must not return 'running' while _execute is finalizing."""

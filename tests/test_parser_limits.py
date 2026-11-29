@@ -46,10 +46,27 @@ class ParserLimitsTests(unittest.TestCase):
         check_depth(2, Limits(max_depth=2, max_items=1))
 
     def test_defaults_are_permissive_for_existing_parsers(self):
-        check_depth(64)
-        check_item(100_000)
-        check_string("x" * 1000)
-        check_number("9" * 5000)
+        # Calling the helpers without asserting the limits proves only that
+        # they did not raise it: a no-op implementation would pass too. Check
+        # the actual defaults and both sides of each boundary.
+        limits = Limits()
+        self.assertEqual(
+            (limits.max_depth, limits.max_items, limits.max_number_digits),
+            (64, 100_000, 10_000),
+        )
+        self.assertGreaterEqual(limits.max_string_bytes, 1000)
+        check_depth(64, limits)
+        check_item(100_000, limits)
+        check_string("x" * 1000, limits)
+        check_number("9" * 5000, limits)
+        for call, value in (
+            (lambda v: check_depth(v, limits), limits.max_depth + 1),
+            (lambda v: check_item(v, limits), limits.max_items + 1),
+            (lambda v: check_number("9" * v, limits), limits.max_number_digits + 1),
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(LimitExceeded):
+                    call(value)
 
     def test_string_limit_measures_utf8_bytes_without_copying(self):
         limits = Limits(max_string_bytes=8)

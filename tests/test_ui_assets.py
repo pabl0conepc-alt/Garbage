@@ -33,6 +33,18 @@ class WebAssetTests(unittest.TestCase):
         app = (WEB_DIR / "app.js").read_text(encoding="utf-8")
         self.assertIn("G.views.ops", view)
         self.assertIn('{ view: "ops"', app)
+        # A bare substring could sit in a comment or in dead code. Require a
+        # complete navigation entry and an assignment to a defined renderer:
+        # route() dispatches through G.views[<hash>].
+        entry = re.search(
+            r'\{\s*view:\s*"ops"\s*,\s*label:\s*"[^"]+"\s*,\s*'
+            r'tab:\s*"[^"]+"\s*,\s*icon:\s*"[^"]+"\s*\}',
+            app,
+        )
+        self.assertIsNotNone(entry, "ops must be a complete navigation entry")
+        self.assertRegex(view, r"async function renderOps\s*\(")
+        self.assertRegex(view, r"G\.views\.ops\s*=\s*renderOps\s*;")
+        self.assertIn("/views-ops.js", (WEB_DIR / "index.html").read_text(encoding="utf-8"))
 
     def test_local_assets_and_csp(self):
         page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
