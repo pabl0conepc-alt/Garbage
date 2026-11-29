@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import hashlib
 import multiprocessing
+import os
 import re
 import struct
+import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -1277,6 +1279,49 @@ def _isolated_worker(
     connection.close()
 
 
+# ``spawn`` reads ``__main__`` while preparing the child. Guard the temporary
+# adjustment below so concurrent scans from several threads cannot observe it.
+_SPAWN_START_LOCK = threading.Lock()
+
+
+def _main_module_is_importable() -> bool:
+    """Whether ``spawn`` can re-import the parent's main module in the child."""
+
+    main = sys.modules.get("__main__")
+    if main is None:
+        return True
+    if getattr(getattr(main, "__spec__", None), "name", None):
+        return True  # spawn re-imports by module name
+    path = getattr(main, "__file__", None)
+    return bool(path and os.path.isfile(path))
+
+
+def _start_isolated(process: multiprocessing.process.BaseProcess) -> None:
+    """Start the worker even when the parent runs from stdin/``-c``/a REPL.
+
+    ``spawn`` re-imports ``__main__`` in the child. Harnesses that feed code via
+    stdin expose a pseudo path such as ``<stdin>`` as ``__main__.__file__``; the
+    child then crashes in ``spawn.prepare()`` before running the target and
+    ``run_isolated`` reports a bogus timeout with zero matches. The worker target
+    lives in this importable module and needs no main-module state, so hiding a
+    non-importable ``__file__`` for the duration of ``start()`` makes ``spawn``
+    skip that fixup. Real scripts and ``python -m`` runs are left untouched.
+    """
+
+    with _SPAWN_START_LOCK:
+        main = sys.modules.get("__main__")
+        if _main_module_is_importable() or main is None:
+            process.start()
+            return
+        saved = getattr(main, "__file__", None)
+        try:
+            delattr(main, "__file__")
+            process.start()
+        finally:
+            if saved is not None:
+                main.__file__ = saved
+
+
 def run_isolated(
     sources: list[tuple[str, str, str]],
     data: bytes,
@@ -1303,7 +1348,7 @@ def run_isolated(
         args=(sender, sources, data, dict(compiled or {})),
         daemon=True,
     )
-    process.start()
+    _start_isolated(process)
     sender.close()
     output = None
     if receiver.poll(timeout):
