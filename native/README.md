@@ -27,7 +27,9 @@ native/build/libgarbage_rust.so
 ```
 
 On macOS the extension is `.dylib`. Builds are optional and are not downloaded
-at runtime.
+at runtime. A missing compiler or `cargo` skips only its own library with a
+warning; see `docs/NATIVE_BUILD.md` for reproducible flags, the `check`/`clean`
+targets, `STRICT=1` and the `build/SHA256SUMS` manifest.
 
 ## Loading rules
 
