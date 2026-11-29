@@ -67,9 +67,10 @@ A bag is `valid` only when all of the following hold:
 
 Manifest and `fetch.txt` paths are validated before any file is opened. The
 checks reject `..` components, absolute paths (including Windows drive and UNC
-forms), backslash separators, empty/`.` components, control characters and
-percent-encoded traversal (`%2e`, `%2f`, `%5c`, `%00`). Payload paths must start
-with `data/`. Symbolic directories and symbolic files inside a bag are refused.
+forms), backslash separators, empty/`.` components, control characters
+(including tab, CR and LF, which would break the one-path-per-line manifest
+format) and percent-encoded traversal (`%2e`, `%2f`, `%5c`, `%00`). Payload
+paths must start with `data/`. Symbolic directories and symbolic files inside a bag are refused.
 If any unsafe path is found, verification returns immediately with
 `valid=False` and `errors` containing `UNSAFE_PATH`, without hashing payload
 files.

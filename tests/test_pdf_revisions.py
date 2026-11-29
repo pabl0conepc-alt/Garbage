@@ -363,6 +363,36 @@ class PdfRevisionTests(unittest.TestCase):
         self.assertTrue(all(item["valid"] for item in revisions))
         self.assertEqual(diff_revisions(data)["changed"], [2])
 
+    def test_tiff_predictor_is_reported_instead_of_silently_misdecoded(self):
+        # /Predictor 2 uses TIFF horizontal differencing (no per-row filter
+        # byte). Decoding it with the PNG algorithm silently shifts rows and
+        # used to produce an empty xref flagged as valid.
+        out = bytearray(b"%PDF-1.7\n")
+        out.extend(b"1 0 obj\n<< /Type /Catalog >>\nendobj\n")
+        row1 = bytes([0]) + (9).to_bytes(2, "big") + (0).to_bytes(2, "big")
+        row2 = bytes([0]) + (0).to_bytes(2, "big") + (65535).to_bytes(2, "big")
+
+        def tiff(row, previous):
+            return bytes(
+                (row[i] - (previous[i] if previous else 0)) & 0xFF for i in range(5)
+            )
+
+        raw = zlib.compress(tiff(row1, None) + tiff(row2, row1))
+        stream_offset = len(out)
+        out.extend(b"2 0 obj\n")
+        out.extend(
+            b"<</Type /XRef /Size 2 /W [1 2 2] /Index [0 2] /Filter /FlateDecode "
+            b"/DecodeParms <</Predictor 2 /Columns 5 /Colors 1 /BitsPerComponent 8>> "
+            + f"/Length {len(raw)} /Root 1 0 R>>\nstream\n".encode("ascii")
+        )
+        out.extend(raw)
+        out.extend(b"\nendstream\nendobj\n")
+        out.extend(f"startxref\n{stream_offset}\n%%EOF\n".encode("ascii"))
+
+        revision = list_revisions(bytes(out))[0]
+        self.assertFalse(revision["valid"])
+        self.assertIn("unsupported xref stream predictor", revision["issues"])
+
     def test_unsupported_filter_is_reported_without_crashing(self):
         out = bytearray(b"%PDF-1.7\n")
         offsets = add_objects(out, [(1, b"<< /Type /Catalog >>")])

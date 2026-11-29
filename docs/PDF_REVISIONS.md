@@ -95,8 +95,9 @@ Compara cada revisão com a anterior e devolve:
   bytes é corrigido para a seção xref mais próxima e sinalizado em `issues`.
 - **Xref stream**: objetos `/Type /XRef` com `/W`, `/Index`, `/Size`; filtros
   `FlateDecode`, `ASCIIHexDecode` e `ASCII85Decode`; preditores PNG 10–15 com
-  `BitsPerComponent = 8`. `/Length` ausente ou incorreto é recuperado até
-  `endstream`.
+  `BitsPerComponent = 8`. Outros preditores (por exemplo TIFF 2) são
+  reportados em `issues` como limite, sem serem decodificados como PNG.
+  `/Length` ausente ou incorreto é recuperado até `endstream`.
 - **Híbrido**: `/XRefStm` no trailer é mesclado à mesma revisão; não conta
   como revisão extra.
 - **Linearizado**: a xref da primeira página aponta via `/Prev` para a xref

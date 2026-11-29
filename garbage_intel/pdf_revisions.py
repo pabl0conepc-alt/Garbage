@@ -54,6 +54,8 @@ _LIMITATIONS = (
     "Marcadores startxref/%%EOF dentro de streams são ignorados quando o offset "
     "não aponta para uma seção xref válida; um offset com erro pequeno é corrigido e sinalizado.",
     "Listas de IDs são limitadas a 1000 itens por campo (com flag truncated).",
+    "Preditores PNG 10-15 são aplicados; outros esquemas (por exemplo TIFF "
+    "Predictor 2) são reportados como limite, sem decodificação silenciosa.",
 )
 
 
@@ -505,12 +507,15 @@ def _undo_predictor(raw: bytes, parms: Any, issues: list[str]) -> bytes:
     if not isinstance(parms, dict):
         return raw
     predictor = _as_offset(parms.get("Predictor")) or 1
-    if predictor <= 1:
+    if predictor == 1:
         return raw
     colors = _as_offset(parms.get("Colors")) or 1
     columns = _as_offset(parms.get("Columns")) or 1
     bits = _as_offset(parms.get("BitsPerComponent")) or 8
-    if bits != 8 or predictor > 15 or columns < 1 or colors < 1:
+    # Only PNG predictors 10-15 use the per-row filter byte layout below.
+    # TIFF predictor 2 (and any other value) must not be decoded as PNG: doing
+    # so silently shifts every row and yields a wrong, "valid" xref.
+    if predictor < 10 or predictor > 15 or bits != 8 or columns < 1 or colors < 1:
         issues.append("unsupported xref stream predictor")
         return raw
     row_length = columns * colors
