@@ -25,6 +25,7 @@ from . import net
 from .db import _connection, new_id, record_activity, require_module, setting_value, utc_now
 from .errors import ConflictError, NotFoundError, ValidationError
 from .intel import connectors, detect_artifact, get_run, run_query
+from .redaction import mask_secrets
 from .validation import clean_text
 
 MIN_INTERVAL_MINUTES = 15
@@ -476,7 +477,7 @@ def _deliver(database: str, url: str, kind: str, event: dict[str, Any]) -> dict[
         result = net.fetch(url, method="POST", headers={"Content-Type": "application/json"}, body=body, allowed_hosts=(host,), max_bytes=64 * 1024, timeout=15.0)
         outcome = {"ok": result.status < 400, "status": result.status, "time": utc_now()}
     except (net.NetworkError, net.NetworkPolicyError) as exc:
-        outcome = {"ok": False, "error": str(exc).replace(url, "***")[:200], "time": utc_now()}
+        outcome = {"ok": False, "error": mask_secrets(exc, url)[:200], "time": utc_now()}
     with _connection(database) as connection:
         _save(connection, "monitoring.webhook_last", json.dumps(outcome))
     return outcome

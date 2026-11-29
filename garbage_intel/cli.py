@@ -33,6 +33,7 @@ from .modules.cisa_kev import (
 )
 from .reporting import render_csv_report, render_html_report
 from .platform_support import runtime_diagnostics
+from .redaction import sanitize_log
 
 
 def _database_default() -> str:
@@ -278,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 run_desktop(args.database, engine=args.engine, port=args.port)
             except DesktopError as exc:
-                print(f"garbage app: {exc}", file=sys.stderr)
+                print(f"garbage app: {sanitize_log(exc)}", file=sys.stderr)
                 return 2
             return 0
         elif args.command == "forensics":
@@ -328,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             raise ValueError(f"unsupported command: {args.command}")
     except (OSError, ValueError) as exc:
-        print(f"garbage: {exc}", file=sys.stderr)
+        print(f"garbage: {sanitize_log(exc)}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0

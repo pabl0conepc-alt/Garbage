@@ -122,6 +122,37 @@ Out of scope:
 - The CISA KEV refresh is explicit, bounded, cached with a content hash and
   records its origin and failure state.
 
+### Error and log redaction
+
+- Connector errors pass through `garbage_intel.redaction.mask_secrets` before
+  they are stored or shown. Known keys are removed verbatim, URL-encoded,
+  double-encoded and base64-encoded; credential-shaped headers, JSON fields
+  and query parameters (`Authorization`, `api_key`, `token`, `password`,
+  ...) are masked even when the value is unknown. The surrounding message is
+  kept so the operator can still see which source failed and why.
+- The same helper covers MISP/OpenCTI errors, AI assistant errors, webhook
+  delivery errors, redirect URLs recorded as provenance and API error
+  responses, replacing the scattered one-off `replace(key, "***")` calls.
+- Application log lines (loopback API request lines, database errors and CLI
+  errors) pass through `sanitize_log`: secrets are masked, newlines are
+  flattened to prevent log forging and each line is bounded to 600 characters.
+  Request bodies are not logged at all.
+- This is local text scrubbing: no lookup, no network call and no attempt to
+  identify a person. It cannot protect a credential the operator pastes into
+  a case note or an evidence file; those records remain plaintext on disk.
+
+### Fixture hygiene
+
+- `python3 tools/check_fixtures.py` scans `tests/fixtures` (or paths passed as
+  arguments) for labelled CPF/CNPJ values with valid check digits and for a
+  short list of live credential prefixes. It exits 1 when a line needs
+  review and prints only file, line and reason, never the value.
+- Text fixtures and gzipped JSON are read up to 8 MiB; binary fixtures are
+  skipped. Known synthetic Brazilian examples are allowlisted. The check is
+  deliberately narrow and produces no identity information: it does not
+  resolve a document to a person, consult leaked databases or reach the
+  network.
+
 ## 3. Known limitations
 
 - **No authentication.** Any local process or user that can reach the loopback

@@ -35,6 +35,7 @@ from .errors import NotFoundError, ValidationError
 from .intel_keys import configured_providers, get_secret
 from .modules.indicator_tools import inspect_value
 from .net import NetworkError, NetworkPolicyError
+from .redaction import mask_secrets
 from .validation import clean_text
 
 INDICATOR_TYPES = (
@@ -645,8 +646,9 @@ def _run_one(
         findings, status, error = [], "error", str(exc)
     except Exception:  # noqa: BLE001 - a connector must never break the run
         findings, status, error = [], "error", "connector failed unexpectedly"
-    if context.api_key and context.api_key in error:
-        error = error.replace(context.api_key, "***")
+    # A provider may echo a header, query parameter or JSON body in its error.
+    # Scrub the key in every spelling plus any other credential-shaped field.
+    error = mask_secrets(error, context.api_key)
     return status, findings, error, int((time.monotonic() - started) * 1000)
 
 
