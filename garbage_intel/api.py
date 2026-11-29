@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__
 from .boards import get_board, save_board
-from .db import _connection, module_enabled, require_module
+from .db import _connection, module_enabled, record_activity, require_module
 from .entities import (
     create_entity,
     create_relationship,
@@ -64,9 +64,13 @@ from .auto_pivot import expand as auto_pivot
 from .resolution import dismiss_pair, entity_aliases, find_candidates, merge_entities
 from .transforms import entity_history, list_transforms, run_transforms
 from .intel_keys import delete_key, list_keys, set_key
+from .sniper import engine as sniper
+from .sniper import report as sniper_report
 from .intel import (
+    cancel_run,
     detect_artifact,
     get_run,
+    set_connector_enabled,
     list_connectors,
     list_runs,
     promote_results,
@@ -166,6 +170,7 @@ _STATIC_FILES = {
     "views-feeds.js": "text/javascript; charset=utf-8",
     "views-actors.js": "text/javascript; charset=utf-8",
     "views-monitors.js": "text/javascript; charset=utf-8",
+    "views-sniper.js": "text/javascript; charset=utf-8",
     "board.js": "text/javascript; charset=utf-8",
     "graph.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
@@ -1533,6 +1538,107 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._module("intel-orchestrator")
         self._json(200, list_connectors(self.database_path))
 
+    def api_intel_connector_put(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module("intel-orchestrator")
+        unknown = set(payload) - {"enabled"}
+        if unknown:
+            raise ValidationError(f"unsupported connector fields: {', '.join(sorted(unknown))}")
+        self._json(200, set_connector_enabled(self.database_path, match.group(1), payload.get("enabled")))
+
+    def api_intel_run_cancel(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("intel-orchestrator")
+        self._json(200, cancel_run(self.database_path, match.group(1)))
+
+    # --- Sniper ---------------------------------------------------------------
+
+    def api_sniper_catalog(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("sniper")
+        self._json(200, sniper.describe(self.database_path))
+
+    def api_sniper_searches(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("sniper")
+        self._json(200, sniper.list_searches(self.database_path, limit=_query_int(query, "limit", 50)))
+
+    def api_sniper_search_post(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module("sniper")
+        allowed = {"value", "type", "purpose", "legal_basis", "requested_by", "investigation_id", "async",
+                   *sniper.DEFAULTS, "categories", "connectors"}
+        unknown = set(payload) - allowed
+        if unknown:
+            raise ValidationError(f"unsupported sniper fields: {', '.join(sorted(unknown))}")
+        background = payload.get("async", True)
+        if not isinstance(background, bool):
+            raise ValidationError("async must be a boolean")
+        options = {key: payload[key] for key in (*sniper.DEFAULTS, "categories", "connectors") if key in payload}
+        self._json(
+            202 if background else 201,
+            sniper.start_search(
+                self.database_path,
+                value=payload.get("value"),
+                query_type=payload.get("type"),
+                purpose=payload.get("purpose"),
+                legal_basis=payload.get("legal_basis", ""),
+                requested_by=payload.get("requested_by"),
+                investigation_id=payload.get("investigation_id"),
+                options=options,
+                wait=not background,
+            ),
+        )
+
+    def api_sniper_search_get(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("sniper")
+        include_raw = _query_text(query, "raw", "") in {"1", "true"}
+        self._json(200, sniper.get_search(self.database_path, match.group(1), include_raw=include_raw))
+
+    def api_sniper_search_cancel(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("sniper")
+        self._json(200, sniper.cancel_search(self.database_path, match.group(1)))
+
+    def api_sniper_search_delete(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("sniper")
+        self._json(200, sniper.delete_search(self.database_path, match.group(1), reason="deleted on request (LGPD)"))
+
+    def api_sniper_search_promote(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module("sniper")
+        self._json(200, sniper.promote_to_case(self.database_path, match.group(1), payload.get("investigation_id")))
+
+    def api_sniper_search_export(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("sniper")
+        file_format = _query_text(query, "format", "json")
+        if file_format not in sniper_report.FORMATS:
+            raise ValidationError(f"format must be one of: {', '.join(sniper_report.FORMATS)}")
+        content_type, render = sniper_report.FORMATS[file_format]
+        report = sniper_report.build(self.database_path, match.group(1))
+        with _connection(self.database_path) as connection:
+            record_activity(connection, action="export", target_type="sniper_search", target_id=match.group(1),
+                            investigation_id=report["search"]["investigation_id"], summary=f"Sniper report exported as {file_format}")
+        self._send(
+            200,
+            content_type,
+            render(report),
+            {"Content-Disposition": _attachment_disposition(f"sniper-{match.group(1)[:8]}.{file_format}")},
+        )
+
     def api_analytics(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
@@ -2531,6 +2637,16 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
         "api_intel_connectors",
         MAX_BODY_BYTES,
     ),
+    ("PUT", re.compile(r"^/api/intel/connectors/([a-z0-9][a-z0-9-]{1,62})$"), "api_intel_connector_put", MAX_BODY_BYTES),
+    ("POST", re.compile(rf"^/api/intel/runs/{_ID_PATTERN}/cancel$"), "api_intel_run_cancel", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/sniper/catalog$"), "api_sniper_catalog", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/sniper/searches$"), "api_sniper_searches", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/sniper/searches$"), "api_sniper_search_post", MAX_BODY_BYTES),
+    ("GET", re.compile(rf"^/api/sniper/searches/{_ID_PATTERN}$"), "api_sniper_search_get", MAX_BODY_BYTES),
+    ("DELETE", re.compile(rf"^/api/sniper/searches/{_ID_PATTERN}$"), "api_sniper_search_delete", MAX_BODY_BYTES),
+    ("POST", re.compile(rf"^/api/sniper/searches/{_ID_PATTERN}/cancel$"), "api_sniper_search_cancel", MAX_BODY_BYTES),
+    ("POST", re.compile(rf"^/api/sniper/searches/{_ID_PATTERN}/promote$"), "api_sniper_search_promote", MAX_BODY_BYTES),
+    ("GET", re.compile(rf"^/api/sniper/searches/{_ID_PATTERN}/export$"), "api_sniper_search_export", MAX_BODY_BYTES),
     (
         "GET",
         re.compile(r"^/api/attack$"),
@@ -2702,6 +2818,8 @@ def prepare_runtime(database: str | Path) -> None:
     """What a running workstation needs besides the HTTP server: interrupted
     runs closed, approved plugins loaded and the monitor scheduler started."""
     recover_interrupted_runs(str(database))
+    sniper.recover_interrupted(str(database))
+    sniper.purge_expired(str(database))
     assistant.recover(str(database))
     loaded = plugins.load_approved(str(database))
     if loaded:

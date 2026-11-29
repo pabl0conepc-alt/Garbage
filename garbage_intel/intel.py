@@ -11,10 +11,11 @@ keeps a per-connector health record for the source status panel.
 from __future__ import annotations
 
 import json
+import random
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta, timezone
@@ -31,7 +32,7 @@ from .db import (
     utc_now,
 )
 from .errors import NotFoundError, ValidationError
-from .intel_keys import get_secret
+from .intel_keys import configured_providers, get_secret
 from .modules.indicator_tools import inspect_value
 from .net import NetworkError, NetworkPolicyError
 from .validation import clean_text
@@ -57,7 +58,11 @@ INDICATOR_TYPES = (
 # name>, user:<name>, telegram:<name>) or as their profile/invite URL so they
 # never collide with indicators.
 ACCOUNT_TYPES = ("discord-id", "discord-invite", "roblox-user", "username", "telegram", "minecraft", "steam", "topic")
-ARTIFACT_TYPES = INDICATOR_TYPES + ACCOUNT_TYPES
+# Organisations by name (org:<name>) and public blockchain addresses, used by
+# the Sniper company and chain sources. Addresses are checksum-validated so a
+# hex hash never reads as one.
+ORG_CHAIN_TYPES = ("organization", "btc-address", "eth-address")
+ARTIFACT_TYPES = INDICATOR_TYPES + ACCOUNT_TYPES + ORG_CHAIN_TYPES
 # Types the structural and workspace connectors understand.
 CORE_ARTIFACT_TYPES = INDICATOR_TYPES[:11]
 # Identify or reach a person: only offline connectors may take them, so no
@@ -74,7 +79,16 @@ RESULT_STATUSES = (
     "key-missing",
     "module-disabled",
     "unsupported",
+    # Switched off by the operator in the connector panel.
+    "disabled",
+    # No answer within the connector's time budget.
+    "timeout",
+    # The run was cancelled before this source answered.
+    "cancelled",
+    # A local command-line tool the connector wraps is not installed.
+    "tool-missing",
 )
+DEFAULT_CONNECTOR_TIMEOUT_SECONDS = 30
 MAX_FINDINGS_PER_CONNECTOR = 200
 MAX_RUNS_LISTED = 100
 _CVE = re.compile(r"CVE-(\d{4})-(\d{4,7})", re.IGNORECASE)
@@ -94,6 +108,50 @@ _STEAM = re.compile(
     r"(?:steam:\s*|(?:https?://)?steamcommunity\.com/(?:id|profiles)/)([A-Za-z0-9_-]{2,32})/?",
     re.IGNORECASE,
 )
+_ORGANIZATION = re.compile(r"(?:org|organization|organizacao|organização|empresa|company):\s*(.{2,160})", re.IGNORECASE | re.DOTALL)
+_ETH_ADDRESS = re.compile(r"(?:eth:\s*)?(0x[0-9a-fA-F]{40})", re.IGNORECASE)
+_BTC_LEGACY = re.compile(r"(?:btc:\s*)?([13][1-9A-HJ-NP-Za-km-z]{25,34})", re.IGNORECASE)
+_BTC_BECH32 = re.compile(r"(?:btc:\s*)?((?:bc1|BC1)[02-9ac-hj-np-zAC-HJ-NP-Z]{11,71})", re.IGNORECASE)
+_BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def _base58check_ok(value: str) -> bool:
+    import hashlib
+
+    number = 0
+    for char in value:
+        index = _BASE58.find(char)
+        if index < 0:
+            return False
+        number = number * 58 + index
+    raw = number.to_bytes((number.bit_length() + 7) // 8, "big")
+    raw = b"\x00" * (len(value) - len(value.lstrip("1"))) + raw
+    if len(raw) != 25:
+        return False
+    digest = hashlib.sha256(hashlib.sha256(raw[:-4]).digest()).digest()
+    return digest[:4] == raw[-4:]
+
+
+def _bech32_ok(value: str) -> bool:
+    value = value.lower()
+    hrp, _, data = value.rpartition("1")
+    if hrp != "bc" or len(data) < 6:
+        return False
+    values = [_BECH32.find(char) for char in data]
+    if min(values) < 0:
+        return False
+    generator = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+    checksum = 1
+    for item in [ord(char) >> 5 for char in hrp] + [0] + [ord(char) & 31 for char in hrp] + values:
+        top = checksum >> 25
+        checksum = (checksum & 0x1FFFFFF) << 5 ^ item
+        for bit in range(5):
+            checksum ^= generator[bit] if (top >> bit) & 1 else 0
+    # 1 for bech32 (segwit v0), 0x2BC830A3 for bech32m (taproot).
+    return checksum in (1, 0x2BC830A3)
+
+
 _ROBLOX_PREFIX = re.compile(r"roblox:\s*(\d{1,19}|[A-Za-z0-9_]{3,20})", re.IGNORECASE)
 _ROBLOX_PROFILE = re.compile(
     r"(?:https?://)?(?:www\.)?roblox\.com/(?:[a-z]{2}/)?users/(\d{1,19})(?:/profile)?/?",
@@ -143,6 +201,19 @@ class Connector:
     rate_per_minute: int = 60
     ttl_seconds: int = 0
     source_url: str = ""
+    # Seconds before the run stops waiting for this source; 0 uses the
+    # intel.connector_timeout_seconds setting.
+    timeout_seconds: int = 0
+    # Executable a command-line connector runs (looked up on PATH).
+    requires_tool: str = ""
+
+
+def tool_available(connector: Connector) -> bool:
+    if not connector.requires_tool:
+        return True
+    import shutil
+
+    return shutil.which(connector.requires_tool) is not None
 
 
 class RateLimiter:
@@ -214,6 +285,52 @@ def connector_module(connector: Connector) -> str:
     return "external-osint-connectors" if connector.network else ""
 
 
+DISABLED_SETTING = "intel.disabled_connectors"
+
+
+def operator_disabled(connection: Any) -> set[str]:
+    """Connector ids the operator switched off in the connector panel."""
+    row = connection.execute(
+        "SELECT value FROM application_settings WHERE key = ?", (DISABLED_SETTING,)
+    ).fetchone()
+    if row is None:
+        return set()
+    try:
+        items = json.loads(row["value"])
+    except (TypeError, ValueError):
+        return set()
+    return {item for item in items if isinstance(item, str)} if isinstance(items, list) else set()
+
+
+def set_connector_enabled(database: str, connector_id: object, enabled: object) -> dict[str, Any]:
+    """Switch one connector on or off for every run (multi-source and Sniper)."""
+    if not isinstance(enabled, bool):
+        raise ValidationError("enabled must be a boolean")
+    known = {item.connector_id for item in connectors()}
+    if connector_id not in known:
+        raise NotFoundError(f"connector not found: {connector_id}")
+    with _connection(database) as connection:
+        current = operator_disabled(connection)
+        if enabled:
+            current.discard(str(connector_id))
+        else:
+            current.add(str(connector_id))
+        connection.execute(
+            """INSERT INTO application_settings (key, value, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+            (DISABLED_SETTING, json.dumps(sorted(current)), utc_now()),
+        )
+        record_activity(
+            connection,
+            action="update",
+            target_type="connector",
+            target_id=str(connector_id),
+            investigation_id=None,
+            summary=f"Connector {'enabled' if enabled else 'disabled'}: {connector_id}",
+        )
+    return next(item for item in list_connectors(database)["items"] if item["connector_id"] == connector_id)
+
+
 def _disabled_connectors(connection: Any, selected: list[Connector]) -> set[str]:
     return {
         connector.connector_id
@@ -261,11 +378,41 @@ def detect_artifact(raw: object) -> dict[str, str]:
         "value is not a supported artifact; use a domain, IP, CIDR, URL, "
         "email, hash, ASN, CVE, CNPJ, CPF, phone number, address (prefix a place name with local:), "
         "discord:<id>, a Discord invite, roblox:<id or name>, user:<name>, telegram:<name>, "
-        "minecraft:<name>, steam:<name or id> or topic:<terms>"
+        "minecraft:<name>, steam:<name or id>, topic:<terms>, org:<organisation name>, "
+        "a Bitcoin address or a 0x Ethereum address"
     )
 
 
+_QUERY_PREFIXES = {
+    "organization": "org:", "username": "user:", "telegram": "telegram:", "minecraft": "minecraft:",
+    "steam": "steam:", "roblox-user": "roblox:", "discord-id": "discord:", "topic": "topic:",
+    "cpf": "cpf:", "cnpj": "cnpj:", "phone": "tel:", "location": "local:",
+}
+
+
+def query_form(kind: str, value: str) -> str:
+    """The text that detect_artifact reads back as this (type, canonical value)."""
+    if kind == "discord-invite":
+        return f"https://discord.gg/{value}"
+    if kind == "location" and re.fullmatch(r"-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?", value):
+        return value
+    prefix = _QUERY_PREFIXES.get(kind, "")
+    return f"{prefix}{value}" if prefix else value
+
+
 def _detect_account(value: str) -> dict[str, str] | None:
+    match = _ORGANIZATION.fullmatch(value)
+    if match:
+        return {"type": "organization", "value": " ".join(match.group(1).split()), "label": "Organization"}
+    match = _ETH_ADDRESS.fullmatch(value)
+    if match:
+        return {"type": "eth-address", "value": match.group(1).lower(), "label": "Ethereum address"}
+    match = _BTC_BECH32.fullmatch(value)
+    if match and _bech32_ok(match.group(1)):
+        return {"type": "btc-address", "value": match.group(1).lower(), "label": "Bitcoin address"}
+    match = _BTC_LEGACY.fullmatch(value)
+    if match and _base58check_ok(match.group(1)):
+        return {"type": "btc-address", "value": match.group(1), "label": "Bitcoin address"}
     match = _DISCORD_ID.fullmatch(value)
     if match:
         return {"type": "discord-id", "value": match.group(1), "label": "Discord ID"}
@@ -353,20 +500,21 @@ def _record_status(
     connection: Any, connector_id: str, status: str, error: str, latency_ms: int
 ) -> None:
     success = 1 if status in {"ok", "empty"} else 0
-    failure = 1 if status == "error" else 0
+    failure = 1 if status in {"error", "timeout"} else 0
     connection.execute(
         """INSERT INTO intel_source_status
            (connector_id, last_status, last_error, last_latency_ms, last_run_at,
-            success_count, error_count)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+            success_count, error_count, total_latency_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(connector_id) DO UPDATE
            SET last_status = excluded.last_status,
                last_error = excluded.last_error,
                last_latency_ms = excluded.last_latency_ms,
                last_run_at = excluded.last_run_at,
                success_count = intel_source_status.success_count + excluded.success_count,
-               error_count = intel_source_status.error_count + excluded.error_count""",
-        (connector_id, status, error[:500], latency_ms, utc_now(), success, failure),
+               error_count = intel_source_status.error_count + excluded.error_count,
+               total_latency_ms = intel_source_status.total_latency_ms + excluded.total_latency_ms""",
+        (connector_id, status, error[:500], latency_ms, utc_now(), success, failure, latency_ms),
     )
 
 
@@ -375,7 +523,10 @@ def list_connectors(database: str) -> dict[str, Any]:
         require_module(connection, "intel-orchestrator")
         network_allowed = setting_bool(connection, "intel.allow_network", False)
         target_allowed = setting_bool(connection, "intel.allow_target_contact", False)
-        keys = {row["provider_id"] for row in connection.execute("SELECT provider_id FROM intel_api_keys")}
+        switched_off = operator_disabled(connection)
+        default_timeout = setting_int(
+            connection, "intel.connector_timeout_seconds", DEFAULT_CONNECTOR_TIMEOUT_SECONDS, 5, 300
+        )
         status_rows = {
             row["connector_id"]: dict(row)
             for row in connection.execute("SELECT * FROM intel_source_status")
@@ -392,10 +543,13 @@ def list_connectors(database: str) -> dict[str, Any]:
                 (utc_now()[:10],),
             )
         }
+    keys = configured_providers(database)
     items = []
     for connector in connectors():
         status = status_rows.get(connector.connector_id)
-        if connector.connector_id in disabled:
+        if connector.connector_id in switched_off:
+            availability = "disabled"
+        elif connector.connector_id in disabled:
             availability = "module-disabled"
         elif connector.network and not network_allowed:
             availability = "network-disabled"
@@ -403,6 +557,8 @@ def list_connectors(database: str) -> dict[str, Any]:
             availability = "target-contact-disabled"
         elif connector.requires_key and connector.key_id not in keys:
             availability = "key-missing"
+        elif not tool_available(connector):
+            availability = "tool-missing"
         else:
             availability = "ready"
         items.append(
@@ -419,9 +575,17 @@ def list_connectors(database: str) -> dict[str, Any]:
                 "rate_per_minute": connector.rate_per_minute,
                 "ttl_seconds": connector.ttl_seconds,
                 "source_url": connector.source_url,
+                "timeout_seconds": connector.timeout_seconds or default_timeout,
+                "enabled": connector.connector_id not in switched_off,
+                "requires_tool": connector.requires_tool,
                 "module_id": connector_module(connector),
                 "availability": availability,
                 "status": status,
+                "average_ms": (
+                    int(status["total_latency_ms"] / max(1, status["success_count"] + status["error_count"]))
+                    if status and status.get("total_latency_ms") is not None
+                    else None
+                ),
                 "today": today.get(connector.connector_id, {"requests": 0, "errors": 0, "cached": 0}),
             }
         )
@@ -437,30 +601,42 @@ def list_connectors(database: str) -> dict[str, Any]:
 # Orchestration
 
 
-RETRY_DELAY_SECONDS = 1.5
+MAX_ATTEMPTS = 3
+RETRY_BASE_SECONDS = 1.0
+RETRY_JITTER_SECONDS = 0.5
+SLEEP: Callable[[float], None] = time.sleep
 _TRANSIENT = re.compile(r"HTTP 5\d\d|timed out|timeout|temporarily|connection (?:reset|refused|aborted)", re.IGNORECASE)
 
 
-def _call_with_retry(connector: Connector, context: ConnectorContext) -> list[Finding]:
-    """Run the connector, retrying once after a transient network failure.
+def retry_delay(attempt: int) -> float:
+    """Exponential backoff with jitter: about 1 s, then 2 s (plus up to 0.5 s)."""
+    return RETRY_BASE_SECONDS * (2**attempt) + random.uniform(0.0, RETRY_JITTER_SECONDS)
 
-    Rate limits (429), policy refusals and 4xx answers are not retried.
+
+def _call_with_retry(
+    connector: Connector, context: ConnectorContext, cancelled: Callable[[], bool] = lambda: False
+) -> list[Finding]:
+    """Run the connector, retrying transient network failures up to 3 attempts.
+
+    Rate limits (429), policy refusals and 4xx answers are not retried, and a
+    cancelled run stops retrying.
     """
-    try:
-        return connector.run(context)
-    except NetworkError as exc:
-        if not _TRANSIENT.search(str(exc)):
-            raise
-        time.sleep(RETRY_DELAY_SECONDS)
-        return connector.run(context)
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            return connector.run(context)
+        except NetworkError as exc:
+            if attempt == MAX_ATTEMPTS - 1 or not _TRANSIENT.search(str(exc)) or cancelled():
+                raise
+            SLEEP(retry_delay(attempt))
+    return []  # unreachable: the last attempt returns or raises
 
 
 def _run_one(
-    connector: Connector, context: ConnectorContext
+    connector: Connector, context: ConnectorContext, cancelled: Callable[[], bool] = lambda: False
 ) -> tuple[str, list[Finding], str, int]:
     started = time.monotonic()
     try:
-        findings = _call_with_retry(connector, context)[:MAX_FINDINGS_PER_CONNECTOR]
+        findings = _call_with_retry(connector, context, cancelled)[:MAX_FINDINGS_PER_CONNECTOR]
         status = "ok" if findings else "empty"
         error = ""
     except NetworkPolicyError as exc:
@@ -527,7 +703,11 @@ def run_query(
         network_allowed = setting_bool(connection, "intel.allow_network", False)
         target_allowed = setting_bool(connection, "intel.allow_target_contact", False)
         workers = setting_int(connection, "intel.max_workers", 4, 1, 16)
+        timeout = setting_int(
+            connection, "intel.connector_timeout_seconds", DEFAULT_CONNECTOR_TIMEOUT_SECONDS, 5, 300
+        )
         disabled = _disabled_connectors(connection, selected)
+        switched_off = operator_disabled(connection)
         connection.execute(
             """INSERT INTO intel_runs
                (id, investigation_id, query_type, query_value, status,
@@ -554,6 +734,8 @@ def run_query(
     for connector in selected:
         if kind not in connector.accepts:
             outcomes[connector.connector_id] = ("unsupported", [], "", 0, False)
+        elif connector.connector_id in switched_off:
+            outcomes[connector.connector_id] = ("disabled", [], "", 0, False)
         elif connector.connector_id in disabled:
             outcomes[connector.connector_id] = ("module-disabled", [], "", 0, False)
         elif connector.connector_id in cached:
@@ -565,6 +747,10 @@ def run_query(
             outcomes[connector.connector_id] = ("target-contact-disabled", [], "", 0, False)
         elif connector.requires_key and not secrets.get(connector.key_id):
             outcomes[connector.connector_id] = ("key-missing", [], "", 0, False)
+        elif not tool_available(connector):
+            outcomes[connector.connector_id] = (
+                "tool-missing", [], f"{connector.requires_tool} is not installed on this machine", 0, False
+            )
         elif not RATE_LIMITER.acquire(connector.connector_id, connector.rate_per_minute):
             outcomes[connector.connector_id] = ("rate-limited", [], "", 0, False)
         else:
@@ -577,8 +763,12 @@ def run_query(
         for connector in runnable:
             _write_outcome(connection, run_id, connector, ("pending", [], "", 0, False), kind, detected["value"], ran=False)
 
+    cancel = threading.Event()
+    with _CANCEL_LOCK:
+        _CANCEL_EVENTS[run_id] = cancel
     job = partial(
-        _execute, database, run_id, kind, detected["value"], case_id, runnable, context, secrets, workers
+        _execute, database, run_id, kind, detected["value"], case_id, runnable, context, secrets, workers,
+        timeout, cancel,
     )
     if wait:
         job()
@@ -628,7 +818,9 @@ def _write_outcome(
         )
 
 
-def _finish_run(connection: Any, run_id: str, kind: str, value: str, case_id: str | None) -> None:
+def _finish_run(
+    connection: Any, run_id: str, kind: str, value: str, case_id: str | None, cancelled: bool = False
+) -> None:
     statuses = {
         row["status"]
         for row in connection.execute(
@@ -640,7 +832,12 @@ def _finish_run(connection: Any, run_id: str, kind: str, value: str, case_id: st
            WHERE run_id = ? AND (value <> '' OR result_type <> '')""",
         (run_id,),
     ).fetchone()[0]
-    run_status = "completed" if "error" not in statuses else "completed-with-errors"
+    if cancelled:
+        run_status = "cancelled"
+    elif statuses & {"error", "timeout"}:
+        run_status = "completed-with-errors"
+    else:
+        run_status = "completed"
     connection.execute(
         """UPDATE intel_runs SET status = ?, result_count = ?, finished_at = ?
            WHERE id = ?""",
@@ -656,6 +853,11 @@ def _finish_run(connection: Any, run_id: str, kind: str, value: str, case_id: st
     )
 
 
+_CANCEL_EVENTS: dict[str, threading.Event] = {}
+_CANCEL_LOCK = threading.Lock()
+_POLL_SECONDS = 0.2
+
+
 def _execute(
     database: str,
     run_id: str,
@@ -666,29 +868,67 @@ def _execute(
     context: ConnectorContext,
     secrets: dict[str, str],
     workers: int,
+    timeout: int = DEFAULT_CONNECTOR_TIMEOUT_SECONDS,
+    cancel: threading.Event | None = None,
 ) -> None:
-    """Run the connectors and write each one's outcome as it completes."""
-    finished: set[str] = set()
+    """Run the connectors and write each one's outcome as it completes.
+
+    A source that does not answer within its time budget is recorded as
+    ``timeout`` and the run moves on; its thread is abandoned, not waited for.
+    Cancelling the run marks every source still working as ``cancelled``.
+    """
+    cancel = cancel or threading.Event()
+
+    def store(connector: Connector, outcome: tuple[str, list[Finding], str, int], ran: bool) -> None:
+        status, findings, error, elapsed = outcome
+        with _connection(database) as connection:
+            connection.execute(
+                "DELETE FROM intel_results WHERE run_id = ? AND connector_id = ? AND status = 'pending'",
+                (run_id, connector.connector_id),
+            )
+            _write_outcome(connection, run_id, connector, (status, findings, error, elapsed, False), kind, value, ran=ran)
+
+    started: dict[str, float] = {}
+
+    def attempt(connector: Connector, connector_context: ConnectorContext) -> tuple[str, list[Finding], str, int]:
+        started[connector.connector_id] = time.monotonic()
+        if cancel.is_set():
+            return "cancelled", [], "the run was cancelled", 0
+        return _run_one(connector, connector_context, cancel.is_set)
+
+    pool = ThreadPoolExecutor(max_workers=max(1, min(workers, len(runnable) or 1)), thread_name_prefix="intel-source")
     try:
-        if runnable:
-            with ThreadPoolExecutor(max_workers=min(workers, len(runnable))) as pool:
-                futures = {
-                    pool.submit(
-                        _run_one, connector, replace(context, api_key=secrets.get(connector.key_id, ""))
-                    ): connector
-                    for connector in runnable
-                }
-                for future in as_completed(futures):
-                    connector = futures[future]
-                    status, findings, error, elapsed = future.result()
-                    with _connection(database) as connection:
-                        connection.execute(
-                            "DELETE FROM intel_results WHERE run_id = ? AND connector_id = ? AND status = 'pending'",
-                            (run_id, connector.connector_id),
-                        )
-                        _write_outcome(connection, run_id, connector, (status, findings, error, elapsed, False), kind, value, ran=True)
-                    finished.add(connector.connector_id)
+        futures: dict[Future[Any], Connector] = {
+            pool.submit(attempt, connector, replace(context, api_key=secrets.get(connector.key_id, ""))): connector
+            for connector in runnable
+        }
+        pending = set(futures)
+        while pending:
+            done, pending = wait(pending, timeout=_POLL_SECONDS, return_when=FIRST_COMPLETED)
+            for future in done:
+                connector = futures[future]
+                if future.cancelled():
+                    store(connector, ("cancelled", [], "the run was cancelled", 0), False)
+                    continue
+                outcome = future.result()
+                store(connector, outcome, outcome[0] != "cancelled")
+            now = time.monotonic()
+            for future in list(pending):
+                connector = futures[future]
+                began = started.get(connector.connector_id)
+                limit = connector.timeout_seconds or timeout
+                if began is not None and now - began > limit:
+                    pending.discard(future)
+                    store(connector, ("timeout", [], f"no answer within {limit} s", int((now - began) * 1000)), True)
+            if cancel.is_set() and pending:
+                for future in pending:
+                    future.cancel()
+                    store(futures[future], ("cancelled", [], "the run was cancelled", 0), False)
+                pending = set()
     finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+        with _CANCEL_LOCK:
+            _CANCEL_EVENTS.pop(run_id, None)
         with _connection(database) as connection:
             # Anything still pending here was cut short by an unexpected failure.
             connection.execute(
@@ -696,7 +936,40 @@ def _execute(
                    WHERE run_id = ? AND status = 'pending'""",
                 (run_id,),
             )
-            _finish_run(connection, run_id, kind, value, case_id)
+            _finish_run(connection, run_id, kind, value, case_id, cancelled=cancel.is_set())
+
+
+def cancel_run(database: str, run_id: str) -> dict[str, Any]:
+    """Stop a running query: sources not yet answered are marked cancelled."""
+    with _connection(database) as connection:
+        row = connection.execute("SELECT status FROM intel_runs WHERE id = ?", (run_id,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"intel run not found: {run_id}")
+    if row["status"] != "running":
+        return get_run(database, run_id)
+    with _CANCEL_LOCK:
+        event = _CANCEL_EVENTS.get(run_id)
+    if event is not None:
+        event.set()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with _CANCEL_LOCK:
+                if run_id not in _CANCEL_EVENTS:
+                    break
+            time.sleep(0.05)
+    else:
+        # Started by another process that is gone: close it here.
+        with _connection(database) as connection:
+            connection.execute(
+                """UPDATE intel_results SET status = 'cancelled', error = 'the run was cancelled'
+                   WHERE run_id = ? AND status = 'pending'""",
+                (run_id,),
+            )
+            connection.execute(
+                "UPDATE intel_runs SET status = 'cancelled', finished_at = ? WHERE id = ?",
+                (utc_now(), run_id),
+            )
+    return get_run(database, run_id)
 
 
 def recover_interrupted_runs(database: str) -> int:
@@ -1157,3 +1430,6 @@ from .modules import intel_ransomware_connectors as _intel_ransomware_connectors
 from . import cti_platforms as _cti_platforms  # noqa: E402,F401
 from .modules import typosquat as _typosquat  # noqa: E402,F401
 from .modules import intel_br_connectors as _intel_br_connectors  # noqa: E402,F401
+from .sniper import connectors_open as _sniper_open  # noqa: E402,F401
+from .sniper import connectors_keyed as _sniper_keyed  # noqa: E402,F401
+from .sniper import connectors_cli as _sniper_cli  # noqa: E402,F401

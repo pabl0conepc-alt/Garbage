@@ -1,6 +1,9 @@
-"""Local storage for the operator's own API keys (plan phase 7).
+"""The operator's own API keys: environment variables first, then local storage.
 
-Keys stay in the workspace database on this machine. The API never returns a
+Every provider reads ``SNIPER_<PROVIDER>_API_KEY`` (or ``GARBAGE_<PROVIDER>_API_KEY``)
+from the environment; a key set there wins over one stored in the workspace.
+Providers marked ``env_only`` (the Sniper sources) are never stored in the
+database. Stored keys stay in the workspace database on this machine. The API never returns a
 stored key: listings show only whether one is configured and its last four
 characters. Keys are sent only to the provider they belong to, in the header
 or parameter that provider documents, and are scrubbed from error messages.
@@ -8,6 +11,7 @@ or parameter that provider documents, and are scrubbed from error messages.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -22,6 +26,8 @@ class Provider:
     name: str
     signup_url: str
     note: str = ""
+    # Read only from the environment; set_key refuses to store it.
+    env_only: bool = False
 
 
 PROVIDERS: dict[str, Provider] = {
@@ -43,8 +49,40 @@ PROVIDERS: dict[str, Provider] = {
         Provider("portaltransparencia", "Portal da Transparência (CGU)", "https://portaldatransparencia.gov.br/api-de-dados/cadastrar-email", "Free key by e-mail; used for a CNPJ's federal sanctions (CEIS, CNEP, CEPIM, leniency), contracts and payments."),
         Provider("misp", "MISP (your server)", "https://www.misp-project.org/", "Automation key from your MISP profile; the server address is set in Feeds CTI."),
         Provider("opencti", "OpenCTI (your server)", "https://docs.opencti.io/", "API token from your OpenCTI profile; the server address is set in Feeds CTI."),
+        # Sniper sources: keys only through environment variables.
+        Provider("securitytrails", "SecurityTrails", "https://securitytrails.com/app/account/credentials", "Subdomains and DNS history of a domain.", env_only=True),
+        Provider("netlas", "Netlas", "https://app.netlas.io/profile/", "Indexed hosts and responses for an IP or domain.", env_only=True),
+        Provider("hunter", "Hunter.io", "https://hunter.io/api-keys", "Only the count of addresses Hunter indexed for a domain, by department; no names or addresses are returned.", env_only=True),
+        Provider("emailrep", "EmailRep", "https://emailrep.io/key", "Reputation of a corporate e-mail address.", env_only=True),
+        Provider("brave", "Brave Search", "https://api-dashboard.search.brave.com/app/keys", "Web search for topic: queries.", env_only=True),
+        Provider("google-cse", "Google Programmable Search", "https://developers.google.com/custom-search/v1/introduction", "Needs SNIPER_GOOGLE_CSE_API_KEY and the engine id in SNIPER_GOOGLE_CSE_CX.", env_only=True),
+        Provider("tavily", "Tavily", "https://app.tavily.com/", "Web search for topic: queries.", env_only=True),
+        Provider("exa", "Exa", "https://dashboard.exa.ai/api-keys", "Web search for topic: queries.", env_only=True),
+        Provider("etherscan", "Etherscan", "https://etherscan.io/myapikey", "Balance and recent transactions of an Ethereum address.", env_only=True),
+        Provider("opencorporates", "OpenCorporates", "https://opencorporates.com/api_accounts/new", "Company registers of many countries.", env_only=True),
+        Provider("companieshouse", "UK Companies House", "https://developer.company-information.service.gov.uk/", "UK company register search.", env_only=True),
+        Provider("opensanctions", "OpenSanctions", "https://www.opensanctions.org/api/", "Sanctions and watch lists; companies only in Sniper.", env_only=True),
     )
 }
+
+
+def env_var_names(provider_id: str) -> tuple[str, str]:
+    stem = re.sub(r"[^A-Z0-9]", "_", provider_id.upper())
+    return (f"SNIPER_{stem}_API_KEY", f"GARBAGE_{stem}_API_KEY")
+
+
+def env_secret(provider_id: str) -> str:
+    """The key set in the environment for this provider, or ''."""
+    for name in env_var_names(provider_id):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def env_value(name: str) -> str:
+    """A non-secret companion setting (such as the Google engine id)."""
+    return os.environ.get(name, "").strip()
 
 
 def _provider(provider_id: str) -> Provider:
@@ -64,22 +102,34 @@ def list_keys(database: str) -> dict[str, Any]:
     items = []
     for provider in PROVIDERS.values():
         row = rows.get(provider.provider_id)
+        from_env = env_secret(provider.provider_id)
         items.append(
             {
                 "provider_id": provider.provider_id,
                 "name": provider.name,
                 "signup_url": provider.signup_url,
                 "note": provider.note,
-                "configured": row is not None,
-                "hint": _hint(row["secret"]) if row else "",
+                "configured": bool(from_env) or row is not None,
+                "source": "environment" if from_env else ("database" if row else ""),
+                "env_var": env_var_names(provider.provider_id)[0],
+                "env_only": provider.env_only,
+                "hint": _hint(from_env) if from_env else (_hint(row["secret"]) if row else ""),
                 "updated_at": row["updated_at"] if row else None,
             }
         )
-    return {"items": items, "total": len(items), "storage": "local workspace database; never returned by the API"}
+    return {
+        "items": items,
+        "total": len(items),
+        "storage": "environment variables first, then the local workspace database; never returned by the API",
+    }
 
 
 def set_key(database: str, provider_id: str, secret: Any) -> dict[str, Any]:
     provider = _provider(provider_id)
+    if provider.env_only:
+        raise ValidationError(
+            f"{provider.name} keys are read only from the environment; set {env_var_names(provider_id)[0]}"
+        )
     if not isinstance(secret, str):
         raise ValidationError("key must be a string")
     secret = secret.strip()
@@ -116,6 +166,11 @@ def delete_key(database: str, provider_id: str) -> dict[str, Any]:
 
 def get_secret(database: str, provider_id: str) -> str:
     """For connector use only; never expose the return value."""
+    from_env = env_secret(provider_id)
+    if from_env:
+        return from_env
+    if provider_id in PROVIDERS and PROVIDERS[provider_id].env_only:
+        return ""
     with _connection(database) as connection:
         row = connection.execute("SELECT secret FROM intel_api_keys WHERE provider_id = ?", (provider_id,)).fetchone()
     return row["secret"] if row else ""
@@ -123,4 +178,6 @@ def get_secret(database: str, provider_id: str) -> str:
 
 def configured_providers(database: str) -> set[str]:
     with _connection(database) as connection:
-        return {row["provider_id"] for row in connection.execute("SELECT provider_id FROM intel_api_keys")}
+        stored = {row["provider_id"] for row in connection.execute("SELECT provider_id FROM intel_api_keys")}
+    stored = {item for item in stored if not (item in PROVIDERS and PROVIDERS[item].env_only)}
+    return stored | {item for item in PROVIDERS if env_secret(item)}

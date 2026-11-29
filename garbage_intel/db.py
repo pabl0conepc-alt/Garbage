@@ -314,6 +314,14 @@ DEFAULT_MODULES: tuple[tuple[str, str, str, str, str, str], ...] = (
         "enabled",
     ),
     (
+        "sniper",
+        "Sniper",
+        "Cascade OSINT search: one indicator and a stated purpose, related indicators discovered and queried within scope and budget, with provenance, confidence, graph and reports.",
+        "Intelligence",
+        "1.0.0",
+        "enabled",
+    ),
+    (
         "transforms",
         "Transforms",
         "Entity-to-entity transforms over the connectors, with parameters, per-run log, duration and enrichment history.",
@@ -422,6 +430,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "intel.allow_network": "true",
     "intel.allow_target_contact": "false",
     "intel.max_workers": "4",
+    "intel.connector_timeout_seconds": "30",
+    "sniper.retention_days": "90",
     "ai.provider": "disabled",
     "ai.base_url": "",
     "ai.model": "",
@@ -497,6 +507,20 @@ SETTING_SCHEMA: tuple[dict[str, Any], ...] = (
         "description": "Maximum connectors queried at the same time for one artifact.",
         "type": "integer",
         "options": ["1", "16"],
+    },
+    {
+        "key": "intel.connector_timeout_seconds",
+        "label": "Connector time limit",
+        "description": "Seconds a run waits for one source before recording it as timed out (a source may set its own).",
+        "type": "integer",
+        "options": ["5", "300"],
+    },
+    {
+        "key": "sniper.retention_days",
+        "label": "Sniper retention (days)",
+        "description": "Sniper searches and the runs they made are deleted after this many days (LGPD retention).",
+        "type": "integer",
+        "options": ["1", "3650"],
     },
     {
         "key": "ai.provider",
@@ -1402,6 +1426,106 @@ def _migrate_ai_sessions(connection: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_sniper(connection: sqlite3.Connection) -> None:
+    """Version 20: Sniper cascade searches with findings, graph, suppressions and audit."""
+    connection.executescript(
+        """CREATE TABLE IF NOT EXISTS sniper_searches (
+               id TEXT PRIMARY KEY,
+               investigation_id TEXT REFERENCES investigations(id) ON DELETE SET NULL,
+               root_type TEXT NOT NULL,
+               root_value TEXT NOT NULL,
+               purpose TEXT NOT NULL,
+               legal_basis TEXT NOT NULL DEFAULT '',
+               requested_by TEXT NOT NULL,
+               options_json TEXT NOT NULL DEFAULT '{}',
+               status TEXT NOT NULL,
+               query_count INTEGER NOT NULL DEFAULT 0,
+               planned_queries INTEGER NOT NULL DEFAULT 0,
+               indicator_count INTEGER NOT NULL DEFAULT 0,
+               finding_count INTEGER NOT NULL DEFAULT 0,
+               error TEXT NOT NULL DEFAULT '',
+               created_at TEXT NOT NULL,
+               finished_at TEXT NOT NULL DEFAULT '',
+               retention_until TEXT NOT NULL
+           );
+           CREATE INDEX IF NOT EXISTS sniper_searches_created ON sniper_searches(created_at DESC);
+           CREATE TABLE IF NOT EXISTS sniper_nodes (
+               search_id TEXT NOT NULL REFERENCES sniper_searches(id) ON DELETE CASCADE,
+               indicator_type TEXT NOT NULL,
+               value TEXT NOT NULL,
+               depth INTEGER NOT NULL,
+               parent_value TEXT NOT NULL DEFAULT '',
+               relation TEXT NOT NULL DEFAULT '',
+               relevance REAL NOT NULL DEFAULT 0,
+               reason TEXT NOT NULL DEFAULT '',
+               status TEXT NOT NULL,
+               run_id TEXT NOT NULL DEFAULT '',
+               connector_count INTEGER NOT NULL DEFAULT 0,
+               created_at TEXT NOT NULL,
+               PRIMARY KEY (search_id, indicator_type, value)
+           );
+           CREATE TABLE IF NOT EXISTS sniper_findings (
+               id TEXT PRIMARY KEY,
+               search_id TEXT NOT NULL REFERENCES sniper_searches(id) ON DELETE CASCADE,
+               node_type TEXT NOT NULL,
+               node_value TEXT NOT NULL,
+               connector_id TEXT NOT NULL,
+               source_name TEXT NOT NULL,
+               source_url TEXT NOT NULL DEFAULT '',
+               category TEXT NOT NULL DEFAULT 'other',
+               result_type TEXT NOT NULL,
+               value TEXT NOT NULL,
+               raw_json TEXT NOT NULL DEFAULT '{}',
+               content_hash TEXT NOT NULL,
+               collected_at TEXT NOT NULL,
+               published_at TEXT NOT NULL DEFAULT '',
+               source_type TEXT NOT NULL,
+               method TEXT NOT NULL,
+               confidence TEXT NOT NULL,
+               confidence_reason TEXT NOT NULL DEFAULT '',
+               verified INTEGER NOT NULL DEFAULT 0,
+               related_json TEXT NOT NULL DEFAULT '[]',
+               response_sha256 TEXT NOT NULL DEFAULT '',
+               cached INTEGER NOT NULL DEFAULT 0,
+               UNIQUE (search_id, content_hash)
+           );
+           CREATE INDEX IF NOT EXISTS sniper_findings_search ON sniper_findings(search_id, category);
+           CREATE TABLE IF NOT EXISTS sniper_edges (
+               search_id TEXT NOT NULL REFERENCES sniper_searches(id) ON DELETE CASCADE,
+               source_type TEXT NOT NULL,
+               source_value TEXT NOT NULL,
+               target_type TEXT NOT NULL,
+               target_value TEXT NOT NULL,
+               relation TEXT NOT NULL,
+               connector_id TEXT NOT NULL,
+               confidence TEXT NOT NULL,
+               collected_at TEXT NOT NULL,
+               PRIMARY KEY (search_id, source_type, source_value, target_type, target_value, relation)
+           );
+           CREATE TABLE IF NOT EXISTS sniper_suppressed (
+               id TEXT PRIMARY KEY,
+               search_id TEXT NOT NULL REFERENCES sniper_searches(id) ON DELETE CASCADE,
+               connector_id TEXT NOT NULL,
+               result_type TEXT NOT NULL,
+               reason TEXT NOT NULL,
+               value_hint TEXT NOT NULL DEFAULT '',
+               created_at TEXT NOT NULL
+           );
+           CREATE TABLE IF NOT EXISTS sniper_events (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               search_id TEXT NOT NULL REFERENCES sniper_searches(id) ON DELETE CASCADE,
+               at TEXT NOT NULL,
+               level TEXT NOT NULL,
+               message TEXT NOT NULL,
+               connector_id TEXT NOT NULL DEFAULT '',
+               elapsed_ms INTEGER NOT NULL DEFAULT 0
+           );
+           CREATE INDEX IF NOT EXISTS sniper_events_search ON sniper_events(search_id, id);"""
+    )
+    # Average answer time per source for the connector panel.
+    _ensure_column(connection, "intel_source_status", "total_latency_ms", "INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRATIONS = (
     (1, "Baseline evidence ledger schema", _migrate_ledger),
     (2, "Investigation workspace tables and columns", _migrate_workspace),
@@ -1422,6 +1546,7 @@ MIGRATIONS = (
     (17, "Live URL checks with screenshots", _migrate_live_checks),
     (18, "Analyst map points", _migrate_geo_points),
     (19, "AI investigator sessions", _migrate_ai_sessions),
+    (20, "Sniper cascade searches", _migrate_sniper),
 )
 
 

@@ -1,0 +1,382 @@
+"""Sniper engine, reports and API with local fake connectors (no network)."""
+
+import csv
+import http.client
+import io
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from garbage_intel import intel
+from garbage_intel.api import create_server
+from garbage_intel.db import _connection
+from garbage_intel.errors import NotFoundError, ValidationError
+from garbage_intel.intel import Connector, Finding, register_connector, unregister_connector
+from garbage_intel.sniper import engine, report
+from garbage_intel.sniper.extract import Scope
+from garbage_intel.store import create_investigation, initialize
+
+RELEASE = threading.Event()
+
+
+def dns(context):
+    if context.query_value == "example.com":
+        return [
+            Finding("dns-a", "192.0.2.10", {"ttl": 300}, "https://dns.example/q"),
+            Finding("dns-a", "192.0.2.10", {"ttl": 300}, "https://dns.example/q"),  # exact duplicate
+            Finding("subdomain", "www.example.com", {}),
+            Finding("dns-mx", "10 mx.mailhost.net.", {}),
+            Finding("contact", "joao.silva@gmail.com", {}),
+            Finding("abuse-contact", "abuse@example.com", {"note": "owner maria.souza@gmail.com, cpf 529.982.247-25"}),
+        ]
+    if context.query_value == "www.example.com":
+        return [Finding("dns-a", "192.0.2.10", {})]
+    return []
+
+
+def second_dns(context):
+    return [Finding("dns-a", "192.0.2.10", {"ttl": 300})] if context.query_value == "example.com" else []
+
+
+def routing_a(context):
+    return [Finding("asn", "AS64500", {"prefix": "192.0.2.0/24"})]
+
+
+def routing_b(context):
+    return [Finding("asn", "AS64501", {"prefix": "192.0.2.0/24"})]
+
+
+def slow(context):
+    RELEASE.wait(10)
+    return [Finding("dns-a", "192.0.2.99", {})]
+
+
+FAKES = (
+    Connector("t-dns", "Test DNS", "test", ("domain",), dns),
+    Connector("t-dns2", "Test DNS 2", "test", ("domain",), second_dns),
+    Connector("t-asn-a", "Test routing A", "test", ("ipv4",), routing_a),
+    Connector("t-asn-b", "Test routing B", "test", ("ipv4",), routing_b),
+    Connector("t-slow", "Test slow", "test", ("domain",), slow),
+)
+ALL = ["t-dns", "t-dns2", "t-asn-a", "t-asn-b"]
+PURPOSE = "Teste automatizado do motor Sniper"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        for connector in FAKES:
+            register_connector(connector)
+        RELEASE.clear()
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = str(Path(self.temp.name) / "sniper.sqlite3")
+        initialize(self.database)
+
+    def tearDown(self):
+        RELEASE.set()
+        for connector in FAKES:
+            unregister_connector(connector.connector_id)
+        self.temp.cleanup()
+
+    def search(self, value="example.com", **options):
+        options.setdefault("connectors", ALL)
+        return engine.start_search(self.database, value=value, purpose=PURPOSE, options=options, wait=True)
+
+    @staticmethod
+    def node(search, value):
+        return next(item for item in search["nodes"] if item["value"] == value)
+
+
+class CascadeTests(Base):
+    def test_cascade_scope_dedup_policy_and_confidence(self):
+        search = self.search(max_depth=2)
+        self.assertEqual(search["status"], "completed")
+        status = {item["value"]: item["status"] for item in search["nodes"]}
+        self.assertEqual(status["example.com"], "queried")
+        self.assertEqual(status["192.0.2.10"], "queried")
+        self.assertEqual(status["www.example.com"], "queried")
+        self.assertEqual(status["mailhost.net"] if "mailhost.net" in status else status["mx.mailhost.net"], "out-of-scope")
+        self.assertEqual(self.node(search, "mx.mailhost.net")["reason"], "fora do escopo: domínio de outra organização")
+        # ASNs found from the IP sit at depth 2 (= max_depth); none of the
+        # selected sources accepts an ASN, so the node says so.
+        self.assertEqual(status["AS64500"], "no-sources")
+        self.assertEqual(self.node(search, "AS64500")["reason"], "nenhuma fonte selecionada aceita este tipo")
+        # The IP is queried once although two names point to it.
+        self.assertEqual(sum(1 for item in search["nodes"] if item["value"] == "192.0.2.10"), 1)
+
+        findings = [item for item in search["findings"] if item["node_value"] == "example.com" and item["result_type"] == "dns-a"]
+        self.assertEqual(len(findings), 2)  # one per source; the exact duplicate is dropped
+        self.assertTrue(all(item["confidence"] == "confirmed" and item["verified"] for item in findings))
+        self.assertIn("corroborado por 2 fontes", findings[0]["confidence_reason"])
+        self.assertTrue(any("duplicados descartados" in event["message"] for event in search["events"]))
+
+        asn = [item for item in search["findings"] if item["result_type"] == "asn"]
+        self.assertEqual({item["confidence"] for item in asn}, {"contradictory"})
+        self.assertIn("AS64500", asn[0]["confidence_reason"])
+        self.assertIn("AS64501", asn[0]["confidence_reason"])
+
+        values = {item["value"] for item in search["findings"]}
+        self.assertNotIn("joao.silva@gmail.com", values)
+        self.assertIn("abuse@example.com", values)
+        reasons = {item["reason"] for item in search["suppressed"]}
+        self.assertIn("e-mail de pessoa (não institucional) encontrado no resultado", reasons)
+        self.assertIn("CPF omitido dos dados brutos", reasons)
+        raw = engine.get_search(self.database, search["id"], include_raw=True)
+        contact = next(item for item in raw["findings"] if item["value"] == "abuse@example.com")
+        self.assertNotIn("maria.souza", json.dumps(contact["raw_data"]))
+        self.assertNotIn("529.982.247-25", json.dumps(contact["raw_data"]))
+
+        finding = findings[0]
+        for key in ("source_name", "source_url", "collected_at", "source_type", "method", "content_hash", "related_indicators"):
+            self.assertIn(key, finding)
+        self.assertEqual(finding["source_type"], "api")
+        self.assertIn("ipv4:192.0.2.10", finding["related_indicators"])
+        edges = {(edge["source_value"], edge["relation"], edge["target_value"]) for edge in search["edges"]}
+        self.assertIn(("example.com", "resolves-to", "192.0.2.10"), edges)
+        self.assertIn(("192.0.2.10", "announced-by", "AS64500"), edges)
+
+    def test_budgets_and_switches(self):
+        no_cascade = self.search(cascade=False)
+        self.assertEqual({item["status"] for item in no_cascade["nodes"] if item["depth"]}, {"not-expanded"})
+        self.assertEqual(no_cascade["options"]["max_depth"], 0)
+
+        one_per_level = self.search(max_depth=1, max_indicators=1)
+        self.assertEqual(self.node(one_per_level, "192.0.2.10")["status"], "queried")  # an A record beats a subdomain
+        self.assertEqual(self.node(one_per_level, "www.example.com")["status"], "limit")
+
+        budget = self.search(max_depth=2, max_queries=3)
+        self.assertLessEqual(budget["query_count"], 3)
+        self.assertTrue(any(item["status"] == "budget-exhausted" for item in budget["nodes"]))
+
+        strict = self.search(max_depth=1, min_relevance=0.95)
+        self.assertEqual(self.node(strict, "www.example.com")["status"], "low-relevance")
+
+        unlocked = self.search(max_depth=1, scope_lock=False)
+        self.assertEqual(self.node(unlocked, "mx.mailhost.net")["status"], "queried")
+
+    def test_person_types_never_expand(self):
+        scope = Scope(False, set())
+        for kind in ("email", "cpf", "phone", "username", "telegram"):
+            admitted, reason = scope.admits(kind, "x", "domain", True, 0)
+            self.assertFalse(admitted, kind)
+            self.assertIn("nunca expandido", reason)
+
+    def test_validation(self):
+        with self.assertRaises(ValidationError):
+            engine.start_search(self.database, value="example.com", purpose="curta", wait=True)
+        for bad in ({"max_depth": 9}, {"max_queries": 0}, {"min_relevance": 2}, {"categories": ["nope"]}, {"connectors": ["missing"]}, {"cascade": "yes"}):
+            with self.assertRaises(ValidationError, msg=bad):
+                engine.start_search(self.database, value="example.com", purpose=PURPOSE, options=bad, wait=True)
+        with self.assertRaises(ValidationError):
+            engine.start_search(self.database, value="example.com", purpose=PURPOSE, query_type="ipv4", wait=True)
+
+
+class LifecycleTests(Base):
+    def test_cancel(self):
+        search = engine.start_search(self.database, value="example.com", purpose=PURPOSE, options={"connectors": ["t-slow"]})
+        time.sleep(0.5)
+        cancelled = engine.cancel_search(self.database, search["id"])
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(self.node(cancelled, "example.com")["status"], "cancelled")
+        run_id = self.node(cancelled, "example.com")["run_id"]
+        self.assertEqual(intel.get_run(self.database, run_id)["status"], "cancelled")
+
+    def test_delete_retention_and_audit(self):
+        search = self.search(max_depth=1)
+        run_ids = [item["run_id"] for item in search["nodes"] if item["run_id"]]
+        with _connection(self.database) as connection:
+            audit = connection.execute("SELECT summary FROM activities WHERE target_id = ? ORDER BY rowid", (search["id"],)).fetchall()
+        self.assertIn(PURPOSE, audit[0]["summary"])
+        self.assertEqual(search["requested_by"] != "", True)
+        result = engine.delete_search(self.database, search["id"])
+        self.assertEqual(result["runs_deleted"], len(run_ids))
+        with self.assertRaises(NotFoundError):
+            engine.get_search(self.database, search["id"])
+        with _connection(self.database) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM intel_runs").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM sniper_findings").fetchone()[0], 0)
+
+        old = self.search(cascade=False)
+        with _connection(self.database) as connection:
+            connection.execute("UPDATE sniper_searches SET retention_until = '2000-01-01T00:00:00Z' WHERE id = ?", (old["id"],))
+        self.assertEqual(engine.purge_expired(self.database), 1)
+        self.assertEqual(engine.list_searches(self.database)["total"], 0)
+
+    def test_interrupted_searches_are_closed(self):
+        search = self.search(cascade=False)
+        with _connection(self.database) as connection:
+            connection.execute("UPDATE sniper_searches SET status = 'running' WHERE id = ?", (search["id"],))
+        self.assertEqual(engine.recover_interrupted(self.database), 1)
+        self.assertEqual(engine.get_search(self.database, search["id"])["status"], "interrupted")
+
+    def test_promote_to_case(self):
+        case = create_investigation(self.database, name="Caso Sniper", description="")
+        search = self.search(max_depth=1)
+        result = engine.promote_to_case(self.database, search["id"], case["id"])
+        self.assertEqual(result["entities"], 3)  # example.com, 192.0.2.10, www.example.com
+        self.assertGreaterEqual(result["relationships"], 2)
+        again = engine.promote_to_case(self.database, search["id"], case["id"])
+        self.assertEqual((again["created"], again["relationships"]), (0, 0))
+
+
+class RuntimeTests(Base):
+    def test_timeout_and_operator_switch(self):
+        register_connector(Connector("t-hang", "Hang", "test", ("domain",), slow, timeout_seconds=1))
+        self.addCleanup(unregister_connector, "t-hang")
+        started = time.monotonic()
+        run = intel.run_query(self.database, value="example.com", connector_ids=["t-hang", "t-dns2"])
+        self.assertLess(time.monotonic() - started, 5)
+        sources = {item["connector_id"]: item["status"] for item in run["sources"]}
+        self.assertEqual(sources, {"t-hang": "timeout", "t-dns2": "ok"})
+        self.assertEqual(run["status"], "completed-with-errors")
+
+        intel.set_connector_enabled(self.database, "t-dns2", False)
+        run = intel.run_query(self.database, value="example.com", connector_ids=["t-dns2"])
+        self.assertEqual(run["sources"][0]["status"], "disabled")
+        listing = {item["connector_id"]: item for item in intel.list_connectors(self.database)["items"]}
+        self.assertEqual((listing["t-dns2"]["availability"], listing["t-dns2"]["enabled"]), ("disabled", False))
+        intel.set_connector_enabled(self.database, "t-dns2", True)
+        self.assertEqual(intel.run_query(self.database, value="example.com", connector_ids=["t-dns2"])["sources"][0]["status"], "ok")
+        with self.assertRaises(NotFoundError):
+            intel.set_connector_enabled(self.database, "missing-one", False)
+
+    def test_cancel_run(self):
+        run = intel.run_query(self.database, value="example.com", connector_ids=["t-slow"], wait=False)
+        time.sleep(0.3)
+        cancelled = intel.cancel_run(self.database, run["id"])
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(cancelled["sources"][0]["status"], "cancelled")
+
+    def test_cache_is_used(self):
+        calls = []
+
+        def counted(context):
+            calls.append(1)
+            return [Finding("dns-a", "192.0.2.10", {})]
+
+        register_connector(Connector("t-cached", "Cached", "test", ("domain",), counted, ttl_seconds=600))
+        self.addCleanup(unregister_connector, "t-cached")
+        self.search(cascade=False, connectors=["t-cached"])
+        second = self.search(cascade=False, connectors=["t-cached"])
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(second["findings"][0]["cached"])
+        self.assertIn("(do cache)", second["findings"][0]["method"])
+
+    def test_rate_limit(self):
+        register_connector(Connector("t-rare", "Rare", "test", ("domain",), second_dns, rate_per_minute=1))
+        self.addCleanup(unregister_connector, "t-rare")
+        intel.RATE_LIMITER.reset()
+        first = intel.run_query(self.database, value="example.com", connector_ids=["t-rare"], use_cache=False)
+        second = intel.run_query(self.database, value="example.com", connector_ids=["t-rare"], use_cache=False)
+        self.assertEqual((first["sources"][0]["status"], second["sources"][0]["status"]), ("ok", "rate-limited"))
+
+
+class ReportTests(Base):
+    def test_all_formats(self):
+        search = self.search(max_depth=2)
+        built = report.build(self.database, search["id"])
+        for key in ("search", "sources", "findings_by_category", "graph", "timeline", "suppressed", "errors", "limitations"):
+            self.assertIn(key, built)
+        self.assertEqual(built["search"]["purpose"], PURPOSE)
+
+        data = json.loads(report.to_json(built))
+        self.assertEqual(data["report"], "garbage-sniper")
+
+        rows = list(csv.reader(io.StringIO(report.to_csv(built).decode("utf-8-sig"))))
+        self.assertEqual(tuple(rows[0]), report.CSV_COLUMNS)
+        self.assertEqual(len(rows) - 1, search["finding_count"])
+
+        page = report.to_html(built).decode()
+        self.assertIn("<svg id=\"graph\"", page)
+        self.assertIn(PURPOSE, page)
+        self.assertIn("Omissões", page)
+        self.assertNotIn("joao.silva@gmail.com", page)
+
+        pdf = report.to_pdf(built)
+        self.assertTrue(pdf.startswith(b"%PDF-1.4"))
+        self.assertTrue(pdf.rstrip().endswith(b"%%EOF"))
+        offset = int(pdf.rsplit(b"startxref", 1)[1].split()[0])
+        self.assertTrue(pdf[offset:].startswith(b"xref"))
+
+    def test_csv_guards_formulas(self):
+        self.assertEqual(report._cell("=cmd()"), "'=cmd()")
+        self.assertEqual(report._cell("example.com"), "example.com")
+
+
+class SniperApiTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.server = create_server(Path(self.database), port=0)
+        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread.start()
+        self.port = self.server.server_port
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        super().tearDown()
+
+    def request(self, method, path, payload=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port)
+        headers = {"Origin": f"http://127.0.0.1:{self.port}"}
+        body = json.dumps(payload).encode() if payload is not None else None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        raw = response.read()
+        connection.close()
+        kind = response.getheader("Content-Type", "")
+        return response.status, (json.loads(raw) if "json" in kind and raw else raw), response
+
+    def test_round_trip(self):
+        status, catalog, _ = self.request("GET", "/api/sniper/catalog")
+        self.assertEqual(status, 200)
+        self.assertIn("companies-br", catalog["categories"])
+        self.assertTrue(any(item["connector_id"] == "gleif" for item in catalog["connectors"]))
+
+        status, error, _ = self.request("POST", "/api/sniper/searches", {"value": "example.com", "async": False})
+        self.assertEqual(status, 400)
+        status, error, _ = self.request("POST", "/api/sniper/searches", {"value": "example.com", "purpose": PURPOSE, "bogus": 1})
+        self.assertEqual(status, 400)
+
+        status, search, _ = self.request("POST", "/api/sniper/searches", {"value": "example.com", "purpose": PURPOSE, "async": False,
+                                                                         "max_depth": 1, "connectors": ALL})
+        self.assertEqual((status, search["status"]), (201, "completed"))
+        status, listing, _ = self.request("GET", "/api/sniper/searches")
+        self.assertEqual(listing["items"][0]["id"], search["id"])
+        status, loaded, _ = self.request("GET", f"/api/sniper/searches/{search['id']}?raw=1")
+        self.assertIsNotNone(loaded["findings"][0]["raw_data"])
+
+        for file_format, kind in (("json", "application/json"), ("csv", "text/csv"), ("html", "text/html"), ("pdf", "application/pdf")):
+            status, body, response = self.request("GET", f"/api/sniper/searches/{search['id']}/export?format={file_format}")
+            self.assertEqual(status, 200, file_format)
+            self.assertTrue(response.getheader("Content-Type").startswith(kind))
+            self.assertIn("attachment", response.getheader("Content-Disposition"))
+        status, _, _ = self.request("GET", f"/api/sniper/searches/{search['id']}/export?format=xls")
+        self.assertEqual(status, 400)
+
+        status, toggled, _ = self.request("PUT", "/api/intel/connectors/t-dns2", {"enabled": False})
+        self.assertEqual((status, toggled["availability"]), (200, "disabled"))
+
+        status, cancelled, _ = self.request("POST", f"/api/sniper/searches/{search['id']}/cancel", {})
+        self.assertEqual((status, cancelled["status"]), (200, "completed"))
+        status, deleted, _ = self.request("DELETE", f"/api/sniper/searches/{search['id']}")
+        self.assertEqual((status, deleted["deleted"]), (200, True))
+        status, _, _ = self.request("GET", f"/api/sniper/searches/{search['id']}")
+        self.assertEqual(status, 404)
+
+    def test_view_is_served(self):
+        status, body, _ = self.request("GET", "/views-sniper.js")
+        self.assertEqual(status, 200)
+        self.assertIn(b"G.views.sniper", body)
+        status, page, _ = self.request("GET", "/")
+        self.assertIn(b"/views-sniper.js", page)
+
+
+if __name__ == "__main__":
+    unittest.main()
