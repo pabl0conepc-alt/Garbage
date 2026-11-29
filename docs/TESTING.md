@@ -28,9 +28,9 @@ Measured on **2026-11-29** (consolidated suite) with:
 python3 -m unittest discover -s tests -v
 ```
 
-- **963 tests run: OK (14 skipped)** — 949 executed and passed, 14 skipped
-  because the optional native build is absent. A full run takes a few minutes
-  on this host. The added tests cover the offline modules and the new tools and
+- **1517 tests run: OK (5 skipped)** — 1512 executed and passed; the remaining
+  skips depend on optional native/platform tooling. A full run takes a few
+  minutes on this host. The added tests cover the offline modules and the new tools and
   UI views listed in the [README index](../README.md#modules-and-tools-added-in-waves-1-and-2).
 - An earlier intermittent failure in
   `test_sniper_engine.RuntimeTests.test_cancel_run` was fixed: cancellation is

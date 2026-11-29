@@ -328,9 +328,8 @@ python3 -m unittest tests.test_sbom -v   # any single module, e.g. test_pcap_off
 python3 tools/build_world_map.py <land.geojson> <borders.geojson> web/world.json
 ```
 
-Current result (2026-11-29): **963 tests run, OK (14 skipped)** — 949 executed
-and passed. The 14 native parity tests skip cleanly because the optional
-C/C++/Rust build is absent. The active tests include an end-to-end run of a
+Current result (2026-11-29): **1517 tests run, OK (5 skipped)** — 1512 executed
+and passed. The remaining skips depend on optional native/platform tooling. The active tests include an end-to-end run of a
 whole case over HTTP and a contract check between the web interface and the API
 routes.
 `tools/a11y_audit.js` audits every screen in a real browser for names, labels,

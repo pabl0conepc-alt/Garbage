@@ -1,15 +1,14 @@
 # Development status
 
-Updated 2026-11-29, after the wave-1 consolidation of offline modules and
-tools ([index](README.md#offline-module-and-tool-index)) on top of the Sniper
-cascade search ([docs/SNIPER.md](docs/SNIPER.md)). Schema version 20. Current
-suite: **915 tests run, OK (14 skipped)**. The feature list is in the
-[README](README.md); what each test covers is in
+Updated 2026-11-29, after the wave-1 and wave-2 consolidation of offline
+modules, tools and interface views
+([index](README.md#modules-and-tools-added-in-waves-1-and-2)) on top of the
+Sniper cascade search ([docs/SNIPER.md](docs/SNIPER.md)). Schema version 20.
+The feature list is in the [README](README.md); what each test covers is in
 [docs/TESTING.md](docs/TESTING.md).
 
-Test suite (2026-11-29): **963 tests run, OK (14 skipped)** — 949 executed
-and passed; the skips are native-parity tests without the optional C/C++/Rust
-builds.
+Test suite (2026-11-29): **1517 tests run, OK (5 skipped)** — 1512 executed
+and passed; the remaining skips depend on optional native/platform tooling.
 
 ## Implemented and tested
 
