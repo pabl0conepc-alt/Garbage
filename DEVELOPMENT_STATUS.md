@@ -5,6 +5,10 @@ Updated 2026-11-29, after the Sniper cascade search
 in the [README](README.md); what each test covers is in
 [docs/TESTING.md](docs/TESTING.md).
 
+Test suite (2026-11-29): **963 tests run, OK (14 skipped)** — 949 executed
+and passed; the skips are native-parity tests without the optional C/C++/Rust
+builds.
+
 ## Implemented and tested
 
 - **Workspace:** cases with objective, archive, duplicate and package

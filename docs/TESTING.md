@@ -15,16 +15,16 @@ and evidence directories. It does not need network access.
 
 ## 2. Current result
 
-Measured on **2026-11-29** (branch `orchestration/w1-test-suite`) with:
+Measured on **2026-11-29** (consolidated suite) with:
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-- **505 tests run: OK (14 skipped)** — 491 executed and passed, 14 skipped
-  because the optional native build is absent. A full run takes about 80-120
-  seconds on this host.
-- One full run on 2026-11-29 had one intermittent failure in
+- **963 tests run: OK (14 skipped)** — 949 executed and passed, 14 skipped
+  because the optional native build is absent. A full run takes a few minutes
+  on this host.
+- An earlier full run on 2026-11-29 had one intermittent failure in
   `test_sniper_engine.RuntimeTests.test_cancel_run` (run still `running` after
   the cancel request). The test passes in isolation, in its module and in the
   subsequent full run; treat it as a timing flake under load, not a baseline

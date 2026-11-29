@@ -57,6 +57,32 @@ or stealer-log data, no profile correlation. Person, username and profile
 entities can be recorded by hand but are never transform inputs and never
 leave in CTI exports.
 
+## Modules and tools added in waves 1 and 2
+
+The registry and the docs below are the index of the new work; each entry has
+its own tests and a Python fallback where it touches an optional helper.
+
+**Wave 1 — acquisition, artifacts, import/export and privacy**
+
+| Area | Modules | Details |
+| --- | --- | --- |
+| Acquisition and preservation | `acquisition.py`, `bagit.py`, `browser_artifacts.py`, `deletion_audit.py` | [ACQUISITION.md](docs/ACQUISITION.md), [BAGIT.md](docs/BAGIT.md), [BROWSER_ARTIFACTS.md](docs/BROWSER_ARTIFACTS.md), [DELETION_AUDIT.md](docs/DELETION_AUDIT.md) |
+| Host and document artifacts | `windows_artifacts.py`, `macos_artifacts.py`, `linux_artifacts.py`, `mobile_artifacts.py`, `partition_tables.py`, `smb_parser.py`, `pdf_revisions.py` | [WINDOWS_ARTIFACTS.md](docs/WINDOWS_ARTIFACTS.md), [MACOS_ARTIFACTS.md](docs/MACOS_ARTIFACTS.md), [LINUX_ARTIFACTS.md](docs/LINUX_ARTIFACTS.md), [MOBILE_ARTIFACTS.md](docs/MOBILE_ARTIFACTS.md), [PARTITION_TABLES.md](docs/PARTITION_TABLES.md), [SMB_PARSER.md](docs/SMB_PARSER.md), [PDF_REVISIONS.md](docs/PDF_REVISIONS.md) |
+| Import and export | `bulk_import.py`, `capa_import.py`, `vuln_import.py`, `reverse_export.py`, `sarif_code.py`, `sbom.py`, `sigma_validator.py`, `oci_inventory.py`, `cloud_audit.py` | [BULK_IMPORT.md](docs/BULK_IMPORT.md), [CAPA_IMPORT.md](docs/CAPA_IMPORT.md), [VULN_IMPORT.md](docs/VULN_IMPORT.md), [REVERSE_EXPORT.md](docs/REVERSE_EXPORT.md), [SARIF_CODE.md](docs/SARIF_CODE.md), [SBOM.md](docs/SBOM.md), [SIGMA_VALIDATOR.md](docs/SIGMA_VALIDATOR.md), [OCI_INVENTORY.md](docs/OCI_INVENTORY.md), [CLOUD_AUDIT.md](docs/CLOUD_AUDIT.md) |
+| Cases and investigations | `incident_model.py`, `hunt_notebook.py`, `pcap_offline.py` | [INCIDENT_MODEL.md](docs/INCIDENT_MODEL.md), [HUNT_NOTEBOOK.md](docs/HUNT_NOTEBOOK.md), [PCAP_OFFLINE.md](docs/PCAP_OFFLINE.md) |
+| Privacy, limits and offline mode | `redaction.py`, `offline_guard.py`, `parser_cache.py`, `parser_limits.py`, `schema_audit.py` | [SECURITY.md](docs/SECURITY.md), [OFFLINE_GUARD.md](docs/OFFLINE_GUARD.md), [PARSER_CACHE.md](docs/PARSER_CACHE.md), [PARSER_LIMITS.md](docs/PARSER_LIMITS.md), [SCHEMA_AUDIT.md](docs/SCHEMA_AUDIT.md) |
+| Interface | `web/a11y.js`, `web/hexview.js` and their styles, `web/views-ops.js` | [ACCESSIBILITY.md](docs/ACCESSIBILITY.md), [A11Y_AUDIT_TOOL.md](docs/A11Y_AUDIT_TOOL.md), [HEX_VIEWER.md](docs/HEX_VIEWER.md), [UI_UTILITIES_VIEWS.md](docs/UI_UTILITIES_VIEWS.md) |
+
+**Wave 2 — runtime hardening, operator tools and interface polish**
+
+| Area | Modules / tools | Details |
+| --- | --- | --- |
+| Runtime and API | `workspace.py` search, `monitoring.py` schedules, `intel.py`, `sniper/engine.py`, `sniper/connectors_*`, `validation.py`, `cli.py`, `api.py`, `net.py` | [WORKSPACE_SEARCH.md](docs/WORKSPACE_SEARCH.md), [MONITORING_SCHED.md](docs/MONITORING_SCHED.md), [INTEL_RUNTIME_IMPROVEMENTS.md](docs/INTEL_RUNTIME_IMPROVEMENTS.md), [SNIPER_ENGINE_IMPROVEMENTS.md](docs/SNIPER_ENGINE_IMPROVEMENTS.md), [SNIPER_CONNECTORS_IMPROVEMENTS.md](docs/SNIPER_CONNECTORS_IMPROVEMENTS.md), [VALIDATION_LAYER.md](docs/VALIDATION_LAYER.md), [CLI_UX.md](docs/CLI_UX.md), [API_ROUTES_IMPROVEMENTS.md](docs/API_ROUTES_IMPROVEMENTS.md), [NET_HARDENING.md](docs/NET_HARDENING.md) |
+| CTI, reporting and transforms | `modules/yara_engine.py`, `modules/sigma.py`, `reporting.py`, `cti_export.py`, `cti_platforms.py`, `transforms.py` | [YARA_ENGINE_IMPROVEMENTS.md](docs/YARA_ENGINE_IMPROVEMENTS.md), [SIGMA_VALIDATOR.md](docs/SIGMA_VALIDATOR.md), [REPORTING_IMPROVEMENTS.md](docs/REPORTING_IMPROVEMENTS.md), [CTI_EXPORT.md](docs/CTI_EXPORT.md), [CTI_PLATFORMS_IMPROVEMENTS.md](docs/CTI_PLATFORMS_IMPROVEMENTS.md), [TRANSFORMS_IMPROVEMENTS.md](docs/TRANSFORMS_IMPROVEMENTS.md) |
+| Native helpers and packaging | `native/` C, C++ and Rust with Python fallbacks, `tools/build_zipapp.py`, `tools/check_fixtures.py`, `tools/check_test_count_docs.py`, `garbage_intel/fixture_audit.py` | [NATIVE_FALLBACKS.md](docs/NATIVE_FALLBACKS.md), [NATIVE_BUILD.md](docs/NATIVE_BUILD.md), [BUILD_ZIPAPP_IMPROVEMENTS.md](docs/BUILD_ZIPAPP_IMPROVEMENTS.md), [FIXTURE_CHECK_TOOL.md](docs/FIXTURE_CHECK_TOOL.md), [CI_WORKFLOW.md](docs/CI_WORKFLOW.md), [TEST_COVERAGE.md](docs/TEST_COVERAGE.md) |
+| Operator tools (`tools/`) | `benchmark.py`, `config_validator.py`, `evidence_export.py`, `log_viewer.py`, `migration_helper.py`, `release_manifest.py`, `security_scan.py`, `build_world_map.py`, `run.sh`/`run.ps1` | [BENCHMARK_TOOL.md](docs/BENCHMARK_TOOL.md), [CONFIG_VALIDATOR_TOOL.md](docs/CONFIG_VALIDATOR_TOOL.md), [EVIDENCE_EXPORT_TOOL.md](docs/EVIDENCE_EXPORT_TOOL.md), [LOG_VIEWER_TOOL.md](docs/LOG_VIEWER_TOOL.md), [MIGRATION_HELPER_TOOL.md](docs/MIGRATION_HELPER_TOOL.md), [RELEASE_MANIFEST.md](docs/RELEASE_MANIFEST.md), [SECURITY_TOOLING.md](docs/SECURITY_TOOLING.md), [WORLD_MAP_TOOL.md](docs/WORLD_MAP_TOOL.md), [RUN_SCRIPTS.md](docs/RUN_SCRIPTS.md) |
+| Interface | `web/forms.js`, `web/i18n.js`, `web/keyboard.js`, `web/print.css`, `web/responsive.css`, `web/tools.js`, graph views and layouts | [UI_FORMS.md](docs/UI_FORMS.md), [UI_I18N.md](docs/UI_I18N.md), [UI_KEYBOARD.md](docs/UI_KEYBOARD.md), [UI_PRINT.md](docs/UI_PRINT.md), [UI_RESPONSIVE.md](docs/UI_RESPONSIVE.md), [UI_GRAPH_PERF.md](docs/UI_GRAPH_PERF.md), [UI_CONTRAST.md](docs/UI_CONTRAST.md), [UI_NAV_ROUTING.md](docs/UI_NAV_ROUTING.md) |
+
 ## Quick start
 
 Clone the repository and run from its root.
@@ -292,10 +318,11 @@ python3 -m compileall -q garbage_intel tests
 for f in web/*.js; do node --check "$f"; done
 ```
 
-Current result (2026-11-29): **505 tests run, OK (14 skipped)** — the 14
-native parity tests skip cleanly because the optional C/C++/Rust build is
-absent. The active tests include an end-to-end run of a whole case over HTTP
-and a contract check between the web interface and the API routes.
+Current result (2026-11-29): **963 tests run, OK (14 skipped)** — 949 executed
+and passed. The 14 native parity tests skip cleanly because the optional
+C/C++/Rust build is absent. The active tests include an end-to-end run of a
+whole case over HTTP and a contract check between the web interface and the API
+routes.
 `tools/a11y_audit.js` audits every screen in a real browser for names, labels,
 contrast, ids and headings. See [TESTING.md](docs/TESTING.md) for the list of
 skipped tests and for what is and is not verified.

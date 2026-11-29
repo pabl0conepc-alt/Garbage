@@ -75,7 +75,7 @@ Para uma organização (`org:Nome`), o site oficial encontrado no registro raiz
 | E-mail corporativo | `security@example.com` | e-mail e domínio, CTI (nunca expandido) |
 | Hash MD5/SHA-1/SHA-256 | hex | CTI |
 | CVE | `CVE-2021-44228` | CTI |
-| CNPJ | `33.000.167/0001-01` | empresas (Brasil), CTI |
+| CNPJ | `11.222.333/0001-81` (sintético, dígitos válidos) | empresas (Brasil), CTI |
 | Organização | `org:Nome da empresa` | empresas (internacional) |
 | Endereço blockchain | `1…`/`3…`/`bc1…` (com checksum) ou `0x…` | blockchain |
 | Username público | `user:nome` | usernames (nunca expandido) |

@@ -93,9 +93,17 @@ _PLACEHOLDER_WORDS = (
 _LABELLED_DOCUMENT = re.compile(
     r"(?i)\b(?P<label>cpf|cnpj)\b[\"']?\s*[:=]\s*[\"']?(?P<value>[0-9./-]{11,20})(?![\w./-])"
 )
-# Documented synthetic values used by Brazilian API examples.
+# Documented synthetic values used by Brazilian API examples. Matching is on
+# the full digit string only: adding a teaching example here does not suppress
+# any other CPF/CNPJ, valid or invalid.
 _SYNTHETIC_DOCUMENTS = frozenset(
-    {"00000000000191", "11144477735", "11444777000161", "52998224725"}
+    {
+        "00000000000191",
+        "11144477735",
+        "11444777000161",
+        "12345678909",  # 123.456.789-09, the canonical CPF teaching example
+        "52998224725",
+    }
 )
 
 _CNPJ_WEIGHTS_12 = (5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)

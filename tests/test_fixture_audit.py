@@ -21,7 +21,9 @@ from garbage_intel.fixture_audit import (
 CPF = "135.792.468-28"
 CNNJ_INVALID = "123.456.789-00"
 CNPJ_SYNTHETIC = "00.000.000/0001-91"
-CNPJ_REAL_LOOKING = "33.000.167/0001-01"
+# Valid check digits, obviously patterned, but not on the documented
+# allow-list: a shareable fixture containing it must still be flagged.
+CNPJ_VALID_NOT_ALLOWLISTED = "11.222.333/0001-81"
 AWS_KEY = "AKIA" + "A" * 16
 
 
@@ -57,19 +59,20 @@ class FixtureAuditTests(unittest.TestCase):
         self.assertNotIn("135.792.468", format_findings(findings))
         self.assertNotIn(AWS_KEY, format_findings(findings))
 
-    def test_flags_valid_looking_cnpj_used_as_a_real_company_example(self):
-        # This CNPJ appears in the documentation as a company example. It must
-        # be reported if somebody copies it into a shareable fixture.
-        path = self.write("company.json", f'{{"cnpj": "{CNPJ_REAL_LOOKING}"}}\n')
+    def test_flags_valid_looking_cnpj_not_on_the_allow_list(self):
+        # A synthetic CNPJ with valid check digits that is not on the allow-list
+        # must be reported if somebody copies it into a shareable fixture.
+        path = self.write("company.json", f'{{"cnpj": "{CNPJ_VALID_NOT_ALLOWLISTED}"}}\n')
         self.assertEqual(
             [item.kind for item in scan_file(path)], ["valid-looking cnpj"]
         )
-        self.assertNotIn("33.000.167", format_findings(scan_file(path)))
+        self.assertNotIn("11.222.333", format_findings(scan_file(path)))
 
     def test_ignores_synthetic_and_invalid_documents(self):
         path = self.write(
             "synthetic.json",
             f'{{"cpf": "111.444.777-35", "cnpj": "{CNPJ_SYNTHETIC}"}}\n'
+            f'{{"cpf": "123.456.789-09"}}\n'  # documented synthetic teaching example
             f'{{"cpf": "{CNNJ_INVALID}"}}\n',
         )
         self.assertEqual(scan_file(path), [])
