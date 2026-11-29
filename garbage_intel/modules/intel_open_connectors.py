@@ -36,6 +36,7 @@ def request_json(
     body: bytes | None = None,
     not_found: tuple[int, ...] = (404,),
     max_bytes: int = 4 * 1024 * 1024,
+    timeout: float = 20.0,
 ) -> tuple[Any, FetchResult]:
     """Fetch and decode JSON; ``None`` for the provider's "not found" codes."""
     for attempt in range(1 + RETRIES):
@@ -46,7 +47,7 @@ def request_json(
             body=body,
             allowed_hosts=hosts,
             max_bytes=max_bytes,
-            timeout=20.0,
+            timeout=timeout,
         )
         # Busy public sources (NVD answers 503 often): one short retry.
         if result.status not in RETRY_STATUSES or attempt == RETRIES:

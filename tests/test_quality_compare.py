@@ -78,18 +78,31 @@ class CompareTests(Base):
 
 
 class RetryAndUsageTests(Base):
-    def test_transient_errors_retry_once(self):
+    def test_transient_errors_retry_with_backoff(self):
         calls = []
+        delays = []
 
         def flaky(context):
             calls.append(1)
-            if len(calls) == 1:
+            if len(calls) < 3:
                 raise NetworkError("the source answered HTTP 503")
             return [Finding("x", "ok")]
 
-        with patch.object(intel, "RETRY_DELAY_SECONDS", 0):
+        with patch.object(intel, "SLEEP", delays.append):
             status, findings, _, _ = _run_one(Connector("flaky", "F", "t", ("domain",), flaky), ConnectorContext("", "domain", "a.example", None))
-        self.assertEqual((status, len(calls)), ("ok", 2))
+        self.assertEqual((status, len(calls)), ("ok", 3))
+        # Exponential backoff with jitter: about 1 s, then about 2 s.
+        self.assertTrue(1.0 <= delays[0] <= 1.5 and 2.0 <= delays[1] <= 2.5, delays)
+
+        calls.clear()
+
+        def down(context):
+            calls.append(1)
+            raise NetworkError("the source answered HTTP 503")
+
+        with patch.object(intel, "SLEEP", lambda seconds: None):
+            status, _, _, _ = _run_one(Connector("down", "F", "t", ("domain",), down), ConnectorContext("", "domain", "a.example", None))
+        self.assertEqual((status, len(calls)), ("error", 3))
 
         for message in ("the source rate-limited this request (HTTP 429)", "the source answered HTTP 404"):
             calls.clear()
@@ -98,7 +111,7 @@ class RetryAndUsageTests(Base):
                 calls.append(1)
                 raise NetworkError(message)
 
-            with patch.object(intel, "RETRY_DELAY_SECONDS", 0):
+            with patch.object(intel, "SLEEP", lambda seconds: None):
                 status, _, error, _ = _run_one(Connector("f2", "F", "t", ("domain",), failing), ConnectorContext("", "domain", "a.example", None))
             self.assertEqual((status, len(calls)), ("error", 1), message)
 

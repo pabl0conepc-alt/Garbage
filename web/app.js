@@ -52,6 +52,7 @@ G.NAV = [
     icon: "radar",
     items: [
       { view: "multisearch", label: "Pesquisa multifonte", tab: "Pesquisa", icon: "radar", module: "intel-orchestrator" },
+      { view: "sniper", label: "Sniper — pesquisa em cascata", tab: "Sniper", icon: "radar", module: "sniper" },
       { view: "graph", label: "Grafo de relacionamentos", tab: "Grafo", icon: "graph", module: "relationship-graph" },
       { view: "monitors", label: "Monitoramento", tab: "Monitoramento", icon: "pulse", module: "monitoring" },
       { view: "ai", label: "Investigador IA", tab: "Investigador IA", icon: "radar", module: "intel-orchestrator" },

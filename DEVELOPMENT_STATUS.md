@@ -1,9 +1,9 @@
 # Development status
 
-Updated 2026-11-14, after step 8 of the expansion plan in
-[docs/AUDITORIA_PLATAFORMA.md](docs/AUDITORIA_PLATAFORMA.md). Schema version
-14. The feature list is in the [README](README.md); what each test covers is
-in [docs/TESTING.md](docs/TESTING.md).
+Updated 2026-11-29, after the Sniper cascade search
+([docs/SNIPER.md](docs/SNIPER.md)). Schema migration 20. The feature list is
+in the [README](README.md); what each test covers is in
+[docs/TESTING.md](docs/TESTING.md).
 
 ## Implemented and tested
 
@@ -13,7 +13,15 @@ in [docs/TESTING.md](docs/TESTING.md).
 - **Records:** sources, entities with aliases, relationships, entity
   resolution with analyst-approved merges, evidence with hash-chained custody
   and notes.
-- **Collection:** 31 multi-source connectors with gates, keys, cache, rate
+- **Sniper:** cascade search over the shared runtime with scope lock,
+  depth/query/per-level budgets, relevance threshold, deduplication by
+  content hash, confidence with corroboration and contradiction, information
+  policy with recorded suppressions, audit, retention, deletion, case
+  promotion, graph and JSON/CSV/HTML/PDF reports (native PDF writer).
+- **Runtime:** retries with exponential backoff and jitter (3 attempts),
+  per-connector time limits, cancellation of runs, per-connector switches,
+  keys from environment variables, average answer time per source.
+- **Collection:** 92 multi-source connectors with gates, keys, cache, rate
   limits and async runs; transforms from entities; local plugins in a separate
   process; monitors on a schedule with differences and notifications.
 - **Analysis:** graph with eight layouts (Barnes-Hut above 200 nodes), matrix
@@ -33,7 +41,6 @@ in [docs/TESTING.md](docs/TESTING.md).
 ## Not implemented
 
 - Expanded media forensics: OCR, video frames (module stays `planned`).
-- Native PDF writer.
 - Email or webhook delivery of notifications (would send case data out).
 - Authentication, roles, TLS or remote deployment; the server is loopback
   only.
@@ -45,7 +52,12 @@ in [docs/TESTING.md](docs/TESTING.md).
 - No automated real-browser suite; the browser checks were done by hand and
   the accessibility audit is a browser script.
 - Native builds only on Linux.
-- Live sources are tested against recorded responses.
+- Live sources are tested against recorded responses. Sniper's keyed sources
+  (SecurityTrails, Netlas, Hunter, EmailRep, Brave, Google Programmable
+  Search, Tavily, Exa, Etherscan, OpenCorporates, Companies House,
+  OpenSanctions) were not run against the live APIs.
+- Sherlock, Maigret and theHarvester were tested with a simulated
+  subprocess; they were not installed on the development machine.
 
 ## Dependencies
 

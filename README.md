@@ -23,6 +23,7 @@ zipapp. There is no telemetry, no cloud account and no hidden collection.
 | Companies | CNPJ: public Receita record (partners as counts only, the owner's CPF masked in individual entrepreneurs' names), map by CEP, the company's .br domains, IP blocks and AS counted by Registro.br, likely sites confirmed by the domain holder's CNPJ, and, with a free Portal da Transparência key, federal sanctions (CEIS, CNEP, CEPIM, leniency), federal contracts and the largest payments of the last two years |
 | Sources and entities | Source registry with access time and verification; canonical entities with aliases, confidence and relationships; entity resolution (exact, probable, weak candidates, analyst-approved merge) |
 | Multi-source search | One artifact (domain, IP, CIDR, URL, email, hash, ASN, CVE, CNPJ, address or coordinates) fanned out to 50 connectors with live per-source status, cache, rate limits and async runs; CPF and phone numbers are checked offline only (validity, region, line type), never looked up |
+| Sniper (cascade search) | One indicator plus a stated purpose; related indicators (DNS answers, certificate names, subdomains, ASNs, CVEs, an organisation's official site) are discovered and queried in turn within depth, query and per-level budgets, a relevance threshold and a scope lock. Findings carry source, method, time, confidence (confirmed, probable, possible, unverified, contradictory) and raw data; personal data of third parties is suppressed with a stated reason; graph, history, connector panel with per-source switches, JSON/CSV/HTML/PDF reports, audit, retention and deletion on demand. New sources: GLEIF, SEC EDGAR, Wikidata, ICIJ Offshore Leaks, PNCP, CIRCL Vulnerability-Lookup, mempool.space, Blockscout, Blockchair; with keys from the environment: SecurityTrails, Netlas, Hunter (counts), EmailRep, Brave, Google Programmable Search, Tavily, Exa, Etherscan, OpenCorporates, Companies House, OpenSanctions; Sherlock, Maigret and theHarvester when installed. See [docs/SNIPER.md](docs/SNIPER.md) |
 | Accounts and usernames | Discord IDs and invites, Roblox, Telegram, Minecraft and Steam public profiles; a username across 17 sites plus offline variations; Have I Been Pwned breach names with your own key |
 | News and research | `topic:` search across GDELT, Hacker News, Wikipedia/Wikidata, Crossref and OpenAlex; RSS/Atom feeds by URL |
 | Website surface | robots.txt, sitemap, SEO and Open Graph, canonical, hreflang, manifest, Content-Security-Policy weak points, mixed content and a visible-text hash for change monitoring |
@@ -347,6 +348,7 @@ Report vulnerabilities privately; see [SECURITY.md](docs/SECURITY.md).
 - [Installation](docs/INSTALLATION.md)
 - [Development](docs/DEVELOPMENT.md)
 - [Development status](DEVELOPMENT_STATUS.md)
+- [Sniper: cascade OSINT search and API key setup](docs/SNIPER.md)
 
 ## Licence and provenance
 
