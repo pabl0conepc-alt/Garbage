@@ -133,12 +133,19 @@ G.EXTRA_VIEWS = [
   { view: "compare", label: "Comparar consultas", icon: "radar", module: "intel-orchestrator", group: "Pesquisa", home: "multisearch" },
 ];
 
-G.VIEW_LABELS = Object.fromEntries([
-  ...G.NAV.flatMap((group) => group.items.map((item) => [item.view, item.label])),
-  ...G.EXTRA_VIEWS.map((item) => [item.view, item.label]),
-]);
-G.VIEW_GROUPS = Object.fromEntries(
+/* One registry feeds labels, groups, tabs and the command palette, so an
+   extra view behaves like any dock entry. `home` points at the dock area
+   highlighted while the extra view is open; `group` is its command group. */
+const NAV_GROUP_LABELS = new Map(
   G.NAV.flatMap((group) => group.items.map((item) => [item.view, group.label])),
+);
+G.ALL_VIEWS = [...G.NAV.flatMap((group) => group.items), ...G.EXTRA_VIEWS];
+G.VIEW_LABELS = Object.fromEntries(G.ALL_VIEWS.map((item) => [item.view, item.label]));
+G.VIEW_GROUPS = Object.fromEntries(
+  G.ALL_VIEWS.map((item) => [
+    item.view,
+    item.group || NAV_GROUP_LABELS.get(item.view) || "Configurações",
+  ]),
 );
 
 G.ENTITY_TYPES = [
@@ -225,6 +232,7 @@ G.state = {
   investigations: [],
   currentView: "",
   currentParams: [],
+  currentQuery: "",
   searchIndex: -1,
   pendingIndicatorSearch: "",
 };
@@ -1652,11 +1660,30 @@ function renderNav() {
   container.append(section);
 }
 
+/* An open case belongs to the main flow; the case index to Configurações.
+   The same resolution drives the highlighted dock entry and the area tabs. */
+function extraHomeFor(view, params = []) {
+  const extra = G.EXTRA_VIEWS.find((item) => item.view === view);
+  if (!extra) return null;
+  if (view === "investigations" && params.length) return "overview";
+  return extra.home || null;
+}
+
+function navGroupForView(view, params = []) {
+  const home = extraHomeFor(view, params) || view;
+  return G.NAV.find((group) => group.items.some((item) => item.view === home)) || null;
+}
+
 /* Underline tabs between the routes of one area, above the screen. */
-function areaTabs(view) {
-  const group = G.NAV.find((entry) => entry.items.some((item) => item.view === view));
+function areaTabs(view, params = []) {
+  const group = navGroupForView(view, params);
   if (!group) return null;
-  const items = group.items.filter((item) => moduleEnabled(item.module));
+  const extra = G.EXTRA_VIEWS.find((item) => item.view === view);
+  const items = [...group.items, ...(extra ? [extra] : [])].filter(
+    (item, index, list) =>
+      moduleEnabled(item.module) &&
+      list.findIndex((entry) => entry.view === item.view) === index,
+  );
   if (items.length < 2) return null;
   return el(
     "nav",
@@ -1666,7 +1693,7 @@ function areaTabs(view) {
         "a",
         {
           class: `area-tab${item.view === view ? " is-active" : ""}`,
-          href: `#/${item.view}`,
+          href: buildHash(item.view),
           "aria-current": item.view === view ? "page" : null,
         },
         item.tab || item.label,
@@ -1685,11 +1712,8 @@ function renderShellState() {
   }
 }
 
-function markActiveNav(view) {
-  const extra = G.EXTRA_VIEWS.find((item) => item.view === view);
-  // An open case belongs to the main flow; the case index to Configurações.
-  const params = G.state.currentParams || [];
-  const home = view === "investigations" && params.length ? "overview" : extra?.home || view;
+function markActiveNav(view, params = []) {
+  const home = extraHomeFor(view, params) || view;
   document.querySelectorAll(".nav-link").forEach((link) => {
     const active = (link.dataset.views || "").split(" ").includes(home);
     link.classList.toggle("is-active", active);
@@ -1705,8 +1729,85 @@ function setBreadcrumb(view) {
   document.title = `${label} · GARBAGE`;
 }
 
+/* ------------------------------------------------------------------ */
+/* Hash router                                                        */
+/* ------------------------------------------------------------------ */
+
+const DEFAULT_VIEW = "overview";
+G.DEFAULT_VIEW = DEFAULT_VIEW;
+
+/* A caller may pass separate parts (go("entities", id)) or a slash-separated
+   path (go("sniper/history")); both become one segment per path component. */
+function routeSegments(parts) {
+  return parts
+    .flatMap((part) => String(part).split("/"))
+    .filter((part) => part !== "");
+}
+
+function decodeSegment(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function buildHash(view, params = [], query = "") {
+  /* params are already individual segments (go() splits slash-separated
+     input); re-splitting here would break encoded "/" inside a param. */
+  const list = Array.isArray(params) ? params : [params];
+  const path = [view, ...list]
+    .map((part) => encodeURIComponent(String(part)))
+    .filter(Boolean)
+    .join("/");
+  const suffix = query ? `?${String(query).replace(/^\?/, "")}` : "";
+  return `#/${path}${suffix}`;
+}
+
+/* Parse a fragment into view, decoded params and the raw query string.
+   Views read the query themselves from location.hash (e.g. hashQuery());
+   it is kept here so normalization never drops it from a valid route. */
+function parseRoute(hash = location.hash) {
+  const raw = String(hash || "").replace(/^#\/?/, "");
+  const separator = raw.indexOf("?");
+  const path = separator === -1 ? raw : raw.slice(0, separator);
+  const query = separator === -1 ? "" : raw.slice(separator + 1);
+  const segments = path.split("/").filter(Boolean);
+  const candidate = segments[0] || DEFAULT_VIEW;
+  const known = typeof G.views[candidate] === "function";
+  const view = known ? candidate : DEFAULT_VIEW;
+  const params = known ? segments.slice(1).map(decodeSegment) : [];
+  return {
+    view,
+    params,
+    query: known ? query : "",
+    canonical: buildHash(view, params, known ? query : ""),
+  };
+}
+
+G.parseRoute = parseRoute;
+G.buildHash = buildHash;
+
+/* A Back/Forward step may raise both popstate and hashchange. Coalesce them
+   into one render without comparing hashes: a view can pushState a detail
+   route itself, so going back to a previously rendered hash still has to
+   restore the screen. */
+let routeFrame = null;
+
+function handleHistoryNavigation() {
+  if (routeFrame !== null) return;
+  routeFrame = window.requestAnimationFrame(() => {
+    routeFrame = null;
+    route();
+  });
+}
+
 function go(...parts) {
-  const target = `#/${parts.filter(Boolean).join("/")}`;
+  // An optional trailing "?..." is the query string, not a path segment.
+  const queryAt = parts.findIndex((part) => typeof part === "string" && part.startsWith("?"));
+  const query = queryAt === -1 ? "" : parts[queryAt].slice(1);
+  const segments = routeSegments(queryAt === -1 ? parts : parts.slice(0, queryAt));
+  const target = buildHash(segments[0] || DEFAULT_VIEW, segments.slice(1), query);
   if (location.hash === target) route();
   else location.hash = target;
 }
@@ -1723,15 +1824,14 @@ async function route() {
       /* cleanup is best effort */
     }
   }
-  // "?key=value" after the path is read by the view itself (hashQuery).
-  const raw = location.hash.replace(/^#\/?/, "").split("?")[0];
-  const segments = raw.split("/").filter(Boolean);
-  const candidate = segments[0] || "overview";
-  const view = G.views[candidate] ? candidate : "overview";
-  const params = segments.slice(1);
+  const { view, params, query, canonical } = parseRoute();
+  // Normalize in place: an unknown or empty route becomes #/overview without
+  // adding a bogus destination to history. replaceState emits no hashchange.
+  if (location.hash !== canonical) history.replaceState(null, "", canonical);
   G.state.currentView = view;
   G.state.currentParams = params;
-  markActiveNav(view);
+  G.state.currentQuery = query;
+  markActiveNav(view, params);
   setBreadcrumb(view);
   hideTooltip();
   viewRoot.dataset.view = view;
@@ -1742,7 +1842,7 @@ async function route() {
     const tabHost = document.querySelector("#area-tabs-host");
     if (tabHost) {
       tabHost.dataset.view = view;
-      tabHost.replaceChildren(...[areaTabs(view)].filter(Boolean));
+      tabHost.replaceChildren(...[areaTabs(view, params)].filter(Boolean));
     }
     await G.views[view](viewRoot, params);
   } catch (error) {
@@ -1929,20 +2029,21 @@ function commandActions() {
 }
 
 function commandNavItems() {
-  const groups = [
-    ...G.NAV,
-    { label: "Configurações", items: G.EXTRA_VIEWS },
-  ];
-  return groups.flatMap((group) =>
-    group.items
-      .filter((item) => moduleEnabled(item.module))
-      .map((item) => ({
-        label: item.label,
-        subtitle: group.label.toLowerCase(),
-        icon: item.icon,
-        keywords: `${item.label} ${group.label}`,
-        run: () => go(item.view),
-      })),
+  const groups = new Map();
+  for (const item of G.ALL_VIEWS) {
+    if (!moduleEnabled(item.module)) continue;
+    const label = G.VIEW_GROUPS[item.view] || "Configurações";
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(item);
+  }
+  return [...groups].flatMap(([label, items]) =>
+    items.map((item) => ({
+      label: item.label,
+      subtitle: label.toLowerCase(),
+      icon: item.icon,
+      keywords: `${item.label} ${label}`,
+      run: () => go(item.view),
+    })),
   );
 }
 
@@ -2459,9 +2560,11 @@ async function boot() {
   bindShell();
   if (!boot.retryBound) {
     boot.retryBound = true;
-    window.addEventListener("hashchange", () => {
-      route();
-    });
+    // hashchange covers typed/anchor URLs, popstate covers entries created
+    // with pushState (e.g. a multisearch run). handleHistoryNavigation
+    // renders once when both events report the same Back/Forward step.
+    window.addEventListener("hashchange", handleHistoryNavigation);
+    window.addEventListener("popstate", handleHistoryNavigation);
   }
   try {
     const [modules, settings] = await Promise.all([api("/api/modules"), api("/api/settings")]);
@@ -2469,8 +2572,8 @@ async function boot() {
     G.state.settings = settings.values;
     applySettings();
     renderShellState();
-    if (!location.hash) {
-      history.replaceState(null, "", "#/overview");
+    if (!location.hash || location.hash === "#") {
+      history.replaceState(null, "", buildHash(DEFAULT_VIEW));
     }
     await route();
   } catch (error) {
