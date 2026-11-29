@@ -143,6 +143,21 @@ from .workspace import (
 
 MAX_BODY_BYTES = 1024 * 1024
 MAX_FILE_BODY_BYTES = 6 * 1024 * 1024
+# Limites aplicados antes de qualquer listagem chegar ao banco de dados.
+MAX_LIST_LIMIT = 1000
+MAX_LIST_OFFSET = 1_000_000
+MAX_QUERY_TEXT_CHARS = 4096
+_ERROR_CODES = {
+    400: "VALIDATION_ERROR",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    409: "CONFLICT",
+    413: "PAYLOAD_TOO_LARGE",
+    415: "UNSUPPORTED_MEDIA_TYPE",
+    429: "RATE_LIMITED",
+    500: "INTERNAL_ERROR",
+    502: "UPSTREAM_ERROR",
+}
 _ID_PATTERN = r"([0-9a-fA-F-]{36})"
 _WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 _STATIC_FILES = {
@@ -170,6 +185,7 @@ _STATIC_FILES = {
     "tools.js": "text/javascript; charset=utf-8",
     "a11y.js": "text/javascript; charset=utf-8",
     "hexview.js": "text/javascript; charset=utf-8",
+    "hexview.css": "text/css; charset=utf-8",
     "world.json": "application/json; charset=utf-8",
     "views-geoint.js": "text/javascript; charset=utf-8",
     "views-feeds.js": "text/javascript; charset=utf-8",
@@ -204,23 +220,92 @@ def _query_text(
     values = query.get(key)
     if not values:
         return default
-    return values[0]
+    value = values[0]
+    if len(value) > MAX_QUERY_TEXT_CHARS:
+        raise ValidationError(
+            f"{key} must be at most {MAX_QUERY_TEXT_CHARS} characters"
+        )
+    return value
 
 
 def _query_int(
-    query: dict[str, list[str]], key: str, default: int
+    query: dict[str, list[str]],
+    key: str,
+    default: int,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
 ) -> int:
     raw = _query_text(query, key, "").strip()
     if not raw:
+        # Defaults come from the route itself and are always trusted.
         return default
     try:
-        return int(raw)
+        value = int(raw)
     except ValueError as exc:
         raise ValidationError(f"{key} must be an integer") from exc
+    if key == "limit":
+        minimum = 1 if minimum is None else minimum
+        maximum = (
+            MAX_LIST_LIMIT if maximum is None else min(maximum, MAX_LIST_LIMIT)
+        )
+    elif key == "offset":
+        minimum = 0 if minimum is None else minimum
+        maximum = (
+            MAX_LIST_OFFSET
+            if maximum is None
+            else min(maximum, MAX_LIST_OFFSET)
+        )
+    if minimum is not None and maximum is not None:
+        if not minimum <= value <= maximum:
+            raise ValidationError(
+                f"{key} must be between {minimum} and {maximum}"
+            )
+    elif minimum is not None and value < minimum:
+        raise ValidationError(f"{key} must be at least {minimum}")
+    elif maximum is not None and value > maximum:
+        raise ValidationError(f"{key} must be at most {maximum}")
+    return value
 
 
 def _query_bool(query: dict[str, list[str]], key: str) -> bool:
     return _query_text(query, key, "").strip().lower() in {"true", "1", "yes"}
+
+
+def _reject_unknown_fields(
+    payload: dict[str, object],
+    allowed: set[str] | tuple[str, ...] | frozenset[str],
+    label: str = "fields",
+) -> None:
+    """Uniform rejection of unexpected JSON fields on every write route."""
+    unknown = set(payload) - set(allowed)
+    if unknown:
+        raise ValidationError(
+            f"unsupported {label}: {', '.join(sorted(str(name) for name in unknown))}"
+        )
+
+
+def _page_items(payload: object, query: dict[str, list[str]]) -> object:
+    """Aplica ``limit``/``offset`` a listagens que ainda não eram paginadas.
+
+    Sem os parâmetros a resposta permanece idêntica à anterior; com eles,
+    apenas a coleção é recortada (contadores e metadados são preservados).
+    """
+    if not (_query_text(query, "limit", "") or _query_text(query, "offset", "")):
+        return payload
+    limit = _query_int(query, "limit", MAX_LIST_LIMIT)
+    offset = _query_int(query, "offset", 0)
+    if isinstance(payload, list):
+        return payload[offset : offset + limit]
+    if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+        paged = dict(payload)
+        paged["items"] = payload["items"][offset : offset + limit]
+        return paged
+    return payload
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValidationError(f"Request body must not contain {value}")
 
 
 def _attachment_disposition(filename: str, *, inline: bool = False) -> str:
@@ -273,8 +358,17 @@ class RequestHandler(BaseHTTPRequestHandler):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send(status, "application/json; charset=utf-8", body)
 
-    def _error(self, status: int, message: str, code: str = "ERROR") -> None:
-        self._json(status, {"error": message, "code": code})
+    def _error(
+        self, status: int, message: str, code: str | None = None
+    ) -> None:
+        # Sempre o mesmo envelope, com um código estável por classe de erro.
+        self._json(
+            status,
+            {
+                "error": mask_secrets(message),
+                "code": code or _ERROR_CODES.get(status, "ERROR"),
+            },
+        )
 
     def _allowed_local_request(self) -> bool:
         host_header = self.headers.get("Host", "")
@@ -323,9 +417,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._error(400, "Request body is incomplete")
             return None
         try:
-            payload = json.loads(raw.decode("utf-8"))
+            payload = json.loads(
+                raw.decode("utf-8"), parse_constant=_reject_json_constant
+            )
         except (UnicodeDecodeError, json.JSONDecodeError):
             self._error(400, "Request body must be valid UTF-8 JSON")
+            return None
+        except ValidationError as error:
+            self._handle_app_error(error)
             return None
         if not isinstance(payload, dict):
             self._error(400, "Request body must be a JSON object")
@@ -357,14 +456,10 @@ class RequestHandler(BaseHTTPRequestHandler):
         # A validation message may quote a field the operator filled with a
         # credential; scrub it before returning the error to the UI.
         message = mask_secrets(error)
-        if message.startswith("investigation not found:"):
-            self._error(404, message)
-        elif message.startswith("no CISA KEV cache"):
-            self._error(404, message)
-        elif isinstance(error, CisaKevError):
-            self._error(400, message)
-        else:
-            self._error(400, message)
+        missing = message.startswith(
+            ("investigation not found:", "no CISA KEV cache")
+        )
+        self._error(404 if missing else 400, message)
 
     def _dispatch(self, method: str) -> None:
         if not self._allowed_local_request():
@@ -394,6 +489,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._handle_app_error(error)
             except AppError as error:
                 self._handle_app_error(error)
+            except NetworkError as error:
+                self._error(502, mask_secrets(error))
             except ValueError as error:
                 self._handle_value_error(error)
             except sqlite3.Error as error:
@@ -452,13 +549,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("global-search")
-        raw_limit = _query_text(query, "limit", "").strip()
-        limit: int | None = None
-        if raw_limit:
-            try:
-                limit = int(raw_limit)
-            except ValueError as exc:
-                raise ValidationError("limit must be an integer") from exc
+        # ``0`` means "use the configured default" for global_search.
+        limit = _query_int(query, "limit", 0) or None
         self._json(
             200,
             global_search(
@@ -486,12 +578,17 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("investigations")
-        self._json(200, list_investigations(self.database_path))
+        self._json(
+            200, _page_items(list_investigations(self.database_path), query)
+        )
 
     def api_investigations_post(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("investigations")
+        _reject_unknown_fields(
+            payload, {"name", "description", "objective"}, "investigation fields"
+        )
         result = create_investigation(
             self.database_path,
             self._text(payload, "name") or "",
@@ -511,11 +608,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("investigations")
         allowed = {"name", "description", "status", "objective"}
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported investigation fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "investigation fields")
         if not payload:
             raise ValidationError("no investigation fields were provided")
         fields: dict[str, object] = {}
@@ -729,11 +822,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             "confidence",
             "verification_status",
         }
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported entity fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "entity fields")
         self._json(
             201,
             create_entity(
@@ -806,11 +895,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             "verification_status",
             "investigation_id",
         }
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported relationship fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "relationship fields")
         self._json(
             201,
             create_relationship(
@@ -926,11 +1011,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             "accessed_at",
             "verification_status",
         }
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported source fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "source fields")
         self._json(
             201,
             create_source(
@@ -1020,11 +1101,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             "sha256",
             "acquired_at",
         }
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported evidence fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "evidence fields")
         content = payload.get("content_base64")
         data: bytes | None = None
         if content is not None:
@@ -1128,7 +1205,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._json(200, compare.compare_runs(self.database_path, str(payload.get("run_a") or ""), str(payload.get("run_b") or "")))
 
     def api_ai_sessions_get(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._json(200, ai_agent.list_sessions(self.database_path))
+        self._json(
+            200, _page_items(ai_agent.list_sessions(self.database_path), query)
+        )
 
     def api_ai_sessions_post(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         self._json(201, ai_agent.start_session(self.database_path, payload))
@@ -1175,9 +1254,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("live-check")
-        unknown = set(payload) - {"url", "screenshot", "javascript", "investigation_id"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"url", "screenshot", "javascript", "investigation_id"}, "fields")
         self._json(201, live_check.run(
             self.database_path, url=payload.get("url"), take_screenshot=payload.get("screenshot", True),
             javascript=payload.get("javascript", False), investigation_id=payload.get("investigation_id"),
@@ -1217,11 +1294,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("file-intelligence")
         allowed = {"filename", "content_base64", "investigation_id", "perceptual"}
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported file analysis fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "file analysis fields")
         content = payload.get("content_base64")
         if not isinstance(content, str) or not content:
             raise ValidationError("content_base64 is required")
@@ -1259,16 +1332,14 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("file-intelligence")
         self._module("yara-rules")
-        self._json(200, list_rulesets(self.database_path))
+        self._json(200, _page_items(list_rulesets(self.database_path), query))
 
     def api_yara_create(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("file-intelligence")
         self._module("yara-rules")
-        unknown = set(payload) - {"name", "description", "source", "enabled"}
-        if unknown:
-            raise ValidationError(f"unsupported rule set fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"name", "description", "source", "enabled"}, "rule set fields")
         self._json(
             201,
             create_ruleset(
@@ -1292,9 +1363,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("file-intelligence")
         self._module("yara-rules")
-        unknown = set(payload) - {"name", "description", "source", "enabled"}
-        if unknown:
-            raise ValidationError(f"unsupported rule set fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"name", "description", "source", "enabled"}, "rule set fields")
         if not payload:
             raise ValidationError("no rule set fields were provided")
         self._json(200, update_ruleset(self.database_path, match.group(1), **payload))
@@ -1311,9 +1380,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("file-intelligence")
         self._module("yara-rules")
-        unknown = set(payload) - {"source", "content_base64"}
-        if unknown:
-            raise ValidationError(f"unsupported test fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"source", "content_base64"}, "test fields")
         source = payload.get("source")
         if not isinstance(source, str):
             raise ValidationError("source must be a string")
@@ -1363,11 +1430,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("indicator-engine")
-        unknown = set(payload) - {"text"}
-        if unknown:
-            raise ValidationError(
-                f"unsupported triage fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, {"text"}, "triage fields")
         self._json(
             200,
             triage_indicators(self.database_path, text=payload.get("text")),
@@ -1400,11 +1463,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("indicator-engine")
         allowed = {"indicator_type", "value", "verification_status", "note"}
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported assessment fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "assessment fields")
         self._json(
             200,
             set_indicator_assessment(
@@ -1432,14 +1491,14 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("module-manager")
-        self._json(200, list_modules(self.database_path))
+        self._json(200, _page_items(list_modules(self.database_path), query))
 
     def api_module_patch(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("module-manager")
-        unknown = set(payload) - {"state"}
-        if unknown or "state" not in payload:
+        _reject_unknown_fields(payload, {"state"}, "module fields")
+        if "state" not in payload:
             raise ValidationError("provide a module state")
         self._json(
             200,
@@ -1507,9 +1566,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def api_case_technique_link(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         self._module("attack-matrix")
-        unknown = set(payload) - {"technique_id", "note", "source"}
-        if unknown:
-            raise ValidationError(f"unsupported technique fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"technique_id", "note", "source"}, "technique fields")
         source = payload.get("source", "analyst")
         if source not in ("analyst", "suggestion"):
             raise ValidationError("source must be analyst or suggestion")
@@ -1546,15 +1603,15 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("intel-orchestrator")
-        self._json(200, list_connectors(self.database_path))
+        self._json(
+            200, _page_items(list_connectors(self.database_path), query)
+        )
 
     def api_intel_connector_put(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("intel-orchestrator")
-        unknown = set(payload) - {"enabled"}
-        if unknown:
-            raise ValidationError(f"unsupported connector fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"enabled"}, "connector fields")
         self._json(200, set_connector_enabled(self.database_path, match.group(1), payload.get("enabled")))
 
     def api_intel_run_cancel(
@@ -1583,9 +1640,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._module("sniper")
         allowed = {"value", "type", "purpose", "legal_basis", "requested_by", "investigation_id", "async",
                    *sniper.DEFAULTS, "categories", "connectors"}
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(f"unsupported sniper fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, allowed, "sniper fields")
         background = payload.get("async", True)
         if not isinstance(background, bool):
             raise ValidationError("async must be a boolean")
@@ -1698,9 +1753,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("cti-exchange")
-        unknown = set(payload) - {"url", "private", "key"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"url", "private", "key"}, "fields")
         self._json(200, cti_platforms.configure(self.database_path, match.group(1), url=payload.get("url"), private=payload.get("private", False), key=payload.get("key")))
 
     def api_cti_platform_delete(
@@ -1731,7 +1784,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("cti-exchange")
-        self._json(200, cti_platforms.pushes(self.database_path, match.group(1)))
+        self._json(
+            200,
+            _page_items(
+                cti_platforms.pushes(self.database_path, match.group(1)), query
+            ),
+        )
 
     # --- AI assistant -----------------------------------------------------------
 
@@ -1745,9 +1803,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("ai-assistant")
-        unknown = set(payload) - {"model"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"model"}, "fields")
         self._json(200, assistant.set_model(self.database_path, payload.get("model")))
 
     def api_assistant_models(
@@ -1799,7 +1855,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("ai-assistant")
-        self._json(200, assistant.list_files(self.database_path))
+        self._json(
+            200, _page_items(assistant.list_files(self.database_path), query)
+        )
 
     def api_assistant_file_get(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
@@ -1820,15 +1878,13 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("intel-orchestrator")
-        self._json(200, list_keys(self.database_path))
+        self._json(200, _page_items(list_keys(self.database_path), query))
 
     def api_intel_key_put(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("intel-orchestrator")
-        unknown = set(payload) - {"key"}
-        if unknown:
-            raise ValidationError(f"unsupported key fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"key"}, "key fields")
         self._json(200, set_key(self.database_path, match.group(1), payload.get("key")))
 
     def api_intel_key_delete(
@@ -1863,11 +1919,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("intel-orchestrator")
         allowed = {"value", "type", "connectors", "investigation_id", "use_cache", "async"}
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported intel run fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "intel run fields")
         use_cache = payload.get("use_cache", True)
         if not isinstance(use_cache, bool):
             raise ValidationError("use_cache must be a boolean")
@@ -1892,11 +1944,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("intel-orchestrator")
         self._module("investigations")
-        unknown = set(payload) - {"investigation_id", "connectors"}
-        if unknown:
-            raise ValidationError(
-                f"unsupported record fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, {"investigation_id", "connectors"}, "record fields")
         self._json(
             201,
             record_run_observation(
@@ -1912,11 +1960,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("intel-orchestrator")
         self._module("entities")
-        unknown = set(payload) - {"source_entity_id", "items", "investigation_id"}
-        if unknown:
-            raise ValidationError(
-                f"unsupported promote fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, {"source_entity_id", "items", "investigation_id"}, "promote fields")
         self._json(
             201,
             promote_results(
@@ -1945,9 +1989,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._module("transforms")
         self._module("intel-orchestrator")
         self._module("entities")
-        unknown = set(payload) - {"entity_id", "transforms", "investigation_id", "parameters"}
-        if unknown:
-            raise ValidationError(f"unsupported transform fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"entity_id", "transforms", "investigation_id", "parameters"}, "transform fields")
         self._json(
             201,
             run_transforms(
@@ -1971,12 +2013,10 @@ class RequestHandler(BaseHTTPRequestHandler):
     # --- TAXII and Sigma ------------------------------------------------------
 
     def api_taxii_servers(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._json(200, taxii.list_servers(self.database_path))
+        self._json(200, _page_items(taxii.list_servers(self.database_path), query))
 
     def api_taxii_server_add(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
-        unknown = set(payload) - {"name", "discovery_url", "username", "password"}
-        if unknown:
-            raise ValidationError(f"unsupported TAXII fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"name", "discovery_url", "username", "password"}, "TAXII fields")
         self._json(201, taxii.add_server(self.database_path, name=payload.get("name"), discovery_url=payload.get("discovery_url"),
                                          username=payload.get("username", ""), password=payload.get("password", "")))
 
@@ -1996,9 +2036,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._error(502, str(exc))
 
     def api_taxii_pull(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
-        unknown = set(payload) - {"api_root", "collection_id", "added_after", "object_types", "max_objects"}
-        if unknown:
-            raise ValidationError(f"unsupported pull fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"api_root", "collection_id", "added_after", "object_types", "max_objects"}, "pull fields")
         try:
             self._json(201, taxii.pull(self.database_path, match.group(1), api_root=payload.get("api_root"),
                                        collection_id=payload.get("collection_id"), added_after=payload.get("added_after"),
@@ -2022,9 +2060,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def api_taxii_to_case(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         self._module("investigations")
-        unknown = set(payload) - {"investigation_id", "server_id", "collection_id", "object_ids"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"investigation_id", "server_id", "collection_id", "object_ids"}, "fields")
         self._json(201, taxii.indicators_to_case(self.database_path, investigation_id=payload.get("investigation_id"),
                                                  server_id=payload.get("server_id"), collection_id=payload.get("collection_id"),
                                                  object_ids=payload.get("object_ids")))
@@ -2088,7 +2124,12 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def api_evidence_notes(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
         self._module("evidence")
-        self._json(200, custody.list_notes(self.database_path, match.group(1)))
+        self._json(
+            200,
+            _page_items(
+                custody.list_notes(self.database_path, match.group(1)), query
+            ),
+        )
 
     def api_evidence_note_add(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         self._module("evidence")
@@ -2097,13 +2138,13 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._json(201, custody.add_note(self.database_path, match.group(1), payload.get("body")))
 
     def api_monitors(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._json(200, monitoring.list_monitors(self.database_path))
+        self._json(
+            200, _page_items(monitoring.list_monitors(self.database_path), query)
+        )
 
     def api_monitor_create(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         self._module("intel-orchestrator")
-        unknown = set(payload) - {"name", "value", "connectors", "interval_minutes", "investigation_id"}
-        if unknown:
-            raise ValidationError(f"unsupported monitor fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"name", "value", "connectors", "interval_minutes", "investigation_id"}, "monitor fields")
         self._json(201, monitoring.create_monitor(
             self.database_path, name=payload.get("name"), value=payload.get("value"), connector_ids=payload.get("connectors"),
             interval_minutes=payload.get("interval_minutes", 1440), investigation_id=payload.get("investigation_id"),
@@ -2131,17 +2172,15 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._json(200, monitoring.mark_read(self.database_path, payload.get("ids")))
 
     def api_plugins(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._json(200, plugins.list_plugins(self.database_path))
+        self._json(200, _page_items(plugins.list_plugins(self.database_path), query))
 
     def api_plugins_rescan(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
         self._module("plugins")
         plugins.load_approved(self.database_path)
-        self._json(200, plugins.list_plugins(self.database_path))
+        self._json(200, _page_items(plugins.list_plugins(self.database_path), query))
 
     def api_plugin_enable(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
-        unknown = set(payload) - {"sha256"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"sha256"}, "fields")
         self._json(200, plugins.enable(self.database_path, match.group(1), sha256=payload.get("sha256")))
 
     def api_plugin_disable(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
@@ -2157,27 +2196,21 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("relationship-graph")
-        unknown = set(payload) - {"run_id", "item", "investigation_id"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"run_id", "item", "investigation_id"}, "fields")
         self._json(201, add_to_graph(self.database_path, run_id=payload.get("run_id"), item=payload.get("item"), investigation_id=payload.get("investigation_id")))
 
     def api_graph_pivot(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("relationship-graph")
-        unknown = set(payload) - {"entity_id", "depth", "investigation_id"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"entity_id", "depth", "investigation_id"}, "fields")
         self._json(201, auto_pivot(self.database_path, entity_id=payload.get("entity_id"), depth=payload.get("depth", 1), investigation_id=payload.get("investigation_id")))
 
     def api_graph_import(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("relationship-graph")
-        unknown = set(payload) - {"content", "format", "file_name", "investigation_id", "commit"}
-        if unknown:
-            raise ValidationError(f"unsupported import fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"content", "format", "file_name", "investigation_id", "commit"}, "import fields")
         commit = payload.get("commit", False)
         if not isinstance(commit, bool):
             raise ValidationError("commit must be a boolean")
@@ -2216,9 +2249,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("entity-resolution")
-        unknown = set(payload) - {"first", "second", "note", "level", "rule"}
-        if unknown:
-            raise ValidationError(f"unsupported resolution fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"first", "second", "note", "level", "rule"}, "resolution fields")
         self._json(
             200,
             dismiss_pair(
@@ -2236,9 +2267,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("entity-resolution")
         self._module("entities")
-        unknown = set(payload) - {"keep_id", "merge_id", "note", "level"}
-        if unknown:
-            raise ValidationError(f"unsupported merge fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"keep_id", "merge_id", "note", "level"}, "merge fields")
         self._json(
             200,
             merge_entities(
