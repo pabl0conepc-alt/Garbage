@@ -47,7 +47,7 @@ class DetectionTests(unittest.TestCase):
         cases = {
             "529.982.247-25": ("cpf", "52998224725"),
             "52998224725": ("cpf", "52998224725"),
-            "33.000.167/0001-01": ("cnpj", "33000167000101"),
+            "11.222.333/0001-81": ("cnpj", "11222333000181"),  # synthetic, valid check digits
             "00000000000191": ("cnpj", "00000000000191"),
             "+55 11 98765-4321": ("phone", "+5511987654321"),
             "(11) 3456-7890": ("phone", "+551134567890"),
@@ -74,8 +74,8 @@ class DetectionTests(unittest.TestCase):
         self.assertTrue(br.cpf_valid("52998224725"))
         self.assertFalse(br.cpf_valid("52998224724"))
         self.assertFalse(br.cpf_valid("11111111111"))
-        self.assertTrue(br.cnpj_valid("33000167000101"))
-        self.assertFalse(br.cnpj_valid("33000167000102"))
+        self.assertTrue(br.cnpj_valid("11222333000181"))
+        self.assertFalse(br.cnpj_valid("11222333000182"))
         self.assertFalse(br.cnpj_valid("00000000000000"))
 
     def test_phone_parsing(self):
