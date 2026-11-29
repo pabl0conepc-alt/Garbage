@@ -106,6 +106,22 @@ _SYNTHETIC_DOCUMENTS = frozenset(
     }
 )
 
+# The canonical teaching example above is deliberately also used by the
+# checker tests as their "real-looking CPF" sample, so it is only suppressed in
+# fixtures that explicitly declare themselves as curated synthetic samples
+# (a path component such as ``synthetic.json`` / ``synthetic/``). Elsewhere the
+# value is scanned like any other CPF: the allow-list never suppresses a real
+# fixture just because it happens to quote a well-known teaching number.
+_TEACHING_DOCUMENTS = frozenset({"12345678909"})
+_SYNTHETIC_FIXTURE_MARKER = "synthetic"
+
+
+def _is_curated_synthetic_fixture(path: Path) -> bool:
+    """True when the fixture path marks its content as curated synthetic data."""
+
+    return any(_SYNTHETIC_FIXTURE_MARKER in part.lower() for part in path.parts)
+
+
 _CNPJ_WEIGHTS_12 = (5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
 _CNPJ_WEIGHTS_13 = (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
 
@@ -222,6 +238,7 @@ def scan_file(path: Path) -> list[FixtureFinding]:
     """Return findings for one fixture file; no value is ever echoed."""
 
     findings: list[FixtureFinding] = []
+    curated = _is_curated_synthetic_fixture(path)
     for number, line in enumerate(_read_text(path).splitlines(), 1):
         for label, pattern in _CREDENTIAL_FORMATS:
             if any(
@@ -233,7 +250,9 @@ def scan_file(path: Path) -> list[FixtureFinding]:
         for match in _LABELLED_DOCUMENT.finditer(line):
             kind, value = match.group("label").lower(), match.group("value")
             digits = "".join(char for char in value if char.isdigit())
-            if digits in _SYNTHETIC_DOCUMENTS:
+            if digits in _SYNTHETIC_DOCUMENTS and (
+                curated or digits not in _TEACHING_DOCUMENTS
+            ):
                 continue
             valid = is_valid_cpf(digits) if kind == "cpf" else is_valid_cnpj(digits)
             if valid:
