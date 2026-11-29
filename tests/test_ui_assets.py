@@ -1,6 +1,8 @@
 """The web shell and its view entrypoints must stay in sync with the API."""
 
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -27,3 +29,38 @@ class WebAssetTests(unittest.TestCase):
         app = (WEB_DIR / "app.js").read_text(encoding="utf-8")
         self.assertIn("G.views.ops", view)
         self.assertIn('{ view: "ops"', app)
+
+    def test_local_assets_and_csp(self):
+        page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        referenced = set(
+            re.findall(r'<(?:script|link|img)[^>]+(?:src|href)="/([^"]+)"', page)
+        )
+        self.assertEqual(
+            sorted(name for name in referenced if name not in _STATIC_FILES),
+            [],
+            "local assets must be registered in api._STATIC_FILES",
+        )
+        api_source = (
+            Path(__file__).resolve().parent.parent / "garbage_intel" / "api.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("script-src 'self'", api_source)
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", api_source)
+
+    def test_ops_and_tools_have_no_html_injection_sink(self):
+        for name in ("views-ops.js", "tools.js"):
+            source = (WEB_DIR / name).read_text(encoding="utf-8")
+            for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+                self.assertNotIn(sink, source, f"{name} must build DOM with text nodes")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for the UI smoke test")
+    def test_ui_a_smoke(self):
+        script = Path(__file__).resolve().parent / "ui_a_smoke.js"
+        result = subprocess.run(
+            ["node", str(script)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("All UI-A regressions passed", result.stdout)

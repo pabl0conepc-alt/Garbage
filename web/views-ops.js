@@ -10,6 +10,9 @@
     el, api, toast, pageHeader, panel, table, badge, loadingBlock,
     inlineError, formatDate, formatNumber,
   } = G;
+  /* Cada busca recebe um número de sequência; respostas antigas são
+     descartadas para não sobrescrever o resultado mais recente. */
+  let attackSeq = 0;
 
   function button(label, onClick, options = {}) {
     return el(
@@ -68,12 +71,18 @@
   }
 
   async function cancelRun(host, run) {
-    const accepted = await G.confirm({
-      title: "Cancelar esta consulta?",
-      message: `A execução de ${run.query_value} será encerrada. Os resultados já recebidos permanecem no registro.`,
-      confirmLabel: "Cancelar execução",
-      danger: true,
-    });
+    let accepted;
+    try {
+      accepted = await G.confirm({
+        title: "Cancelar esta consulta?",
+        message: `A execução de ${run.query_value} será encerrada. Os resultados já recebidos permanecem no registro.`,
+        confirmLabel: "Cancelar execução",
+        danger: true,
+      });
+    } catch (error) {
+      toast(error.message, "error");
+      return;
+    }
     if (!accepted) return;
     try {
       await api(`/api/intel/runs/${encodeURIComponent(run.id)}/cancel`, {
@@ -189,6 +198,7 @@
   }
 
   async function searchAttack(input, results, detail) {
+    const seq = ++attackSeq;
     const query = input.value.trim();
     detail.replaceChildren();
     if (!query) {
@@ -200,6 +210,7 @@
     results.replaceChildren(loadingBlock("Buscando…"));
     try {
       const data = await api(`/api/attack/search?q=${encodeURIComponent(query)}`);
+      if (seq !== attackSeq) return;
       results.replaceChildren(
         table({
           columns: [
@@ -219,7 +230,7 @@
         }),
       );
     } catch (error) {
-      results.replaceChildren(inlineError(error.message));
+      if (seq === attackSeq) results.replaceChildren(inlineError(error.message));
     }
   }
 
@@ -334,7 +345,7 @@
           ["URL final", item.final_url],
           ["Status final", item.final_status],
           ["Quando", formatDate(item.created_at)],
-          ["Interrompido", item.stopped],
+          ["Interrompido", item.stopped ? "Sim" : "Não"],
         ]),
         hops.length ? el("ol", { class: "ops-hop-list" }, ...hops) : null,
         item.screenshot && item.screenshot.taken
