@@ -1,0 +1,1628 @@
+"""Local data-governance controls for privacy-safe investigations.
+
+Catalogue area 21, G-1001 through G-1017.  Everything here is in-memory,
+offline and standard-library only: no socket is opened, nothing is enriched,
+no person is identified and no CPF (or any other identifier) is resolved to an
+identity.  The helpers are policy hooks for callers, not an operating-system
+firewall: a caller that ignores them can still leak data.
+
+The pieces fit together as follows:
+
+* :class:`ClassificationRegistry` and :class:`LabelRegistry` hold owner-defined
+  categories and labels for individual evidence/attachments (G-1008, G-1009).
+* :func:`derive_classification` / :func:`apply_report_classification` propagate
+  the strictest label into a derived report (G-1010).
+* :class:`ExportPolicy`, the masking helpers and :class:`CaseTokenizer` decide
+  which fields may leave the machine and in what form (G-1001..G-1005).
+* :func:`scan_personal_data` and :func:`personal_data_report` inspect a package
+  locally before an export; :class:`ReviewRegistry` gates sensitive exports
+  behind an explicit approval (G-1004, G-1006, G-1007).
+* :class:`DomainAllowlist`, :class:`ConnectorControl`,
+  :func:`build_payload_preview`, :class:`PrivacyPolicyLedger`,
+  :func:`assess_connector_impact` and :class:`PurposeLedger` govern external
+  connectors and record the context in which data was collected or queried
+  (G-1011..G-1017).
+
+No existing public API is changed and no module, database or web route is
+patched.  Callers opt in explicitly.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import hmac
+import ipaddress
+import json
+import re
+import secrets
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Any, Iterable, Mapping, Sequence
+from urllib.parse import urlsplit
+
+from .errors import ValidationError
+
+CATALOGUE_IDS: tuple[str, ...] = tuple(f"G-{number}" for number in range(1001, 1018))
+
+MAX_TEXT_CHARS = 2000
+MAX_ID_CHARS = 200
+MAX_DEPTH = 12
+MAX_NODES = 2000
+MAX_STRING_CHARS = 4096
+MAX_RULES = 500
+MAX_CASES = 256
+MAX_APPROVALS = 500
+MAX_LABELS_PER_TARGET = 100
+MAX_REPORT_PATHS = 50
+PREVIEW_VALUE_CHARS = 120
+CANONICAL_LIMIT = 4 * 1024 * 1024
+
+INTERNAL_IP_MASK = "<ip-interno>"
+DEVICE_ID_MASK = "<id-dispositivo>"
+SECRET_MASK = "<segredo-oculto>"
+VALUE_MASK = "<mascarado>"
+REMOVED_MASK = "<removido>"
+TOKEN_PREFIX = "tok"
+
+ACTIONS = ("allow", "deny", "mask", "tokenize")
+_ACTION_RANK = {"deny": 4, "mask": 3, "tokenize": 2, "allow": 1}
+
+DEFAULT_CATEGORIES: tuple[tuple[str, int, str], ...] = (
+    ("public", 0, "May be shared without restriction."),
+    ("internal", 1, "For this organisation only."),
+    ("confidential", 2, "Need-to-know inside the investigation."),
+    ("restricted", 3, "Never leaves the workspace without explicit review."),
+)
+
+CLASSIFICATION_KEYS: tuple[str, ...] = (
+    "classification", "classificacao", "tlp", "sensitivity", "sensibilidade",
+    "handling", "label",
+)
+TARGET_KEYS: tuple[str, ...] = (
+    "evidence_id", "id", "attachment_id", "attachment", "filename", "name",
+    "target_id",
+)
+
+
+class GovernanceError(RuntimeError):
+    """Base class for local policy refusals (never a network error)."""
+
+    code = "GOVERNANCE_ERROR"
+
+
+class ReviewRequiredError(GovernanceError):
+    """A sensitive package was exported without an explicit approval (G-1007)."""
+
+    code = "REVIEW_REQUIRED"
+
+
+class DomainNotAllowedError(GovernanceError):
+    """The destination host is not on the workspace allowlist (G-1012)."""
+
+    code = "DOMAIN_NOT_ALLOWED"
+
+
+class RestrictedDataError(GovernanceError):
+    """Restricted data would be handed to an external connector (G-1011)."""
+
+    code = "RESTRICTED_DATA"
+
+
+class ConnectorDisabledError(GovernanceError):
+    """The connector is disabled for this investigation (G-1014)."""
+
+    code = "CONNECTOR_DISABLED"
+
+
+# ---------------------------------------------------------------------------
+# Small, dependency-free helpers
+# ---------------------------------------------------------------------------
+
+def _text(value: object, name: str, *, limit: int = MAX_TEXT_CHARS,
+          required: bool = True) -> str:
+    """Collapse whitespace and bound a caller-supplied string."""
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str):
+        raise ValidationError(f"{name} must be a string")
+    cleaned = " ".join(value.split())
+    if required and not cleaned:
+        raise ValidationError(f"{name} must not be empty")
+    return cleaned[:limit]
+
+
+def _identifier(value: object, name: str) -> str:
+    """A short, safe identifier (case, workspace, connector, evidence)."""
+    text = _text(value, name, limit=MAX_ID_CHARS)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", text):
+        raise ValidationError(f"{name} contains unsupported characters")
+    return text
+
+
+def _walk(data: Any, *, prefix: str = "", depth: int = 0,
+          counter: list[int] | None = None) -> Iterable[tuple[str, str, Any]]:
+    """Yield ``(path, field_name, leaf_value)`` triples without following links.
+
+    Depth and node limits keep a hostile import from exhausting memory.  List
+    indices are written as ``[n]`` so a field rule can address a single item.
+    """
+    if counter is None:
+        counter = [0]
+    counter[0] += 1
+    if counter[0] > MAX_NODES or depth > MAX_DEPTH:
+        return
+    if isinstance(data, Mapping):
+        for key, value in data.items():
+            name = str(key)
+            path = f"{prefix}.{name}" if prefix else name
+            if isinstance(value, (Mapping, list, tuple)):
+                yield from _walk(value, prefix=path, depth=depth + 1, counter=counter)
+            else:
+                yield path, name, value
+    elif isinstance(data, (list, tuple)):
+        for index, value in enumerate(data):
+            path = f"{prefix}[{index}]"
+            if isinstance(value, (Mapping, list, tuple)):
+                yield from _walk(value, prefix=path, depth=depth + 1, counter=counter)
+            else:
+                yield path, prefix, value
+    else:
+        yield prefix or "value", "", data
+
+
+def _path_segments(path: str) -> list[str]:
+    return [part for part in re.sub(r"\[\d+\]", "", path).split(".") if part]
+
+
+def _canonical(value: Any) -> str:
+    """A deterministic JSON form, safe for mixed key types and odd leaves."""
+    def convert(item: Any) -> Any:
+        if isinstance(item, Mapping):
+            return {str(key): convert(sub) for key, sub in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [convert(sub) for sub in item]
+        if item is None or isinstance(item, (str, int, float, bool)):
+            return item
+        return str(item)
+
+    try:
+        result = json.dumps(convert(value), sort_keys=True, separators=(",", ":"),
+                            ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValidationError("package cannot be fingerprinted") from exc
+    if len(result.encode("utf-8")) > CANONICAL_LIMIT:
+        raise ValidationError("package is too large to fingerprint")
+    return result
+
+
+def package_fingerprint(package: Any) -> str:
+    """SHA-256 of the canonical package; approvals are tied to this digest."""
+    return hashlib.sha256(_canonical(package).encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# G-1008, G-1009, G-1010 -- classification categories, labels, propagation
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ClassificationCategory:
+    name: str
+    rank: int
+    description: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "rank": self.rank, "description": self.description}
+
+
+class ClassificationRegistry:
+    """Ordered, owner-configurable categories; unknown labels fail closed.
+
+    The default vocabulary mirrors the sensitivity levels already used by
+    exports, but the owner may add, replace or remove categories and choose
+    which one is the restricted threshold.
+    """
+
+    def __init__(self, categories: Sequence[tuple[str, int, str]] | None = None,
+                 *, restricted_category: str = "restricted") -> None:
+        self._lock = threading.RLock()
+        self._categories: dict[str, ClassificationCategory] = {}
+        self._restricted = ""
+        with self._lock:
+            for name, rank, description in (categories if categories is not None
+                                            else DEFAULT_CATEGORIES):
+                self._register(name, rank, description, replace=False)
+            self.set_restricted_category(restricted_category)
+
+    @staticmethod
+    def normalize(value: object) -> str:
+        text = _text(value, "classification", limit=120).lower()
+        text = re.sub(r"[\s_]+", "-", text)
+        if text.startswith("tlp:"):
+            text = text[4:]
+        elif text.startswith("tlp-"):
+            text = text[4:]
+        return text.strip("-")
+
+    def _register(self, name: object, rank: object, description: object,
+                  *, replace: bool) -> ClassificationCategory:
+        label = self.normalize(name)
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", label):
+            raise ValidationError("invalid classification category name")
+        if isinstance(rank, bool) or not isinstance(rank, int) or not 0 <= rank <= 1000:
+            raise ValidationError("classification rank must be an integer from 0 to 1000")
+        detail = _text(description, "description", limit=MAX_TEXT_CHARS, required=False)
+        if label in self._categories and not replace:
+            raise ValidationError(f"classification '{label}' already exists")
+        if any(category.rank == rank and name != label
+               for name, category in self._categories.items()):
+            raise ValidationError("classification ranks must be unique")
+        category = ClassificationCategory(label, rank, detail)
+        self._categories[label] = category
+        return category
+
+    def register(self, name: object, rank: int, description: object = "",
+                 *, replace: bool = False) -> ClassificationCategory:
+        """Add (or replace) a category.  Ranks define the ordering."""
+        with self._lock:
+            return self._register(name, rank, description, replace=replace)
+
+    def remove(self, name: object) -> None:
+        label = self.normalize(name)
+        with self._lock:
+            if label not in self._categories:
+                raise ValidationError(f"unknown classification '{label}'")
+            if label == self._restricted:
+                raise ValidationError("cannot remove the restricted threshold category")
+            if len(self._categories) <= 1:
+                raise ValidationError("at least one classification is required")
+            del self._categories[label]
+
+    def has(self, name: object) -> bool:
+        return self.normalize(name) in self._categories
+
+    def rank(self, name: object, *, default: int | None = None) -> int:
+        label = self.normalize(name)
+        with self._lock:
+            category = self._categories.get(label)
+        if category is not None:
+            return category.rank
+        if default is not None:
+            return default
+        raise ValidationError(f"unknown classification '{label}'")
+
+    def set_restricted_category(self, name: object) -> None:
+        label = self.normalize(name)
+        with self._lock:
+            if label not in self._categories:
+                raise ValidationError(f"unknown classification '{label}'")
+            self._restricted = label
+
+    def restricted_category(self) -> str:
+        with self._lock:
+            return self._restricted
+
+    def is_restricted(self, name: object) -> bool:
+        """Unknown explicit labels are restricted; blank values are not."""
+        if name is None or (isinstance(name, str) and not name.strip()):
+            return False
+        label = self.normalize(name)
+        with self._lock:
+            category = self._categories.get(label)
+            return category is None or category.rank >= self._categories[self._restricted].rank
+
+    def strongest(self, labels: Iterable[object], *, default: str | None = None) -> str:
+        """Return the strictest label, treating unknown ones as restricted."""
+        with self._lock:
+            fallback = default if default and default in self._categories else (
+                min(self._categories.values(), key=lambda item: item.rank).name
+            )
+            base_rank = self._categories[fallback].rank
+            best, best_rank = fallback, base_rank
+            restricted_rank = self._categories[self._restricted].rank
+            for value in labels:
+                if value is None or isinstance(value, str) and not value.strip():
+                    continue
+                label = self.normalize(value)
+                category = self._categories.get(label)
+                if category is None:
+                    rank = restricted_rank + 1
+                    label = self._restricted
+                else:
+                    rank = category.rank
+                if rank > best_rank:
+                    best, best_rank = label, rank
+            return best
+
+    def as_dict(self) -> dict[str, Any]:
+        with self._lock:
+            categories = [item.as_dict() for item in
+                          sorted(self._categories.values(), key=lambda item: item.rank)]
+        return {"restricted": self._restricted, "categories": categories}
+
+
+@dataclass(frozen=True)
+class ClassificationLabel:
+    target_id: str
+    category: str
+    applied_by: str
+    at: float
+    reason: str
+    source: str = "manual"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "target_id": self.target_id, "category": self.category,
+            "applied_by": self.applied_by, "at": self.at,
+            "reason": self.reason, "source": self.source,
+        }
+
+
+class LabelRegistry:
+    """Classification labels attached to individual evidence or attachments."""
+
+    def __init__(self, classifications: ClassificationRegistry | None = None) -> None:
+        self.classifications = classifications or ClassificationRegistry()
+        self._labels: dict[str, list[ClassificationLabel]] = {}
+        self._lock = threading.RLock()
+
+    def apply(self, target_id: object, category: object, *, applied_by: object = "operator",
+              reason: object = "", source: object = "manual",
+              at: float | None = None) -> ClassificationLabel:
+        target = _identifier(target_id, "target_id")
+        label = self.classifications.normalize(category)
+        if not self.classifications.has(label):
+            raise ValidationError(f"unknown classification '{label}'")
+        record = ClassificationLabel(
+            target_id=target,
+            category=label,
+            applied_by=_text(applied_by, "applied_by", limit=120),
+            at=float(at) if at is not None else time.time(),
+            reason=_text(reason, "reason", limit=MAX_TEXT_CHARS, required=False),
+            source=_text(source, "source", limit=120),
+        )
+        with self._lock:
+            history = self._labels.setdefault(target, [])
+            history.append(record)
+            del history[:-MAX_LABELS_PER_TARGET]
+        return record
+
+    def current(self, target_id: object) -> ClassificationLabel | None:
+        with self._lock:
+            history = self._labels.get(_identifier(target_id, "target_id"))
+            return history[-1] if history else None
+
+    def category_for(self, target_id: object) -> str | None:
+        label = self.current(target_id)
+        return label.category if label else None
+
+    def history(self, target_id: object) -> list[dict[str, Any]]:
+        with self._lock:
+            return [item.as_dict() for item in
+                    self._labels.get(_identifier(target_id, "target_id"), [])]
+
+    def clear(self, target_id: object) -> None:
+        with self._lock:
+            self._labels.pop(_identifier(target_id, "target_id"), None)
+
+    def snapshot(self) -> dict[str, str]:
+        with self._lock:
+            return {target: history[-1].category for target, history in self._labels.items()
+                    if history}
+
+
+def classify_item(item: Any, *, labels: LabelRegistry | None = None,
+                  classifications: ClassificationRegistry | None = None) -> str:
+    """Classify one record from its own fields and any attached label.
+
+    A record cannot lower its classification with a self-declared flag: only
+    recognised classification keys and the operator's label registry count.
+    """
+    registry = classifications or (labels.classifications if labels else ClassificationRegistry())
+    found: list[object] = []
+    if isinstance(item, Mapping):
+        for key in CLASSIFICATION_KEYS:
+            if key in item and item[key] not in (None, ""):
+                found.append(item[key])
+        metadata = item.get("metadata")
+        if isinstance(metadata, Mapping):
+            for key in CLASSIFICATION_KEYS:
+                if key in metadata and metadata[key] not in (None, ""):
+                    found.append(metadata[key])
+        if labels is not None:
+            for key in TARGET_KEYS:
+                target = item.get(key)
+                if isinstance(target, str):
+                    label = labels.current(target)
+                    if label is not None:
+                        found.append(label.category)
+    elif isinstance(item, str) and labels is not None:
+        label = labels.current(item)
+        if label is not None:
+            found.append(label.category)
+    return registry.strongest(found, default="internal")
+
+
+def derive_classification(items: Iterable[Any], *, labels: LabelRegistry | None = None,
+                          classifications: ClassificationRegistry | None = None) -> str:
+    """G-1010: the strictest classification among all source items."""
+    registry = classifications or (labels.classifications if labels else ClassificationRegistry())
+    sources = list(items)
+    return registry.strongest(
+        [classify_item(item, labels=labels, classifications=registry) for item in sources],
+        default="internal",
+    )
+
+
+def apply_report_classification(report: Mapping[str, Any], items: Iterable[Any], *,
+                                labels: LabelRegistry | None = None,
+                                classifications: ClassificationRegistry | None = None) -> dict[str, Any]:
+    """Return a copy of ``report`` labelled with the derived classification."""
+    result = dict(report)
+    sources = list(items)
+    result["classification"] = derive_classification(sources, labels=labels,
+                                                     classifications=classifications)
+    result["classification_source"] = "derived"
+    result["classified_items"] = len(sources)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# G-1002, G-1003 -- masking of internal addresses and device identifiers
+# ---------------------------------------------------------------------------
+
+_IP_CANDIDATE = re.compile(r"(?<![0-9A-Za-z:])([0-9A-Fa-f:.]+)(?![0-9A-Za-z:])")
+_MAC = re.compile(
+    r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b"
+    r"|\b(?:[0-9A-Fa-f]{4}\.){3}[0-9A-Fa-f]{4}\b"
+)
+_UUID = re.compile(
+    r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b"
+)
+_DEVICE_NUMBER = re.compile(r"(?<!\d)(?:\d[ -]?){14}\d(?!\d)")
+_DEVICE_WORDS = frozenset({
+    "imei", "imsi", "iccid", "meid", "mac", "macaddr", "macaddress", "deviceid",
+    "serial", "serialnumber", "uuid", "udid", "androidid", "advertisingid",
+    "hardwareid", "serie", "dispositivo", "android", "advertising", "hardware",
+})
+
+
+def _is_internal_address(address: Any) -> bool:
+    return bool(
+        address.is_private or address.is_loopback or address.is_link_local
+        or address.is_unspecified or address.is_reserved
+    )
+
+
+def mask_internal_ips(value: object) -> str:
+    """G-1002: mask private/loopback/link-local IPs, keep public ones readable."""
+    text = value if isinstance(value, str) else str(value)
+
+    def replace(match: re.Match[str]) -> str:
+        candidate = match.group(0)
+        if "." not in candidate and ":" in candidate and candidate.count(":") < 2:
+            # A clock time such as "12:30", not an address.
+            return candidate
+        if "." not in candidate and ":" not in candidate:
+            return candidate
+        for end in range(len(candidate), 1, -1):
+            core = candidate[:end]
+            try:
+                address = ipaddress.ip_address(core)
+            except ValueError:
+                continue
+            if _is_internal_address(address):
+                return INTERNAL_IP_MASK + candidate[end:]
+            return candidate
+        return candidate
+
+    return _IP_CANDIDATE.sub(replace, text)
+
+
+def mask_internal_ips_in(data: Any) -> Any:
+    """Recursively mask internal IPs in text leaves of a report."""
+    if isinstance(data, Mapping):
+        return {key: mask_internal_ips_in(value) for key, value in data.items()}
+    if isinstance(data, list):
+        return [mask_internal_ips_in(value) for value in data]
+    if isinstance(data, tuple):
+        return tuple(mask_internal_ips_in(value) for value in data)
+    if isinstance(data, str):
+        return mask_internal_ips(data)
+    return data
+
+
+def is_device_field(name: object) -> bool:
+    """Whether a field name denotes a hardware/device identifier."""
+    tokens = set(re.split(r"[^a-z0-9]+", str(name).lower()))
+    if tokens & _DEVICE_WORDS:
+        return True
+    return "device" in tokens and "id" in tokens
+
+
+def mask_device_identifiers(value: object) -> str:
+    """G-1003: mask MAC, UUID and IMEI/IMSI-shaped numbers in text."""
+    text = value if isinstance(value, str) else str(value)
+    text = _UUID.sub(DEVICE_ID_MASK, text)
+    text = _MAC.sub(DEVICE_ID_MASK, text)
+    return _DEVICE_NUMBER.sub(DEVICE_ID_MASK, text)
+
+
+def mask_sensitive_text(value: object) -> str:
+    """Apply internal-IP and device-identifier masking to one text value."""
+    return mask_device_identifiers(mask_internal_ips(value))
+
+
+# ---------------------------------------------------------------------------
+# G-1005 -- case-scoped, one-way pseudonyms
+# ---------------------------------------------------------------------------
+
+class CaseTokenizer:
+    """Stable pseudonyms inside one case, unrelated across cases.
+
+    A fresh random key is created per case and is never persisted.  Tokens are
+    HMAC-SHA256 based: they cannot be reversed and two cases never share a
+    token for the same value.  Evicting a case (or restarting the process)
+    makes its old tokens irreproducible, which is intentional.
+    """
+
+    def __init__(self, *, max_cases: int = MAX_CASES) -> None:
+        if isinstance(max_cases, bool) or not isinstance(max_cases, int) or not 1 <= max_cases <= 4096:
+            raise ValidationError("max_cases must be an integer from 1 to 4096")
+        self._max_cases = max_cases
+        self._keys: OrderedDict[str, bytes] = OrderedDict()
+        self._lock = threading.RLock()
+
+    def _key(self, case_id: str) -> bytes:
+        with self._lock:
+            if case_id in self._keys:
+                self._keys.move_to_end(case_id)
+                return self._keys[case_id]
+            key = secrets.token_bytes(32)
+            self._keys[case_id] = key
+            while len(self._keys) > self._max_cases:
+                self._keys.popitem(last=False)
+            return key
+
+    def token(self, case_id: object, value: object, *, domain: object = "") -> str:
+        """A deterministic token for ``value`` within ``case_id`` only."""
+        case = _identifier(case_id, "case_id")
+        text = value if isinstance(value, str) else str(value)
+        if not text:
+            return ""
+        scope = _text(domain, "domain", limit=120, required=False)
+        message = f"{scope}\x00{text}".encode("utf-8")
+        digest = hmac.new(self._key(case), message, hashlib.sha256).hexdigest()
+        case_tag = hashlib.sha256(case.encode("utf-8")).hexdigest()[:8]
+        return f"{TOKEN_PREFIX}-{case_tag}-{digest[:20]}"
+
+    def forget_case(self, case_id: object) -> None:
+        with self._lock:
+            self._keys.pop(_identifier(case_id, "case_id"), None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._keys.clear()
+
+    def case_count(self) -> int:
+        with self._lock:
+            return len(self._keys)
+
+
+# ---------------------------------------------------------------------------
+# G-1001, G-1004, G-1005 -- field policy, personal-data detection, pseudonymise
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class FieldRule:
+    pattern: str
+    action: str
+    reason: str = ""
+    priority: int = 0
+    sequence: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"pattern": self.pattern, "action": self.action,
+                "reason": self.reason, "priority": self.priority}
+
+
+@dataclass(frozen=True)
+class FieldDecision:
+    action: str
+    pattern: str = ""
+    reason: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"action": self.action, "pattern": self.pattern, "reason": self.reason}
+
+
+class ExportPolicy:
+    """Per-field rules deciding whether a value may leave the machine.
+
+    Patterns match an exact path, a glob (``*``/``?``) or a bare field name at
+    any depth.  Deny wins over mask, mask over tokenize, tokenize over allow
+    when equally specific rules collide.
+    """
+
+    def __init__(self, *, default_action: str = "allow") -> None:
+        if default_action not in ACTIONS:
+            raise ValidationError("default_action must be allow, deny, mask or tokenize")
+        self.default_action = default_action
+        self._rules: list[FieldRule] = []
+        self._sequence = 0
+        self._lock = threading.RLock()
+
+    def add_rule(self, pattern: object, action: str, *, reason: object = "",
+                 priority: int = 0) -> FieldRule:
+        text = _text(pattern, "pattern", limit=200).lstrip("$")
+        if not re.fullmatch(r"[A-Za-z0-9_.?*\[\]\-]+", text):
+            raise ValidationError("field pattern contains unsupported characters")
+        if action not in ACTIONS:
+            raise ValidationError("action must be allow, deny, mask or tokenize")
+        if isinstance(priority, bool) or not isinstance(priority, int) or not -100 <= priority <= 100:
+            raise ValidationError("priority must be an integer from -100 to 100")
+        with self._lock:
+            if len(self._rules) >= MAX_RULES:
+                raise ValidationError("too many field rules")
+            self._sequence += 1
+            rule = FieldRule(text, action,
+                             _text(reason, "reason", limit=MAX_TEXT_CHARS, required=False),
+                             priority, self._sequence)
+            self._rules.append(rule)
+            return rule
+
+    def remove_rule(self, pattern: object) -> None:
+        text = _text(pattern, "pattern", limit=200)
+        with self._lock:
+            self._rules = [rule for rule in self._rules if rule.pattern != text]
+
+    def rules(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [rule.as_dict() for rule in sorted(self._rules, key=lambda r: r.sequence)]
+
+    def decision(self, path: object) -> FieldDecision:
+        text = str(path)
+        segments = set(_path_segments(text))
+        best: tuple[tuple[int, int, int, int], FieldRule] | None = None
+        with self._lock:
+            rules = list(self._rules)
+        for rule in rules:
+            if rule.pattern == text:
+                specificity = 1000
+            elif "*" in rule.pattern or "?" in rule.pattern:
+                if not fnmatch.fnmatchcase(text, rule.pattern):
+                    continue
+                specificity = 800
+            elif "." not in rule.pattern and rule.pattern in segments:
+                specificity = 600
+            else:
+                continue
+            score = (specificity, rule.priority, _ACTION_RANK[rule.action], rule.sequence)
+            if best is None or score > best[0]:
+                best = (score, rule)
+        if best is None:
+            return FieldDecision(self.default_action)
+        rule = best[1]
+        return FieldDecision(rule.action, rule.pattern, rule.reason)
+
+    def apply(self, data: Any, *, case_id: object | None = None,
+              tokenizer: CaseTokenizer | None = None,
+              mask_internal_ip: bool = True, mask_device_id: bool = True
+              ) -> tuple[Any, list[dict[str, Any]]]:
+        """Return ``(filtered_copy, decisions)``; never mutate ``data``."""
+        decisions: list[dict[str, Any]] = []
+
+        def leaf(value: Any, path: str, name: str, decision: FieldDecision) -> Any:
+            entry = decision.as_dict()
+            entry["field"] = path
+            decisions.append(entry)
+            if decision.action == "deny":
+                return REMOVED_MASK
+            if decision.action == "mask":
+                return VALUE_MASK
+            if decision.action == "tokenize":
+                if tokenizer is None or case_id is None:
+                    raise ValidationError("tokenize requires a case_id and a tokenizer")
+                return tokenizer.token(case_id, value, domain=name or path)
+            if case_id is not None and not decision.pattern and isinstance(value, str):
+                # G-1005: unknown identifier-shaped values are pseudonymised
+                # only when the caller supplied a case and no explicit rule.
+                category, _ = detect_category(name, value) or (None, False)
+                if category in ("email", "phone", "document", "account-identifier"):
+                    return tokenizer.token(case_id, value, domain=name or path) if tokenizer else VALUE_MASK
+            if decision.pattern:
+                return value
+            if is_device_field(name):
+                return DEVICE_ID_MASK
+            if not isinstance(value, str):
+                return value
+            result = value
+            if mask_internal_ip:
+                result = mask_internal_ips(result)
+            if mask_device_id:
+                result = mask_device_identifiers(result)
+            return result
+
+        def transform(node: Any, path: str) -> Any:
+            if isinstance(node, Mapping):
+                output: dict[str, Any] = {}
+                for key, value in node.items():
+                    name = str(key)
+                    child = f"{path}.{name}" if path else name
+                    if isinstance(value, (Mapping, list, tuple)):
+                        output[key] = transform(value, child)
+                    else:
+                        decision = self.decision(child)
+                        if decision.action == "deny":
+                            decisions.append({**decision.as_dict(), "field": child})
+                            continue
+                        output[key] = leaf(value, child, name, decision)
+                return output
+            if isinstance(node, (list, tuple)):
+                output_list: list[Any] = []
+                for index, value in enumerate(node):
+                    child = f"{path}[{index}]"
+                    if isinstance(value, (Mapping, list, tuple)):
+                        output_list.append(transform(value, child))
+                    else:
+                        output_list.append(leaf(value, child, path, self.decision(child)))
+                return output_list
+            return leaf(node, path or "value", "", self.decision(path or "value"))
+
+        return transform(data, ""), decisions
+
+
+@dataclass(frozen=True)
+class PersonalDataFinding:
+    field_path: str
+    category: str
+    sensitive: bool
+    length: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "field": self.field_path, "category": self.category,
+            "sensitive": self.sensitive, "length": self.length,
+        }
+
+
+_PERSONAL_KEYS: dict[str, tuple[str, bool]] = {
+    "email": ("email", True), "emailaddress": ("email", True),
+    "phone": ("phone", True), "telefone": ("phone", True), "celular": ("phone", True),
+    "cpf": ("document", True), "cnpj": ("document", True), "rg": ("document", True),
+    "passport": ("document", True), "name": ("person-name", True),
+    "fullname": ("person-name", True), "nome": ("person-name", True),
+    "address": ("location", True), "endereco": ("location", True),
+    "birthdate": ("person-name", True), "datanascimento": ("person-name", True),
+    "username": ("account-identifier", True), "usuario": ("account-identifier", True),
+    "ip": ("network-identifier", False), "ipaddress": ("network-identifier", False),
+    "srcip": ("network-identifier", False), "dstip": ("network-identifier", False),
+    "device": ("device-identifier", True), "dispositivo": ("device-identifier", True),
+}
+_EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
+_PHONE = re.compile(r"(?<!\d)(?:\+?55[\s.-]*)?\(?\d{2}\)?[\s.-]*\d{4,5}[\s.-]*\d{4}(?!\d)")
+_CPF = re.compile(r"(?<!\d)\d{3}\.\d{3}\.\d{3}-\d{2}(?!\d)")
+_CNPJ = re.compile(r"(?<!\d)\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}(?!\d)")
+_SECRET_WORDS = frozenset({
+    "apikey", "apikeyid", "authorization", "token", "accesstoken", "refreshtoken",
+    "clientsecret", "password", "passwd", "secret", "cookie", "sessionid",
+})
+
+
+def detect_category(field_name: object, value: object) -> tuple[str, bool] | None:
+    """Detect *shapes* locally; no validation, lookup or enrichment is done."""
+    key = re.sub(r"[^a-z0-9]", "", str(field_name).lower())
+    if key in _PERSONAL_KEYS:
+        return _PERSONAL_KEYS[key]
+    if is_device_field(field_name):
+        return "device-identifier", True
+    if not isinstance(value, str) or len(value) > MAX_STRING_CHARS:
+        return None
+    if _EMAIL.search(value):
+        return "email", True
+    if _CPF.search(value) or _CNPJ.search(value):
+        return "document", True
+    if _PHONE.search(value):
+        return "phone", True
+    if _UUID.search(value) or _MAC.search(value) or _DEVICE_NUMBER.search(value):
+        return "device-identifier", True
+    for candidate in _IP_CANDIDATE.findall(value):
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        return "network-identifier", False
+    return None
+
+
+def is_secret_field(name: object) -> bool:
+    """Whether a field name denotes a credential that must never be previewed."""
+    return re.sub(r"[^a-z0-9]", "", str(name).lower()) in _SECRET_WORDS
+
+
+def scan_personal_data(data: Any) -> list[PersonalDataFinding]:
+    """G-1004: list possibly personal fields without exposing their values."""
+    findings: dict[tuple[str, str], PersonalDataFinding] = {}
+    for path, name, value in _walk(data):
+        if len(path) > MAX_TEXT_CHARS:
+            continue
+        detected = detect_category(name, value)
+        if detected is None:
+            continue
+        category, sensitive = detected
+        finding = PersonalDataFinding(path, category, sensitive, len(str(value)))
+        findings.setdefault((path, category), finding)
+    return [findings[key] for key in sorted(findings)]
+
+
+def personal_data_report(data: Any, *, case_id: object = "",
+                         classification: str = "internal",
+                         restricted_classification: bool = False,
+                         findings: Sequence[PersonalDataFinding] | None = None) -> dict[str, Any]:
+    """G-1006: a pre-export inventory of personal data; contains no raw values."""
+    items = list(findings) if findings is not None else scan_personal_data(data)
+    by_category: dict[str, int] = {}
+    for finding in items:
+        by_category[finding.category] = by_category.get(finding.category, 0) + 1
+    sensitive = sum(1 for finding in items if finding.sensitive)
+    needs_review = sensitive > 0 or bool(restricted_classification)
+    return {
+        "generated_at": time.time(),
+        "fingerprint": package_fingerprint(data),
+        "case_id": _text(case_id, "case_id", limit=MAX_ID_CHARS, required=False),
+        "classification": classification,
+        "finding_count": len(items),
+        "sensitive_count": sensitive,
+        "by_category": dict(sorted(by_category.items())),
+        "paths": [finding.field_path for finding in items[:MAX_REPORT_PATHS]],
+        "review_required": needs_review,
+        "recommendation": "review" if needs_review else "allow",
+        "contains_raw_values": False,
+    }
+
+
+def pseudonymize(data: Any, case_id: object, tokenizer: CaseTokenizer) -> Any:
+    """G-1005: replace identifier-shaped leaves with case-local tokens."""
+    _identifier(case_id, "case_id")
+
+    def transform(node: Any, prefix: str = "") -> Any:
+        if isinstance(node, Mapping):
+            result: dict[str, Any] = {}
+            for key, value in node.items():
+                name = str(key)
+                path = f"{prefix}.{name}" if prefix else name
+                if isinstance(value, (Mapping, list, tuple)):
+                    result[key] = transform(value, path)
+                else:
+                    detected = detect_category(name, value)
+                    result[key] = (tokenizer.token(case_id, value, domain=name or path)
+                                   if detected and detected[1] else value)
+            return result
+        if isinstance(node, list):
+            return [transform(value, f"{prefix}[{index}]") for index, value in enumerate(node)]
+        if isinstance(node, tuple):
+            return tuple(transform(value, f"{prefix}[{index}]") for index, value in enumerate(node))
+        detected = detect_category("", node)
+        return tokenizer.token(case_id, node, domain=prefix or "value") if detected and detected[1] else node
+
+    return transform(data)
+
+
+# ---------------------------------------------------------------------------
+# G-1007 -- mandatory review for sensitive exports
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ReviewRecord:
+    fingerprint: str
+    case_id: str
+    reviewer: str
+    decision: str
+    note: str
+    at: float
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "fingerprint": self.fingerprint, "case_id": self.case_id,
+            "reviewer": self.reviewer, "decision": self.decision,
+            "note": self.note, "at": self.at,
+        }
+
+
+class ReviewRegistry:
+    """Approvals are bound to the exact package fingerprint and case."""
+
+    def __init__(self, *, max_records: int = MAX_APPROVALS) -> None:
+        if isinstance(max_records, bool) or not isinstance(max_records, int) or not 1 <= max_records <= 10000:
+            raise ValidationError("max_records must be an integer from 1 to 10000")
+        self._max_records = max_records
+        self._records: list[ReviewRecord] = []
+        self._lock = threading.RLock()
+
+    def approve(self, package: Any, *, reviewer: object, case_id: object = "",
+                note: object = "", decision: str = "approved",
+                at: float | None = None) -> ReviewRecord:
+        if decision not in ("approved", "rejected"):
+            raise ValidationError("decision must be approved or rejected")
+        record = ReviewRecord(
+            fingerprint=package_fingerprint(package),
+            case_id=_text(case_id, "case_id", limit=MAX_ID_CHARS, required=False),
+            reviewer=_text(reviewer, "reviewer", limit=120),
+            decision=decision,
+            note=_text(note, "note", limit=MAX_TEXT_CHARS, required=False),
+            at=float(at) if at is not None else time.time(),
+        )
+        with self._lock:
+            self._records.append(record)
+            del self._records[:-self._max_records]
+        return record
+
+    def reject(self, package: Any, *, reviewer: object, case_id: object = "",
+               note: object = "") -> ReviewRecord:
+        return self.approve(package, reviewer=reviewer, case_id=case_id, note=note,
+                            decision="rejected")
+
+    def assert_export_allowed(self, package: Any, *, case_id: object = "",
+                              report: Mapping[str, Any] | None = None) -> None:
+        """Raise :class:`ReviewRequiredError` if a sensitive export is unsigned."""
+        review = dict(report) if report is not None else personal_data_report(
+            package, case_id=case_id)
+        if not review.get("review_required", False):
+            return
+        fingerprint = str(review.get("fingerprint") or package_fingerprint(package))
+        case = _text(case_id, "case_id", limit=MAX_ID_CHARS, required=False)
+        with self._lock:
+            allowed = any(record.fingerprint == fingerprint and record.case_id == case
+                          and record.decision == "approved"
+                          for record in reversed(self._records))
+        if not allowed:
+            raise ReviewRequiredError(
+                "exportação de dados sensíveis exige revisão explícita e aprovada"
+            )
+
+    def approvals(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [record.as_dict() for record in self._records]
+
+    def revoke(self, package: Any, *, case_id: object = "") -> None:
+        fingerprint = package_fingerprint(package)
+        case = _text(case_id, "case_id", limit=MAX_ID_CHARS, required=False)
+        with self._lock:
+            self._records = [record for record in self._records
+                             if not (record.fingerprint == fingerprint and record.case_id == case)]
+
+    def reset(self) -> None:
+        with self._lock:
+            self._records.clear()
+
+
+# ---------------------------------------------------------------------------
+# G-1012 -- workspace-scoped API domain allowlist
+# ---------------------------------------------------------------------------
+
+_HOST_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def normalize_host(target: object) -> str:
+    """Extract a comparable host name from a URL or host, never a payload."""
+    text = _text(target, "target", limit=MAX_TEXT_CHARS).lower()
+    if "://" in text:
+        text = urlsplit(text).hostname or ""
+    if "@" in text:
+        text = text.rsplit("@", 1)[1]
+    if text.startswith("[") and "]" in text:  # bracketed IPv6
+        text = text[1:text.index("]")]
+    elif text.count(":") == 1:  # host:port
+        text = text.split(":", 1)[0]
+    text = text.strip(".").strip()
+    wildcard = text.startswith("*.")
+    if wildcard:
+        text = text[2:]
+    if not text or len(text) > 253:
+        raise ValidationError("invalid destination host")
+    if ":" not in text:  # an IPv6 literal is already valid text
+        try:
+            text = text.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ValidationError("invalid destination host") from exc
+        if not all(_HOST_LABEL.fullmatch(part) for part in text.split(".")):
+            raise ValidationError("invalid destination host")
+    return ("*." + text) if wildcard else text
+
+
+class DomainAllowlist:
+    """Fail-closed domain allowlist, one independent set per workspace."""
+
+    def __init__(self, *, default_allow: bool = False) -> None:
+        self._default_allow = bool(default_allow)
+        self._workspaces: dict[str, frozenset[str]] = {}
+        self._lock = threading.RLock()
+
+    def set(self, workspace_id: object, domains: Iterable[object]) -> frozenset[str]:
+        workspace = _identifier(workspace_id, "workspace_id")
+        hosts = frozenset(normalize_host(item) for item in domains)
+        with self._lock:
+            self._workspaces[workspace] = hosts
+            return hosts
+
+    def add(self, workspace_id: object, domain: object) -> None:
+        workspace = _identifier(workspace_id, "workspace_id")
+        host = normalize_host(domain)
+        with self._lock:
+            current = set(self._workspaces.get(workspace, ())) if self._workspaces.get(workspace) is not None else set()
+            current.add(host)
+            self._workspaces[workspace] = frozenset(current)
+
+    def remove(self, workspace_id: object, domain: object) -> None:
+        workspace = _identifier(workspace_id, "workspace_id")
+        host = normalize_host(domain)
+        with self._lock:
+            current = set(self._workspaces.get(workspace, ()))
+            current.discard(host)
+            self._workspaces[workspace] = frozenset(current)
+
+    def clear(self, workspace_id: object) -> None:
+        self._workspaces.pop(_identifier(workspace_id, "workspace_id"), None)
+
+    def get(self, workspace_id: object) -> tuple[str, ...]:
+        with self._lock:
+            hosts = self._workspaces.get(_identifier(workspace_id, "workspace_id"))
+            return tuple(sorted(hosts)) if hosts is not None else ()
+
+    def configured(self, workspace_id: object) -> bool:
+        with self._lock:
+            return _identifier(workspace_id, "workspace_id") in self._workspaces
+
+    def allows(self, workspace_id: object, target: object) -> bool:
+        workspace = _identifier(workspace_id, "workspace_id")
+        host = normalize_host(target)
+        with self._lock:
+            hosts = self._workspaces.get(workspace)
+            if hosts is None:
+                return self._default_allow
+        for entry in hosts:
+            if entry.startswith("*."):
+                suffix = entry[1:]  # includes the dot: ".example.com"
+                if host.endswith(suffix) and host != suffix[1:]:
+                    return True
+            elif host == entry:
+                return True
+        return False
+
+    def assert_allowed(self, workspace_id: object, target: object) -> None:
+        if not self.allows(workspace_id, target):
+            raise DomainNotAllowedError(
+                f"domínio não autorizado para este workspace: {normalize_host(target)}"
+            )
+
+    def snapshot(self) -> dict[str, list[str]]:
+        with self._lock:
+            return {workspace: sorted(hosts)
+                    for workspace, hosts in sorted(self._workspaces.items())}
+
+
+# ---------------------------------------------------------------------------
+# G-1011, G-1014, G-1013 -- connector guards and payload preview
+# ---------------------------------------------------------------------------
+
+def _connector_id(value: object) -> str:
+    """A connector name, with ``*`` reserved for the wildcard switch."""
+    text = _text(value, "connector_id", limit=MAX_ID_CHARS)
+    return text if text == "*" else _identifier(text, "connector_id")
+
+
+class ConnectorControl:
+    """Per-investigation connector switches and restricted-data blocking."""
+
+    def __init__(self, classifications: ClassificationRegistry | None = None,
+                 labels: LabelRegistry | None = None) -> None:
+        self.classifications = classifications or (labels.classifications if labels else ClassificationRegistry())
+        self.labels = labels or LabelRegistry(self.classifications)
+        self._switches: dict[tuple[str, str], bool] = {}
+        self._off: set[str] = set()
+        self._lock = threading.RLock()
+
+    def disable(self, investigation_id: object, connector_id: object = "*") -> None:
+        case = _identifier(investigation_id, "investigation_id")
+        connector = _connector_id(connector_id)
+        with self._lock:
+            self._switches[(case, connector)] = False
+
+    def enable(self, investigation_id: object, connector_id: object = "*") -> None:
+        case = _identifier(investigation_id, "investigation_id")
+        connector = _connector_id(connector_id)
+        with self._lock:
+            self._switches[(case, connector)] = True
+
+    def disable_all(self, investigation_id: object) -> None:
+        with self._lock:
+            self._off.add(_identifier(investigation_id, "investigation_id"))
+
+    def enable_all(self, investigation_id: object) -> None:
+        case = _identifier(investigation_id, "investigation_id")
+        with self._lock:
+            self._off.discard(case)
+            for key in [key for key in self._switches if key[0] == case]:
+                del self._switches[key]
+
+    def is_enabled(self, investigation_id: object, connector_id: object) -> bool:
+        case = _identifier(investigation_id, "investigation_id")
+        connector = _connector_id(connector_id)
+        with self._lock:
+            if case in self._off:
+                return False
+            if (case, connector) in self._switches:
+                return self._switches[(case, connector)]
+            if (case, "*") in self._switches:
+                return self._switches[(case, "*")]
+            return True
+
+    def assert_enabled(self, investigation_id: object, connector_id: object) -> None:
+        if not self.is_enabled(investigation_id, connector_id):
+            raise ConnectorDisabledError(
+                f"conector {connector_id} desativado para a investigação {investigation_id}"
+            )
+
+    def restricted_targets(self, items: Iterable[Any]) -> list[tuple[int, str]]:
+        restricted: list[tuple[int, str]] = []
+        for index, item in enumerate(items):
+            category = classify_item(item, labels=self.labels,
+                                     classifications=self.classifications)
+            if self.classifications.is_restricted(category):
+                restricted.append((index, category))
+        return restricted
+
+    def assert_no_restricted(self, items: Iterable[Any]) -> None:
+        """G-1011: never hand restricted records to an external connector."""
+        found = self.restricted_targets(items)
+        if found:
+            raise RestrictedDataError(
+                f"{len(found)} registro(s) restrito(s) não podem ser enviados a conectores externos"
+            )
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "disabled_investigations": sorted(self._off),
+                "switches": [
+                    {"investigation_id": case, "connector_id": connector, "enabled": enabled}
+                    for (case, connector), enabled in sorted(self._switches.items())
+                ],
+            }
+
+
+@dataclass(frozen=True)
+class PreviewField:
+    field: str
+    type: str
+    shown: str
+    sensitive: bool
+    action: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "field": self.field, "type": self.type, "shown": self.shown,
+            "sensitive": self.sensitive, "action": self.action,
+        }
+
+
+def _preview_value(value: object) -> str:
+    if value is None:
+        return "null"
+    text = value if isinstance(value, str) else str(value)
+    if len(text) > PREVIEW_VALUE_CHARS:
+        return f"{text[:PREVIEW_VALUE_CHARS]}… ({len(text)} chars)"
+    return text
+
+
+def build_payload_preview(
+    connector: object,
+    fields: Mapping[str, Any],
+    *,
+    workspace_id: object = "",
+    target_host: object = "",
+    purpose: object = "",
+    policy: ExportPolicy | None = None,
+    tokenizer: CaseTokenizer | None = None,
+    case_id: object = "",
+    allowlist: DomainAllowlist | None = None,
+    control: ConnectorControl | None = None,
+    investigation_id: object = "",
+) -> dict[str, Any]:
+    """G-1013: describe every field a connector would receive, sending nothing."""
+    connector_id = _identifier(connector, "connector")
+    case_text = _text(case_id, "case_id", limit=MAX_ID_CHARS, required=False)
+    investigation = _text(investigation_id, "investigation_id", limit=MAX_ID_CHARS,
+                          required=False)
+    entries: list[dict[str, Any]] = []
+    restricted = control.restricted_targets([fields]) if control is not None else []
+    for path, name, value in _walk(fields):
+        detected = detect_category(name, value)
+        sensitive = bool(detected and detected[1])
+        if is_secret_field(name):
+            entry = PreviewField(path, type(value).__name__, SECRET_MASK, True, "hidden")
+        else:
+            decision = policy.decision(path) if policy is not None else FieldDecision("allow")
+            if decision.action == "deny":
+                entry = PreviewField(path, type(value).__name__, REMOVED_MASK,
+                                     sensitive, "withhold")
+            elif decision.action == "mask":
+                entry = PreviewField(path, type(value).__name__, VALUE_MASK,
+                                     sensitive, "masked")
+            elif decision.action == "tokenize":
+                shown = (tokenizer.token(case_text, value, domain=name or path)
+                         if tokenizer is not None and case_text else VALUE_MASK)
+                entry = PreviewField(path, type(value).__name__, shown, sensitive, "tokenized")
+            elif sensitive:
+                entry = PreviewField(path, type(value).__name__, VALUE_MASK, True, "masked")
+            else:
+                entry = PreviewField(path, type(value).__name__, _preview_value(value),
+                                     False, "send")
+        entries.append(entry.as_dict())
+    workspace = _text(workspace_id, "workspace_id", limit=MAX_ID_CHARS, required=False)
+    host_text = _text(target_host, "target_host", limit=MAX_TEXT_CHARS, required=False)
+    domain_allowed = (allowlist.allows(workspace, host_text)
+                      if allowlist is not None and host_text and workspace else None)
+    enabled = (control.is_enabled(investigation, connector_id)
+               if control is not None and investigation else None)
+    return {
+        "connector": connector_id,
+        "destination": normalize_host(host_text) if host_text else "",
+        "domain_allowed": domain_allowed,
+        "connector_enabled": enabled,
+        "purpose": _text(purpose, "purpose", limit=MAX_TEXT_CHARS, required=False),
+        "fields": entries,
+        "field_count": len(entries),
+        "contains_restricted_data": bool(restricted),
+        "review_required": any(item["sensitive"] for item in entries),
+        "preview_sent_nothing": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# G-1015 -- the privacy policy in force at collection time
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PrivacyPolicySnapshot:
+    collection_id: str
+    investigation_id: str
+    version: str
+    digest: str
+    recorded_at: float
+    source: str
+    note: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "collection_id": self.collection_id,
+            "investigation_id": self.investigation_id,
+            "version": self.version, "digest": self.digest,
+            "recorded_at": self.recorded_at, "source": self.source,
+            "note": self.note,
+        }
+
+
+class PrivacyPolicyLedger:
+    """Immutable snapshots; the policy text itself is not retained."""
+
+    def __init__(self) -> None:
+        self._records: dict[str, PrivacyPolicySnapshot] = {}
+        self._lock = threading.RLock()
+
+    def record(self, collection_id: object, *, version: object, text: object,
+               investigation_id: object = "", source: object = "operator",
+               note: object = "", at: float | None = None) -> PrivacyPolicySnapshot:
+        collection = _identifier(collection_id, "collection_id")
+        version_text = _text(version, "version", limit=120)
+        policy_text = _text(text, "text", limit=MAX_TEXT_CHARS)
+        snapshot = PrivacyPolicySnapshot(
+            collection_id=collection,
+            investigation_id=_text(investigation_id, "investigation_id",
+                                   limit=MAX_ID_CHARS, required=False),
+            version=version_text,
+            digest=hashlib.sha256(policy_text.encode("utf-8")).hexdigest(),
+            recorded_at=float(at) if at is not None else time.time(),
+            source=_text(source, "source", limit=120),
+            note=_text(note, "note", limit=MAX_TEXT_CHARS, required=False),
+        )
+        with self._lock:
+            self._records[collection] = snapshot
+        return snapshot
+
+    def snapshot(self, collection_id: object) -> PrivacyPolicySnapshot | None:
+        with self._lock:
+            return self._records.get(_identifier(collection_id, "collection_id"))
+
+    def verify(self, collection_id: object, text: object) -> bool:
+        snapshot = self.snapshot(collection_id)
+        if snapshot is None:
+            return False
+        candidate = _text(text, "text", limit=MAX_TEXT_CHARS)
+        return hmac.compare_digest(
+            snapshot.digest, hashlib.sha256(candidate.encode("utf-8")).hexdigest()
+        )
+
+    def for_investigation(self, investigation_id: object) -> list[dict[str, Any]]:
+        case = _text(investigation_id, "investigation_id", limit=MAX_ID_CHARS, required=False)
+        with self._lock:
+            records = [item for item in self._records.values()
+                       if item.investigation_id == case]
+        return [item.as_dict() for item in sorted(records, key=lambda item: (item.recorded_at,
+                                                                             item.collection_id))]
+
+    def snapshot_all(self) -> list[dict[str, Any]]:
+        with self._lock:
+            records = sorted(self._records.values(), key=lambda item: item.collection_id)
+        return [item.as_dict() for item in records]
+
+
+# ---------------------------------------------------------------------------
+# G-1016 -- data protection impact assessment for a new connector
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ImpactAssessment:
+    connector: str
+    purpose: str
+    categories: tuple[str, ...]
+    destinations: tuple[str, ...]
+    risks: tuple[str, ...]
+    mitigations: tuple[str, ...]
+    score: int
+    recommendation: str
+    generated_at: float
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "connector": self.connector, "purpose": self.purpose,
+            "categories": list(self.categories), "destinations": list(self.destinations),
+            "risks": list(self.risks), "mitigations": list(self.mitigations),
+            "score": self.score, "recommendation": self.recommendation,
+            "generated_at": self.generated_at,
+        }
+
+
+_BASE_MITIGATIONS = (
+    "Documentar a finalidade de tratamento separadamente da consulta técnica.",
+    "Aplicar política por campo antes de qualquer envio.",
+    "Registrar a política de privacidade vigente no momento da coleta.",
+    "Revisar explicitamente exportações que contenham dados sensíveis.",
+)
+
+
+def assess_connector_impact(
+    connector: object,
+    *,
+    purpose: object,
+    data_categories: Iterable[object] = (),
+    destinations: Iterable[object] = (),
+    restricted_data: bool = False,
+    retention_days: int | None = None,
+    allowlist: DomainAllowlist | None = None,
+    workspace_id: object = "",
+    at: float | None = None,
+) -> ImpactAssessment:
+    """G-1016: a local, deterministic assessment; performs no research."""
+    name = _identifier(connector, "connector")
+    reason = _text(purpose, "purpose", limit=MAX_TEXT_CHARS)
+    categories = tuple(sorted({_text(item, "data_category", limit=120)
+                               for item in data_categories}))
+    hosts = tuple(sorted({normalize_host(item) for item in destinations}))
+    if retention_days is not None and (
+        isinstance(retention_days, bool) or not isinstance(retention_days, int)
+        or not 0 <= retention_days <= 36500
+    ):
+        raise ValidationError("retention_days must be an integer from 0 to 36500")
+
+    risks: list[str] = []
+    mitigations: list[str] = list(_BASE_MITIGATIONS)
+    score = 0
+    blocked = False
+    if restricted_data:
+        risks.append("Dados restritos foram declarados como entrada do conector.")
+        mitigations.append("Bloquear dados restritos antes de qualquer chamada externa.")
+        score += 50
+        blocked = True
+    if not hosts:
+        risks.append("Nenhum destino externo foi declarado.")
+        score += 20
+    if allowlist is not None:
+        workspace = _text(workspace_id, "workspace_id", limit=MAX_ID_CHARS, required=False)
+        for host in hosts:
+            if not allowlist.allows(workspace, host):
+                risks.append(f"Destino fora da allowlist: {host}")
+                score += 30
+                blocked = True
+    sensitive_categories = {item.lower() for item in categories} & {
+        "email", "phone", "document", "person", "personal", "location", "device"
+    }
+    if sensitive_categories:
+        risks.append("Categorias potencialmente pessoais foram declaradas.")
+        mitigations.append("Mascarar ou tokenizar identificadores antes do envio.")
+        score += 45
+    if retention_days is None:
+        risks.append("Prazo de retenção não foi definido.")
+        mitigations.append("Definir prazo de retenção para este conector.")
+        score += 15
+    elif retention_days > 365:
+        risks.append("Prazo de retenção superior a um ano.")
+        score += 10
+    if not categories:
+        risks.append("Não foi declarado quais categorias de dados serão enviadas.")
+        mitigations.append("Listar explicitamente as categorias enviadas.")
+        score += 10
+    if blocked:
+        recommendation = "block"
+    elif score >= 40:
+        recommendation = "review"
+    else:
+        recommendation = "approve"
+    return ImpactAssessment(
+        connector=name, purpose=reason, categories=categories, destinations=hosts,
+        risks=tuple(risks), mitigations=tuple(dict.fromkeys(mitigations)),
+        score=min(score, 100), recommendation=recommendation,
+        generated_at=float(at) if at is not None else time.time(),
+    )
+
+
+class ImpactLedger:
+    """Stored impact assessments, newest last, per connector."""
+
+    def __init__(self) -> None:
+        self._records: dict[str, list[ImpactAssessment]] = {}
+        self._lock = threading.RLock()
+
+    def record(self, assessment: ImpactAssessment) -> ImpactAssessment:
+        if not isinstance(assessment, ImpactAssessment):
+            raise ValidationError("assessment must be an ImpactAssessment")
+        with self._lock:
+            self._records.setdefault(assessment.connector, []).append(assessment)
+        return assessment
+
+    def latest(self, connector: object) -> ImpactAssessment | None:
+        with self._lock:
+            history = self._records.get(_identifier(connector, "connector"), [])
+            return history[-1] if history else None
+
+    def history(self, connector: object) -> list[dict[str, Any]]:
+        with self._lock:
+            return [item.as_dict() for item in
+                    self._records.get(_identifier(connector, "connector"), [])]
+
+    def snapshot(self) -> dict[str, list[dict[str, Any]]]:
+        with self._lock:
+            return {connector: [item.as_dict() for item in history]
+                    for connector, history in sorted(self._records.items())}
+
+
+# ---------------------------------------------------------------------------
+# G-1017 -- processing purpose documented apart from the technical query
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ProcessingPurpose:
+    query_id: str
+    purpose: str
+    technical_description: str
+    investigation_id: str
+    legal_basis: str
+    operator: str
+    created_at: float
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "query_id": self.query_id, "purpose": self.purpose,
+            "technical_description": self.technical_description,
+            "investigation_id": self.investigation_id, "legal_basis": self.legal_basis,
+            "operator": self.operator, "created_at": self.created_at,
+        }
+
+
+class PurposeLedger:
+    """Require a stated purpose distinct from the query's technical recipe."""
+
+    def __init__(self) -> None:
+        self._records: dict[str, ProcessingPurpose] = {}
+        self._lock = threading.RLock()
+
+    def document(self, query_id: object, *, purpose: object,
+                 technical_description: object, investigation_id: object = "",
+                 legal_basis: object = "", operator: object = "operator",
+                 at: float | None = None) -> ProcessingPurpose:
+        identifier = _identifier(query_id, "query_id")
+        reason = _text(purpose, "purpose", limit=MAX_TEXT_CHARS)
+        technique = _text(technical_description, "technical_description",
+                          limit=MAX_TEXT_CHARS)
+        if len(reason) < 8:
+            raise ValidationError("purpose must describe why the data is processed")
+        if len(technique) < 4:
+            raise ValidationError("technical_description must describe how the query works")
+        if reason.lower() == technique.lower():
+            raise ValidationError("purpose and technical_description must be different")
+        record = ProcessingPurpose(
+            query_id=identifier, purpose=reason, technical_description=technique,
+            investigation_id=_text(investigation_id, "investigation_id",
+                                   limit=MAX_ID_CHARS, required=False),
+            legal_basis=_text(legal_basis, "legal_basis", limit=MAX_TEXT_CHARS, required=False),
+            operator=_text(operator, "operator", limit=120),
+            created_at=float(at) if at is not None else time.time(),
+        )
+        with self._lock:
+            self._records[identifier] = record
+        return record
+
+    def get(self, query_id: object) -> ProcessingPurpose | None:
+        with self._lock:
+            return self._records.get(_identifier(query_id, "query_id"))
+
+    def for_investigation(self, investigation_id: object) -> list[dict[str, Any]]:
+        case = _text(investigation_id, "investigation_id", limit=MAX_ID_CHARS, required=False)
+        with self._lock:
+            records = [item for item in self._records.values()
+                       if item.investigation_id == case]
+        return [item.as_dict() for item in sorted(records, key=lambda item: (item.created_at,
+                                                                             item.query_id))]
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        with self._lock:
+            records = sorted(self._records.values(), key=lambda item: item.query_id)
+        return [item.as_dict() for item in records]
+
+
+# ---------------------------------------------------------------------------
+# Convenience aggregate
+# ---------------------------------------------------------------------------
+
+class GovernanceEngine:
+    """All independent components together, with no implicit side effects."""
+
+    def __init__(self) -> None:
+        self.classifications = ClassificationRegistry()
+        self.labels = LabelRegistry(self.classifications)
+        self.export_policy = ExportPolicy()
+        self.tokenizer = CaseTokenizer()
+        self.allowlist = DomainAllowlist()
+        self.connectors = ConnectorControl(self.classifications, self.labels)
+        self.reviews = ReviewRegistry()
+        self.policies = PrivacyPolicyLedger()
+        self.impacts = ImpactLedger()
+        self.purposes = PurposeLedger()
+
+    def reset(self) -> None:
+        self.__init__()
+
+    def personal_data_report(self, data: Any, *, case_id: object = "") -> dict[str, Any]:
+        classification = derive_classification(
+            [data], labels=self.labels, classifications=self.classifications)
+        return personal_data_report(
+            data, case_id=case_id, classification=classification,
+            restricted_classification=self.classifications.is_restricted(classification),
+        )
+
+    def assert_export_allowed(self, data: Any, *, case_id: object = "") -> None:
+        self.reviews.assert_export_allowed(data, case_id=case_id,
+                                           report=self.personal_data_report(data, case_id=case_id))
+
+    def preview(self, connector: object, fields: Mapping[str, Any], **kwargs: Any) -> dict[str, Any]:
+        options: dict[str, Any] = {
+            "policy": self.export_policy, "tokenizer": self.tokenizer,
+            "allowlist": self.allowlist, "control": self.connectors,
+        }
+        options.update(kwargs)
+        return build_payload_preview(connector, fields, **options)
+
+    def summary(self) -> dict[str, int]:
+        return {
+            "categories": len(self.classifications.as_dict()["categories"]),
+            "labels": len(self.labels.snapshot()),
+            "field_rules": len(self.export_policy.rules()),
+            "cases": self.tokenizer.case_count(),
+            "workspaces": len(self.allowlist.snapshot()),
+            "reviews": len(self.reviews.approvals()),
+            "policy_snapshots": len(self.policies.snapshot_all()),
+            "impact_assessments": sum(len(items) for items in self.impacts.snapshot().values()),
+            "purposes": len(self.purposes.snapshot()),
+        }
