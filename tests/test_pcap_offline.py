@@ -281,6 +281,28 @@ class ValidatePcapTests(unittest.TestCase):
             {"id": 0, "linktype": 101, "snaplen": 65535, "timestamp_resolution": 1e6},
         ])
 
+    def test_pcapng_sections_may_change_byte_order(self):
+        first = (
+            shb("<")
+            + idb("<")
+            + epb("<", ticks=1_000_000, frame=ethernet(ip_packet(17, udp_datagram(1, 2))))
+        )
+        second = (
+            shb(">")
+            + idb(">", linktype=101)
+            + epb(">", interface=0, ticks=2_000_000, frame=ip_packet(17, udp_datagram(1, 2)))
+        )
+        capture = first + second
+
+        report = validate_pcap(capture)
+        self.assertEqual(report["sections"], 2)
+        self.assertEqual(report["packets"], 2)
+        self.assertEqual(report["endianness"], "<")
+
+        packets = list(iter_packets(capture))
+        self.assertEqual([item[0] for item in packets], [1.0, 2.0])
+        self.assertEqual([item[1] for item in packets], [1, 101])
+
     def test_rejects_invalid_pcapng_shb(self):
         with self.assertRaisesRegex(ValidationError, "neither pcap nor pcapng"):
             validate_pcap(b"\x01\x02\x03\x04" + b"\x00" * 40)

@@ -131,6 +131,22 @@ def _status_name(value: object) -> str:
     return _STATUSES.get(code, f"STATUS_0x{code:08X}")
 
 
+def _code_from_label(value: object, codes: dict[str, int], prefix: str) -> int:
+    """Recover a numeric code from a symbolic label produced by this module."""
+    if isinstance(value, str):
+        label = value.upper()
+        if label in codes:
+            return codes[label]
+        marker = prefix.upper()
+        if label.startswith(marker):
+            try:
+                return int(label[len(marker):], 16)
+            except ValueError:
+                return 0
+        return 0
+    return _to_int(value)
+
+
 def _severity(code: int) -> str:
     return _SEVERITIES[(code & 0xFFFFFFFF) >> 30]
 
@@ -167,16 +183,8 @@ def parse_smb2(payload: object) -> dict[str, Any] | None:
                     return None
                 command = _first(payload, ("command", "command_code", "command_id"))
                 status = _first(payload, ("status", "status_code", "status_id"))
-                command_code = (
-                    _COMMAND_CODES.get(command.upper(), 0)
-                    if isinstance(command, str)
-                    else _to_int(command)
-                )
-                status_code = (
-                    _STATUS_CODES.get(status.upper(), 0)
-                    if isinstance(status, str)
-                    else _to_int(status)
-                )
+                command_code = _code_from_label(command, _COMMAND_CODES, "UNKNOWN_0x")
+                status_code = _code_from_label(status, _STATUS_CODES, "STATUS_0x")
                 return {
                     "protocol": str(payload.get("protocol") or "SMB2"),
                     "command": _command_name(command),

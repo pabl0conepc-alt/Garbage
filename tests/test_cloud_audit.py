@@ -9,6 +9,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from garbage_intel.cloud_audit import (
     expand_iam_policy,
@@ -93,6 +94,25 @@ class CloudTrailLoadTests(unittest.TestCase):
         bad_gzip.write_bytes(b"\x1f\x8bnot-gzip")
         with self.assertRaises(ValidationError):
             load_cloudtrail(bad_gzip)
+
+    def test_corrupt_deflate_stream_raises_validation_error(self):
+        # Valid gzip header, invalid deflate block: zlib raises zlib.error,
+        # which must be reported like any other corrupt export.
+        corrupt = self.root / "corrupt.json.gz"
+        corrupt.write_bytes(
+            b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" + b"\xff" * 30
+        )
+        with self.assertRaisesRegex(ValidationError, "cannot read"):
+            load_cloudtrail(corrupt)
+
+    def test_no_socket_is_opened(self):
+        export = write_json(self.root / "export.json", [event("iam.amazonaws.com", "CreateUser")])
+        with mock.patch("socket.socket", side_effect=AssertionError("network")):
+            events = load_cloudtrail(export)
+            group_by_service(events)
+            iam_change_sequence(events)
+            expand_iam_policy({"Statement": [{"Effect": "Allow", "Action": "iam:GetUser"}]})
+        self.assertEqual(len(events), 1)
 
     def test_digest_only_file_returns_no_events(self):
         path = write_json(self.root / "digest.json", {"logFiles": [{"s3Key": "x"}]})
@@ -230,6 +250,26 @@ class PolicyExpansionTests(unittest.TestCase):
         })
         self.assertEqual(result["statements"][0]["unresolved"]["resources"], ["arn:aws:iam::123:role/*"])
         self.assertTrue(any("NotResource" in warning for warning in result["warnings"]))
+        self.assertTrue(any("built-in catalogue" in warning for warning in result["warnings"]))
+
+    def test_unmatched_negation_patterns_are_not_silently_dropped(self):
+        result = expand_iam_policy(
+            {
+                "Statement": [{
+                    "Effect": "Deny",
+                    "NotAction": ["iam:Get*", "foo:Bar*"],
+                    "NotResource": "arn:aws:s3:::unknown/*",
+                }]
+            },
+            known_actions=["iam:GetUser", "iam:DeleteUser"],
+            known_resources=["arn:aws:iam::123:role/admin"],
+        )
+        statement = result["statements"][0]
+        self.assertEqual(statement["unresolved"]["actions"], ["foo:Bar*"])
+        self.assertEqual(statement["unresolved"]["resources"], ["arn:aws:s3:::unknown/*"])
+        self.assertEqual(result["unresolved"]["actions"], ["foo:Bar*"])
+        self.assertEqual(result["unresolved"]["resources"], ["arn:aws:s3:::unknown/*"])
+        self.assertTrue(any("NotAction patterns" in warning for warning in result["warnings"]))
 
     def test_principal_and_condition_are_preserved(self):
         result = expand_iam_policy({

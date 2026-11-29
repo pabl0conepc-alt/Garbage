@@ -1,7 +1,9 @@
 """Tests for the SMB2 header parser, using synthetic messages only."""
 
+import socket
 import struct
 import unittest
+from unittest import mock
 
 from garbage_intel.smb_parser import group_sessions, operation_counts, parse_smb2
 
@@ -136,6 +138,21 @@ class ParseSmb2Tests(unittest.TestCase):
         self.assertEqual(names["status_code"], 0xC0000022)
         self.assertIsNone(parse_smb2({"source": "pcap"}))
 
+    def test_parsed_unknown_labels_round_trip_without_losing_codes(self):
+        raw = smb2_message(command=0x1234, status=0xC000DEAD, session_id=7)
+        first = parse_smb2(raw)
+        again = parse_smb2(first)
+
+        self.assertEqual(first["command"], again["command"])
+        self.assertEqual(first["status"], again["status"])
+        self.assertEqual(first["command_code"], again["command_code"])
+        self.assertEqual(first["status_code"], again["status_code"])
+        self.assertEqual(again["command_code"], 0x1234)
+        self.assertEqual(again["status_code"], 0xC000DEAD)
+        self.assertEqual(
+            operation_counts([first, again]), {"UNKNOWN_0x1234": {"STATUS_0xC000DEAD": 2}}
+        )
+
 
 class GroupSessionsTests(unittest.TestCase):
     def test_groups_by_session_and_tree_in_sorted_order(self):
@@ -210,6 +227,15 @@ class OperationCountsTests(unittest.TestCase):
         self.assertEqual(operation_counts([first, second]), {"READ": {"STATUS_SUCCESS": 2}})
         self.assertEqual(operation_counts(None), {})
         self.assertEqual(operation_counts([b"noise"]), {})
+
+
+class OfflineTests(unittest.TestCase):
+    def test_no_socket_is_opened(self):
+        messages = [smb2_message(command=0x05), smb2_message(command=0x08)]
+        with mock.patch.object(socket, "socket", side_effect=AssertionError("network")):
+            parsed = [parse_smb2(message) for message in messages]
+            self.assertEqual(len(group_sessions(parsed)), 1)
+            self.assertEqual(len(operation_counts(parsed)), 2)
 
 
 if __name__ == "__main__":
