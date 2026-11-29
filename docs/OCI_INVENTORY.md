@@ -1,0 +1,126 @@
+# Inventário OCI offline (catálogo, área 10)
+
+Módulo: `garbage_intel/oci_inventory.py`. Itens **G-0451**, **G-0452** e
+**G-0453**. Depende só da biblioteca padrão (`hashlib`, `json`, `re`, `struct`,
+`collections`) e de `garbage_intel.errors.ValidationError`.
+
+**Não há rede.** Nenhuma função faz pull de registry, resolução de tag ou
+requisição HTTP. Todo digest é calculado sobre bytes que o analista já
+exportou. O módulo não toca em banco de dados, `api.py` nem `web/`.
+
+## Formatos aceitos
+
+Manifesto: objeto Python, texto JSON ou bytes JSON de um *image manifest* OCI
+(ou Docker v2). Um *image index* não é aceito — ele não tem `config`/`layers`.
+
+- `schemaVersion` deve ser `2` (inteiro, não booleano).
+- `mediaType` deve ser `application/vnd.oci.image.manifest.v1+json` ou
+  `application/vnd.docker.distribution.manifest.v2+json`.
+- `config` e cada item de `layers` devem ter `digest` no formato
+  `sha256:<64 hex minúsculas>`; `size`, quando presente, é inteiro ≥ 0;
+  `mediaType` e `annotations`, quando presentes, são texto e objeto.
+
+Blobs exportados: mapeamento `{digest: bytes}` (qualquer objeto
+`bytes`/`bytearray`/`memoryview`). A chave é o digest declarado; o módulo
+recalcula o SHA-256 dos bytes e compara com a chave e com o manifesto.
+
+Inventário exportado (para `compare_digests`): qualquer um destes formatos,
+
+```python
+{"config": "sha256:...", "layers": ["sha256:...", ...]}   # espelha o manifesto
+{"blobs": ["sha256:...", {"digest": "sha256:...", "size": 123}]}
+["sha256:...", ...]                                        # lista simples
+```
+
+## API
+
+### `sha256_digest(data) -> str`
+
+Retorna `sha256:<hex>` dos bytes fornecidos.
+
+### `validate_manifest(data, *, blobs=None) -> dict` (G-0451)
+
+Problemas estruturais (schema, mediaType, digests malformados, tamanhos
+inválidos) levantam `ValidationError`. Divergência entre bytes exportados e o
+digest declarado é um *achado*, devolvido no resultado para que todos os
+problemas apareçam de uma vez:
+
+```python
+{
+  "valid": bool,                  # False se houver divergência
+  "schema_version": 2,
+  "media_type": "...",
+  "config": {"digest", "size", "media_type", "status", "actual"},
+  "layers": [{"index", "digest", "size", "media_type", "status", "actual"}, ...],
+  "counts": {"verified", "mismatch", "not_exported", "blobs_supplied"},
+  "blob_mismatches": [{"digest", "actual"}, ...],
+  "problems": [str, ...]
+}
+```
+
+`status` é `verified` (bytes conferem), `mismatch` (não conferem) ou
+`not_exported` (sem bytes para aquele digest). `valid` é `True` quando não há
+divergência; `not_exported` não é erro — apenas indica o que não pôde ser
+conferido.
+
+### `compare_digests(manifest, inventory) -> dict` (G-0452)
+
+Compara `config.digest` e a lista de `layers[].digest` com o inventário.
+`match` só é `True` se o config for igual e as listas de camadas forem
+exatamente iguais (contando duplicatas). Camadas ausentes e blobs extras do
+inventário são listados separadamente (`missing`, `extra`), com contagens e
+`problems`.
+
+```python
+{
+  "match": bool,
+  "config": {"manifest", "inventory", "status": "match|missing|mismatch"},
+  "layers": {"manifest", "inventory", "matched", "missing", "extra"},
+  "counts": {"manifest_layers", "inventory_layers", "matched", "missing", "extra"},
+  "problems": [str, ...]
+}
+```
+
+### `layer_report(manifest, *, blobs=None) -> dict` (G-0453)
+
+Lista as camadas com tamanho comprimido e não comprimido:
+
+- `size_compressed`: tamanho real dos bytes exportados, se houver; senão o
+  `size` do descritor do manifesto (que, em OCI, é o tamanho do blob
+  comprimido). `compressed_from` diz qual foi a origem.
+- `size_uncompressed`: primeiro annotation conhecido
+  (`org.opencontainers.image.uncompressed-size`, `uncompressed_size`,
+  `uncompressedSize`, `size_uncompressed`), senão o campo ISIZE do trailer
+  gzip de um blob exportado. `uncompressed_from` diz qual foi a origem.
+  ISIZE é módulo 2³²: para camadas gzip acima de 4 GiB, use um annotation.
+- `size` é um alias de `size_compressed` (compatível com o descritor OCI).
+- `count`, `total_size_compressed`, `total_size_uncompressed`, `compressed_known`
+  e `uncompressed_known` resumem o inventário. Os totais somam apenas valores
+  conhecidos; `*_known` informa quantas camadas contribuíram.
+
+Divergências entre o `size` declarado e o tamanho real do blob, e blobs cujos
+bytes não conferem com a própria chave, aparecem em `problems`.
+
+## Uso
+
+```python
+from garbage_intel.oci_inventory import compare_digests, layer_report, validate_manifest
+
+manifest = open("manifest.json", "rb").read()
+exported = {"sha256:...": open("blobs/sha256:...", "rb").read()}
+
+check = validate_manifest(manifest, blobs=exported)
+inventory = {"config": check["config"]["digest"],
+             "layers": [layer["digest"] for layer in check["layers"]]}
+diff = compare_digests(manifest, inventory)
+sizes = layer_report(manifest, blobs=exported)
+```
+
+## Testes
+
+```sh
+python3 -m unittest tests.test_oci_inventory -v
+```
+
+Os testes são sintéticos: manifests montados em memória e blobs pequenos
+gerados com `hashlib`/`gzip`. Nenhum fixture ou repositório remoto é usado.
