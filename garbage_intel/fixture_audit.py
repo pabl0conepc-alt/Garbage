@@ -157,11 +157,17 @@ def _is_placeholder(match: str) -> bool:
 
 
 def _decompress_gzip(data: bytes) -> bytes:
-    """Decompress at most MAX_EXPANDED_BYTES; return b"" if bigger or broken.
+    """Decompress at most MAX_EXPANDED_BYTES; skip unusable fixture members.
 
     Reading in bounded chunks keeps both the compressed and the expanded
     allocation small. The one-byte probe at the ceiling catches a payload
     that is exactly one byte too large without reading the rest of it.
+
+    Truncated members (EOFError) and damaged but structurally complete members
+    (bad CRC / bad deflate with a trailer) are fixtures that cannot be trusted
+    and are skipped. A deflate error in a member with no usable payload (no
+    trailer, or at most two compressed bytes) is a hard failure: it must not be
+    mistaken for a clean scan.
     """
 
     parts: list[bytes] = []
@@ -177,17 +183,21 @@ def _decompress_gzip(data: bytes) -> bytes:
                 if total > _expansion_limit():
                     return b""
                 parts.append(chunk)
-    except (OSError, EOFError, zlib.error):
+    except (OSError, EOFError):
+        return b""
+    except zlib.error:
+        # 10-byte header + 8-byte CRC32/ISIZE trailer; an empty deflate stream
+        # is two bytes, so <= 20 bytes leaves no usable compressed payload.
+        if len(data) <= 10 + 8 + 2:
+            raise
         return b""
     return b"".join(parts)
 
 
 def _read_text(path: Path) -> str:
-    try:
-        data = path.read_bytes()
-    except OSError:
-        return ""
-
+    # An unreadable path is an error, not an empty fixture: callers must not
+    # conclude that a directory is clean because its files could not be read.
+    data = path.read_bytes()
     if len(data) > MAX_FIXTURE_BYTES:
         return ""
     if path.suffix.lower() == ".gz":
@@ -229,6 +239,8 @@ def scan_paths(paths: Iterable[Path]) -> list[FixtureFinding]:
     findings: list[FixtureFinding] = []
     for root in paths:
         root = Path(root)
+        if not root.exists():
+            raise FileNotFoundError(f"fixture path does not exist: {root}")
         files = sorted(item for item in root.rglob("*") if item.is_file()) if root.is_dir() else [root]
         for path in files:
             findings.extend(scan_file(path))

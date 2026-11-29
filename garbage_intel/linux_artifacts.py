@@ -363,14 +363,15 @@ def read_utmp_records(
             f"non-default record size {size}: fields are only decoded for the glibc x86-64 layout"
         )
     count = min(len(raw) // size, max_records)
-    if size == _UTMP_RECORD_SIZE:
+    # A larger stride is safe: the glibc fields fit inside each record, so the
+    # known offsets cannot read into the next one. A smaller stride is not:
+    # unpacking would cross a record boundary, so report the stride and leave
+    # the records undecoded instead of guessing a field layout.
+    if size >= _UTMP_STRUCT.size:
         for index in range(count):
             offset = index * size
             values = _UTMP_STRUCT.unpack_from(raw, offset)
             result.records.append(_build_utmp_record(values, offset, kind, size))
-    # For a foreign ABI the stride is known, but the glibc field offsets are
-    # not: unpacking here would read past each record (or into the next one).
-    # Report the stride and leave records undecoded rather than guess fields.
     tail = len(raw) % size
     if tail:
         result.notes.append(f"{tail} trailing bytes are not a complete {size}-byte record")

@@ -325,7 +325,10 @@ def _query(database: str, search_id: str, kind: str, value: str, connector_ids: 
     _set_node(database, search_id, kind, value, status="running", connector_count=len(connector_ids))
     try:
         started = intel.run_query(database, value=intel.query_form(kind, value), query_type=kind,
-                                  connector_ids=connector_ids, investigation_id=case_id, wait=False)
+                                  connector_ids=connector_ids, investigation_id=case_id, wait=False,
+                                  # _process deduplicates by content hash and
+                                  # records every discarded answer in events.
+                                  dedup=False)
     except (ValidationError, NotFoundError) as exc:
         _set_node(database, search_id, kind, value, status="error", reason=str(exc)[:300])
         _event(database, search_id, "error", f"{kind} {value}: {exc}")
