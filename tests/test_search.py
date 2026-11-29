@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 import tempfile
 import threading
 import time
@@ -69,7 +70,7 @@ class AsyncRunTests(Base):
         self.assertEqual(run["progress"]["pending"], 0)
 
     def test_interrupted_runs_are_closed(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 "INSERT INTO intel_runs (id, query_type, query_value, status, connector_count, started_at) VALUES ('r1', 'domain', 'x.example', 'running', 1, '2026-01-01T00:00:00Z')"
             )
@@ -121,7 +122,7 @@ class FullTextTests(Base):
         self.assertEqual(global_search(self.database, "bulletproof")["total"], 0)
 
     def test_falls_back_without_the_index(self):
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("DROP TABLE search_index")
         result = global_search(self.database, "login-secure")
         self.assertEqual(result["engine"], "like")
