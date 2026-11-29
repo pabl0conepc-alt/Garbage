@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import unicodedata
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,8 @@ from .db import (
     SETTING_SCHEMA,
     VERIFICATION_STATUSES,
     _connection,
+    _index_source,
+    fts5_available,
     module_enabled,
     record_activity,
     setting_int,
@@ -1024,6 +1027,13 @@ def overview(database: str) -> dict[str, Any]:
 
 
 def global_search(database: str, query: str, limit: int | None = None) -> dict[str, Any]:
+    """Search cases, records and indicators with FTS5 or a LIKE fallback.
+
+    The response shape is stable across engines: ``engine`` is ``"fts5"`` or
+    ``"like"``, ``best`` holds cross-group highlights (empty on the fallback),
+    and ``groups`` always includes the indicator group. Items carry the same
+    routing keys so callers do not need to know which engine answered.
+    """
     with _connection(database) as connection:
         if not module_enabled(connection, "global-search"):
             raise ConflictError("global search is disabled in the module registry")
@@ -1033,14 +1043,17 @@ def global_search(database: str, query: str, limit: int | None = None) -> dict[s
     if len(clean_query) < 2:
         return {
             "query": clean_query,
+            "engine": "like",
+            "best": [],
             "groups": [],
             "total": 0,
             "limit": result_limit,
             "message": "Enter at least two characters to search.",
         }
+
     ranked = _ranked_search(database, clean_query, result_limit)
+    indicators = _indicator_group(database, clean_query, result_limit)
     if ranked is not None:
-        indicators = _indicator_group(database, clean_query, result_limit)
         groups = [*ranked["groups"], indicators]
         return {
             "query": clean_query,
@@ -1050,128 +1063,7 @@ def global_search(database: str, query: str, limit: int | None = None) -> dict[s
             "total": sum(group["total"] for group in groups),
             "limit": result_limit,
         }
-    pattern = search_pattern(clean_query)
-    groups: list[dict[str, Any]] = []
-
-    def collect(
-        key: str,
-        label: str,
-        count_sql: str,
-        item_sql: str,
-        parameters: list[Any],
-        mapper: Any,
-    ) -> None:
-        with _connection(database) as connection:
-            total = connection.execute(count_sql, parameters).fetchone()[0]
-            rows = connection.execute(
-                f"{item_sql} LIMIT ?", [*parameters, result_limit]
-            ).fetchall()
-        groups.append(
-            {
-                "key": key,
-                "label": label,
-                "total": total,
-                "items": [mapper(row) for row in rows],
-            }
-        )
-
-    collect(
-        "investigations",
-        "Investigations",
-        """SELECT COUNT(*) FROM investigations
-           WHERE name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR objective LIKE ? ESCAPE '\\'""",
-        """SELECT id, name, status, created_at FROM investigations
-           WHERE name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR objective LIKE ? ESCAPE '\\'
-           ORDER BY updated_at DESC, name""",
-        [pattern, pattern, pattern],
-        lambda row: {
-            "id": row["id"],
-            "title": row["name"],
-            "subtitle": f"Investigation · {row['status']}",
-            "view": "investigations",
-            "investigation_id": row["id"],
-        },
-    )
-    collect(
-        "entities",
-        "Entities",
-        """SELECT COUNT(*) FROM entities
-           WHERE name LIKE ? ESCAPE '\\' OR identifier LIKE ? ESCAPE '\\'
-              OR description LIKE ? ESCAPE '\\'""",
-        """SELECT id, name, entity_type, identifier FROM entities
-           WHERE name LIKE ? ESCAPE '\\' OR identifier LIKE ? ESCAPE '\\'
-              OR description LIKE ? ESCAPE '\\'
-           ORDER BY updated_at DESC, name""",
-        [pattern, pattern, pattern],
-        lambda row: {
-            "id": row["id"],
-            "title": row["name"],
-            "subtitle": f"{row['entity_type']}"
-            + (f" · {row['identifier']}" if row["identifier"] else ""),
-            "view": "entities",
-            "entity_id": row["id"],
-        },
-    )
-    collect(
-        "sources",
-        "Sources",
-        """SELECT COUNT(*) FROM sources
-           WHERE title LIKE ? ESCAPE '\\' OR reference LIKE ? ESCAPE '\\'
-              OR description LIKE ? ESCAPE '\\'""",
-        """SELECT id, title, category, reference FROM sources
-           WHERE title LIKE ? ESCAPE '\\' OR reference LIKE ? ESCAPE '\\'
-              OR description LIKE ? ESCAPE '\\'
-           ORDER BY updated_at DESC, title""",
-        [pattern, pattern, pattern],
-        lambda row: {
-            "id": row["id"],
-            "title": row["title"],
-            "subtitle": f"Source · {row['category']}",
-            "view": "sources",
-            "source_id": row["id"],
-        },
-    )
-    collect(
-        "evidence",
-        "Evidence",
-        """SELECT COUNT(*) FROM evidence
-           WHERE title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\'
-              OR original_name LIKE ? ESCAPE '\\' OR sha256 LIKE ? ESCAPE '\\'""",
-        """SELECT id, investigation_id, title, evidence_type, sha256 FROM evidence
-           WHERE title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\'
-              OR original_name LIKE ? ESCAPE '\\' OR sha256 LIKE ? ESCAPE '\\'
-           ORDER BY recorded_at DESC""",
-        [pattern, pattern, pattern, pattern],
-        lambda row: {
-            "id": row["id"],
-            "title": row["title"],
-            "subtitle": f"Evidence · {row['evidence_type']}",
-            "view": "evidence",
-            "investigation_id": row["investigation_id"],
-            "evidence_id": row["id"],
-        },
-    )
-    collect(
-        "observations",
-        "Observations",
-        """SELECT COUNT(*) FROM observations
-           WHERE title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\'""",
-        """SELECT o.id, o.investigation_id, o.title, o.observed_at,
-                  i.name AS investigation_name
-           FROM observations o
-           JOIN investigations i ON i.id = o.investigation_id
-           WHERE o.title LIKE ? ESCAPE '\\' OR o.content LIKE ? ESCAPE '\\'
-           ORDER BY o.observed_at DESC""",
-        [pattern, pattern],
-        lambda row: {
-            "id": row["id"],
-            "title": row["title"],
-            "subtitle": f"Observation · {row['investigation_name']}",
-            "view": "investigations",
-            "investigation_id": row["investigation_id"],
-        },
-    )
-    groups.append(_indicator_group(database, clean_query, result_limit))
+    groups = [*_like_search(database, clean_query, result_limit), indicators]
     return {
         "query": clean_query,
         "engine": "like",
@@ -1182,12 +1074,452 @@ def global_search(database: str, query: str, limit: int | None = None) -> dict[s
     }
 
 
+# --- Query parsing ---------------------------------------------------------
+#
+# User input is never passed to FTS5 as raw syntax. Quoted spans, bare words,
+# operators and parentheses are separated first; terms are quoted again before
+# they reach MATCH. Operators are opt-in and only recognised as bare tokens, so
+# a phrase such as "OR" stays a literal search term.
+
+MAX_QUERY_TERMS = 12
+MAX_QUERY_DEPTH = 3
+MAX_BEST = 8
+SEARCH_MARK_START = "\x02"
+SEARCH_MARK_END = "\x03"
+_FTS_OPERATORS = frozenset({"AND", "OR", "NOT"})
+_TOKEN_RE = re.compile(r'"([^"]*)"|([^\s"]+)')
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_WORD_RE = re.compile(r"\w", re.UNICODE)
+
+SEARCH_GROUPS = (
+    ("investigations", "Investigations"),
+    ("entities", "Entities"),
+    ("sources", "Sources"),
+    ("evidence", "Evidence"),
+    ("observations", "Observations"),
+    ("files", "File analyses"),
+)
+
+# Canonical description of the FTS rows. It mirrors db.SEARCH_SOURCES with the
+# version 14 addition of investigation objectives, so a repair never regresses
+# a migrated index. No table or column is created or altered here.
+SEARCH_INDEX_SOURCES = (
+    ("investigations", "investigations", "{r}name", "{r}description || ' ' || {r}objective"),
+    ("entities", "entities", "{r}name", "{r}identifier || ' ' || {r}entity_type || ' ' || {r}description"),
+    ("sources", "sources", "{r}title", "{r}reference || ' ' || {r}category || ' ' || {r}description"),
+    ("evidence", "evidence", "{r}title", "{r}description || ' ' || {r}original_name || ' ' || {r}sha256 || ' ' || {r}evidence_type"),
+    ("observations", "observations", "{r}title", "{r}content"),
+    ("files", "file_analyses", "{r}file_name", "{r}format || ' ' || {r}sha256 || ' ' || {r}media_type"),
+)
+
+
+def _query_tokens(text: object) -> list[tuple[str, str]]:
+    """Split a query into ``(kind, value)`` tokens.
+
+    Kinds are ``term``, ``operator``, ``(`` and ``)``. Unbalanced parentheses
+    are dropped rather than interpreted, numbers of terms and nesting are
+    bounded, and quotes around an operator keep it literal.
+    """
+    if not isinstance(text, str):
+        return []
+    raw = _CONTROL_RE.sub(" ", text)
+    tokens: list[tuple[str, str]] = []
+    terms = 0
+    depth = 0
+    for match in _TOKEN_RE.finditer(raw):
+        quoted, bare = match.group(1), match.group(2)
+        if quoted is not None:
+            pieces: list[tuple[str, str]] = [("term", quoted)]
+        else:
+            # Only parentheses at the edges of a bare run are grouping tokens.
+            # Runs such as NEAR(b) or foo@example.org stay a single term.
+            opening = len(bare) - len(bare.lstrip("("))
+            # A closing parenthesis at top level belongs to the term (NEAR(b)),
+            # not to a group.
+            closing = 0 if opening == 0 and depth == 0 else len(bare) - len(bare.rstrip(")"))
+            middle = bare[opening : len(bare) - closing if closing else len(bare)]
+            pieces = [("(", "(")] * opening
+            if middle:
+                upper = middle.upper()
+                if upper in _FTS_OPERATORS:
+                    pieces.append(("operator", upper))
+                else:
+                    pieces.append(("term", middle))
+            pieces.extend([(")", ")")] * closing)
+        for kind, piece in pieces:
+            if kind == "(":
+                if depth < MAX_QUERY_DEPTH:
+                    depth += 1
+                    tokens.append(("(", piece))
+                continue
+            if kind == ")":
+                if depth > 0:
+                    depth -= 1
+                    tokens.append((")", piece))
+                continue
+            if kind == "operator":
+                tokens.append(("operator", piece))
+                continue
+            value = piece.replace('"', " ").strip()
+            if terms >= MAX_QUERY_TERMS or not _WORD_RE.search(value):
+                continue
+            terms += 1
+            tokens.append(("term", value))
+    return tokens
+
+
+def _query_terms(text: object) -> list[str]:
+    """Literal search terms only, used by the LIKE fallback and indicators."""
+    return [value for kind, value in _query_tokens(text) if kind == "term"]
+
+
+def _escape_term(value: str) -> str:
+    return value.replace('"', " ")
+
+
+def _literal_expression(tokens: list[tuple[str, str]]) -> str:
+    """Always-valid MATCH expression used when operator parsing is unsafe."""
+    quoted = [
+        f'"{_escape_term(value)}"' for kind, value in tokens if kind == "term"
+    ]
+    if not quoted:
+        return ""
+    quoted[-1] += "*"
+    return " ".join(quoted)
+
+
+def _normalise_expression_tokens(tokens: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Keep only operator positions FTS5 can parse; demote the rest to terms."""
+    normal: list[tuple[str, str]] = []
+    for kind, value in tokens:
+        if kind != "operator":
+            normal.append((kind, value))
+            continue
+        previous = normal[-1] if normal else None
+        if value == "NOT":
+            if previous is not None and previous[0] == "operator" and previous[1] == "AND":
+                normal.pop()
+                if normal and normal[-1][0] in {"term", ")"}:
+                    normal.append(("operator", "NOT"))
+                else:
+                    normal.append(("term", value))
+            elif previous is not None and previous[0] in {"term", ")"}:
+                normal.append(("operator", "NOT"))
+            else:
+                normal.append(("term", value))
+        elif previous is None or previous[0] in {"operator", "("}:
+            normal.append(("term", value))
+        else:
+            normal.append((kind, value))
+    return normal
+
+
+def _build_expression(tokens: list[tuple[str, str]]) -> str:
+    normal = _normalise_expression_tokens(tokens)
+    if not normal or normal[-1][0] in {"operator", "("}:
+        return _literal_expression(normal)
+    term_total = sum(1 for kind, _ in normal if kind == "term")
+    term_index = 0
+    parts: list[str] = []
+    previous: tuple[str, str] | None = None
+    for kind, value in normal:
+        needs_and = False
+        if previous is not None:
+            if kind == "(" and previous[0] in {"term", ")"}:
+                needs_and = True
+            elif previous[0] == ")" and kind in {"term", "("}:
+                needs_and = True
+        if needs_and:
+            parts.append("AND")
+        if kind == "term":
+            term_index += 1
+            piece = f'"{_escape_term(value)}"'
+            if term_index == term_total:
+                piece += "*"
+        else:
+            piece = value
+        parts.append(piece)
+        previous = (kind, value)
+    expression = ""
+    for part in parts:
+        if not expression or part == ")" or expression.endswith("("):
+            expression += part
+        else:
+            expression += " " + part
+    return expression
+
+
+def _fts_expression_valid(expression: str) -> bool:
+    """Compile-check an expression against a scratch FTS5 table."""
+    if not expression:
+        return False
+    probe = sqlite3.connect(":memory:")
+    try:
+        probe.execute("CREATE VIRTUAL TABLE probe USING fts5(x)")
+        probe.execute("INSERT INTO probe (x) VALUES ('alpha beta gamma')")
+        # count() forces evaluation: MATCH syntax errors surface at runtime.
+        probe.execute("SELECT count(*) FROM probe WHERE probe MATCH ?", (expression,))
+        return True
+    except sqlite3.Error:
+        return False
+    finally:
+        probe.close()
+
+
+def fts_query(text: str) -> str:
+    """Build a safe FTS5 MATCH expression from a user query.
+
+    Words are quoted phrases (punctuation stays inside the phrase), the final
+    term is prefix-matched, bare ``AND``/``OR``/``NOT`` and balanced parentheses
+    are honoured, and input that would be invalid FTS5 syntax falls back to a
+    fully literal expression. At most twelve terms are used.
+    """
+    tokens = _query_tokens(text)
+    if not tokens:
+        return ""
+    expression = _build_expression(tokens)
+    if not _fts_expression_valid(expression):
+        expression = _literal_expression(tokens)
+    return expression
+
+
+# --- Accent-insensitive highlighting for the LIKE fallback -----------------
+
+def _fold_text(text: str) -> str:
+    decomposed = unicodedata.normalize("NFD", text)
+    return "".join(
+        char for char in decomposed if not unicodedata.combining(char)
+    ).casefold()
+
+
+def _fold_offsets(text: str) -> tuple[str, list[int]]:
+    folded: list[str] = []
+    offsets: list[int] = []
+    for index, char in enumerate(text):
+        piece = _fold_text(char)
+        folded.append(piece)
+        offsets.extend([index] * len(piece))
+    return "".join(folded), offsets
+
+
+def _marked_text(text: str, terms: list[str]) -> str:
+    """Wrap literal, accent-insensitive matches in search markers."""
+    if not text or not terms:
+        return text
+    folded, offsets = _fold_offsets(text)
+    spans: list[list[int]] = []
+    for term in terms:
+        needle = _fold_text(term)
+        if not needle:
+            continue
+        start = 0
+        while True:
+            found = folded.find(needle, start)
+            if found < 0:
+                break
+            spans.append([offsets[found], offsets[found + len(needle) - 1] + 1])
+            start = found + max(1, len(needle))
+    if not spans:
+        return text
+    spans.sort()
+    merged = [spans[0]]
+    for start, end in spans[1:]:
+        if start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    pieces: list[str] = []
+    cursor = 0
+    for start, end in merged:
+        pieces.extend(
+            [text[cursor:start], SEARCH_MARK_START, text[start:end], SEARCH_MARK_END]
+        )
+        cursor = end
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def _snippet_text(text: str, terms: list[str], width: int = 160) -> str:
+    """Short excerpt centred on the first match, with marked terms."""
+    if not text or not terms:
+        return ""
+    folded, offsets = _fold_offsets(text)
+    positions = []
+    for term in terms:
+        needle = _fold_text(term)
+        found = folded.find(needle) if needle else -1
+        if found >= 0:
+            positions.append(offsets[found])
+    if not positions:
+        return ""
+    centre = min(positions)
+    start = max(0, centre - width // 4)
+    end = min(len(text), start + width)
+    if end - start < width and start > 0:
+        start = max(0, end - width)
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(text) else ""
+    return prefix + _marked_text(text[start:end], terms) + suffix
+
+
+# --- LIKE fallback ----------------------------------------------------------
+
+_LIKE_SOURCES = (
+    {
+        "key": "investigations",
+        "label": "Investigations",
+        "from": "investigations",
+        "columns": ("name", "description", "objective"),
+        "select": "id, name AS title, description || ' ' || objective AS body, status",
+        "order": "updated_at DESC, name",
+    },
+    {
+        "key": "entities",
+        "label": "Entities",
+        "from": "entities",
+        "columns": ("name", "identifier", "entity_type", "description"),
+        "select": "id, name AS title, identifier || ' ' || entity_type || ' ' || description AS body, entity_type, identifier",
+        "order": "updated_at DESC, name",
+    },
+    {
+        "key": "sources",
+        "label": "Sources",
+        "from": "sources",
+        "columns": ("title", "reference", "category", "description"),
+        "select": "id, title, reference || ' ' || category || ' ' || description AS body, category",
+        "order": "updated_at DESC, title",
+    },
+    {
+        "key": "evidence",
+        "label": "Evidence",
+        "from": "evidence",
+        "columns": ("title", "description", "original_name", "sha256", "evidence_type"),
+        "select": "id, title, description || ' ' || original_name || ' ' || sha256 AS body, investigation_id, evidence_type",
+        "order": "recorded_at DESC",
+    },
+    {
+        "key": "observations",
+        "label": "Observations",
+        "from": "observations o JOIN investigations i ON i.id = o.investigation_id",
+        "columns": ("o.title", "o.content"),
+        "select": "o.id, o.title, o.content AS body, o.investigation_id, i.name AS investigation_name",
+        "order": "o.observed_at DESC",
+    },
+    {
+        "key": "files",
+        "label": "File analyses",
+        "from": "file_analyses",
+        "columns": ("file_name", "format", "sha256", "media_type"),
+        "select": "id, file_name AS title, format || ' ' || sha256 || ' ' || media_type AS body, format, investigation_id",
+        "order": "created_at DESC",
+    },
+)
+
+
+def _like_clause(columns: tuple[str, ...], terms: list[str]) -> tuple[str, list[str]]:
+    parts: list[str] = []
+    parameters: list[str] = []
+    for term in terms:
+        pattern = search_pattern(term)
+        alternatives = [f"{column} LIKE ? ESCAPE '\\'" for column in columns]
+        parts.append("(" + " OR ".join(alternatives) + ")")
+        parameters.extend([pattern] * len(columns))
+    return " AND ".join(parts), parameters
+
+
+def _like_item(kind: str, row: sqlite3.Row, terms: list[str]) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "id": row["id"],
+        "kind": kind,
+        "title": row["title"],
+        "title_marked": _marked_text(row["title"], terms),
+        "snippet": _snippet_text(row["body"] or "", terms),
+        "score": 0.0,
+    }
+    if kind == "investigations":
+        item.update(view="investigations", investigation_id=row["id"], status=row["status"],
+                    subtitle=f"Investigation · {row['status']}")
+    elif kind == "entities":
+        identifier = row["identifier"] or ""
+        item.update(view="entities", entity_id=row["id"], entity_type=row["entity_type"],
+                    identifier=identifier,
+                    subtitle=row["entity_type"] + (f" · {identifier}" if identifier else ""))
+    elif kind == "sources":
+        item.update(view="sources", source_id=row["id"], category=row["category"],
+                    subtitle=f"Source · {row['category']}")
+    elif kind == "evidence":
+        item.update(view="evidence", investigation_id=row["investigation_id"],
+                    evidence_id=row["id"], evidence_type=row["evidence_type"],
+                    subtitle=f"Evidence · {row['evidence_type']}")
+    elif kind == "observations":
+        item.update(view="investigations", investigation_id=row["investigation_id"],
+                    investigation_name=row["investigation_name"],
+                    subtitle=f"Observation · {row['investigation_name']}")
+    else:
+        item.update(view="files", file_analysis_id=row["id"],
+                    investigation_id=row["investigation_id"], format=row["format"],
+                    subtitle=f"File analysis · {row['format']}")
+    return item
+
+
+def _like_search(database: str, query: str, limit: int) -> list[dict[str, Any]]:
+    """Tokenised LIKE search used when FTS5 is unavailable or broken."""
+    terms = _query_terms(query)
+    if not terms:
+        return [
+            {"key": source["key"], "label": source["label"], "total": 0, "items": []}
+            for source in _LIKE_SOURCES
+        ]
+    groups: list[dict[str, Any]] = []
+    with _connection(database) as connection:
+        for source in _LIKE_SOURCES:
+            clause, parameters = _like_clause(source["columns"], terms)
+            where = f"WHERE {clause}" if clause else ""
+            total = connection.execute(
+                f"SELECT COUNT(*) FROM {source['from']} {where}", parameters
+            ).fetchone()[0]
+            rows = connection.execute(
+                f"""SELECT {source['select']} FROM {source['from']} {where}
+                    ORDER BY {source['order']} LIMIT ?""",
+                [*parameters, limit],
+            ).fetchall()
+            groups.append(
+                {
+                    "key": source["key"],
+                    "label": source["label"],
+                    "total": total,
+                    "items": [_like_item(source["key"], row, terms) for row in rows],
+                }
+            )
+    return groups
+
+
 def _indicator_group(database: str, query: str, limit: int) -> dict[str, Any]:
-    hits = unified_indicators(database, search=query, limit=limit)
+    """Indicators matched with the same literal terms as the other groups."""
+    terms = _query_terms(query)
+    if terms:
+        folded = [_fold_text(term) for term in terms]
+        available = unified_indicators(database, limit=1000)["items"]
+        matched = [
+            item
+            for item in available
+            if all(
+                any(
+                    needle in _fold_text(field)
+                    for field in (item["value"], item["type"])
+                )
+                for needle in folded
+            )
+        ]
+        total, items = len(matched), matched[:limit]
+    else:
+        # No literal term means there is nothing to match; do not leak the
+        # whole indicator index for an operator-only or punctuation query.
+        total, items = 0, []
     return {
         "key": "indicators",
         "label": "Indicators",
-        "total": hits["total"],
+        "total": total,
         "items": [
             {
                 "id": f"{item['type']}:{item['value']}",
@@ -1199,32 +1531,100 @@ def _indicator_group(database: str, query: str, limit: int) -> dict[str, Any]:
                 "indicator_type": item["type"],
                 "origin_count": item["origin_count"],
             }
-            for item in hits["items"]
+            for item in items
         ],
     }
 
 
-SEARCH_GROUPS = (
-    ("investigations", "Investigations"),
-    ("entities", "Entities"),
-    ("sources", "Sources"),
-    ("evidence", "Evidence"),
-    ("observations", "Observations"),
-    ("files", "File analyses"),
-)
-MAX_BEST = 8
+# --- FTS index health -------------------------------------------------------
+
+def _index_status(connection: sqlite3.Connection) -> dict[str, Any]:
+    present = (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'search_index'"
+        ).fetchone()
+        is not None
+    )
+    available = present or fts5_available(connection)
+    status: dict[str, Any] = {
+        "available": available,
+        "present": present,
+        "sources": [],
+    }
+    if not present:
+        return status
+    existing = {
+        row["name"]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+        )
+    }
+    for kind, table, _title, _body in SEARCH_INDEX_SOURCES:
+        expected = [
+            f"search_{table}_{suffix}" for suffix in ("insert", "update", "delete")
+        ]
+        missing = [name for name in expected if name not in existing]
+        indexed = connection.execute(
+            "SELECT COUNT(*) FROM search_index WHERE kind = ?", (kind,)
+        ).fetchone()[0]
+        rows = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        status["sources"].append(
+            {
+                "kind": kind,
+                "table": table,
+                "missing_triggers": missing,
+                "indexed": indexed,
+                "records": rows,
+                "in_sync": not missing and indexed == rows,
+            }
+        )
+    return status
 
 
-def fts_query(text: str) -> str:
-    """Quote each term (dots and @ stay phrases) and prefix-match the last."""
-    terms = [term.replace('"', "") for term in re.findall(r"[^\s\"]+", text)][:12]
-    terms = [term for term in terms if re.search(r"\w", term)]
-    if not terms:
-        return ""
-    quoted = [f'"{term}"' for term in terms]
-    quoted[-1] += "*"
-    return " ".join(quoted)
+def _repair_index(connection: sqlite3.Connection, *, force: bool = False) -> list[str]:
+    status = _index_status(connection)
+    if not status["present"]:
+        return []
+    repaired: list[str] = []
+    by_kind = {entry[0]: entry for entry in SEARCH_INDEX_SOURCES}
+    for source in status["sources"]:
+        if not force and source["in_sync"]:
+            continue
+        _index_source(connection, *by_kind[source["kind"]])
+        repaired.append(source["kind"])
+    return repaired
 
+
+def search_index_status(database: str) -> dict[str, Any]:
+    """Report FTS5 support, index presence and per-kind trigger/row health."""
+    with _connection(database) as connection:
+        status = _index_status(connection)
+    status["in_sync"] = all(
+        source["in_sync"] for source in status["sources"]
+    ) if status["present"] else False
+    return status
+
+
+def sync_search_index(database: str, *, force: bool = False) -> dict[str, Any]:
+    """Recreate missing triggers and reindex drifted kinds in place.
+
+    Only the existing FTS5 virtual table and its triggers are touched; no
+    schema migration, table or column is added. ``force`` also rebuilds kinds
+    whose row counts and triggers look healthy, for example after stale text
+    was written directly into the index. The report lists repaired kinds and
+    the resulting status.
+    """
+    with _connection(database) as connection:
+        repaired = _repair_index(connection, force=force)
+        status = _index_status(connection)
+    status["repaired"] = repaired
+    status["in_sync"] = all(
+        source["in_sync"] for source in status["sources"]
+    ) if status["present"] else False
+    return status
+
+
+# --- Ranked FTS search ------------------------------------------------------
 
 def _describe_hits(connection: sqlite3.Connection, kind: str, hits: list[sqlite3.Row]) -> list[dict[str, Any]]:
     ids = [hit["ref_id"] for hit in hits]
@@ -1237,23 +1637,26 @@ def _describe_hits(connection: sqlite3.Connection, kind: str, hits: list[sqlite3
         "sources": f"SELECT id, title, category FROM sources WHERE id IN ({marks})",
         "evidence": f"SELECT id, title, evidence_type, investigation_id FROM evidence WHERE id IN ({marks})",
         "observations": f"""SELECT o.id, o.title, o.investigation_id, i.name AS investigation_name
-                            FROM observations o JOIN investigations i ON i.id = o.investigation_id
-                            WHERE o.id IN ({marks})""",
+                             FROM observations o JOIN investigations i ON i.id = o.investigation_id
+                             WHERE o.id IN ({marks})""",
         "files": f"SELECT id, file_name AS title, format, investigation_id FROM file_analyses WHERE id IN ({marks})",
     }
     rows = {row["id"]: dict(row) for row in connection.execute(queries[kind], ids)}
-    items = []
+    items: list[dict[str, Any]] = []
     for hit in hits:
         row = rows.get(hit["ref_id"])
         if row is None:
             continue
+        snippet = hit["snippet"]
+        if SEARCH_MARK_START not in snippet and SEARCH_MARK_START in hit["title_marked"]:
+            snippet = hit["title_marked"]
         item = {
             "id": row["id"],
             "kind": kind,
             "title": row["title"],
             "title_marked": hit["title_marked"],
-            "snippet": hit["snippet"],
-            "score": round(-float(hit["score"]), 3),
+            "snippet": snippet,
+            "score": max(0.0, round(-float(hit["score"]), 3)),
         }
         if kind == "investigations":
             item.update(view="investigations", investigation_id=row["id"], status=row["status"], subtitle=f"Investigation · {row['status']}")
@@ -1281,31 +1684,58 @@ def _ranked_search(database: str, query: str, limit: int) -> dict[str, Any] | No
     if not match:
         return None
     select = """SELECT kind, ref_id,
-                       highlight(search_index, 2, char(2), char(3)) AS title_marked,
-                       snippet(search_index, 3, char(2), char(3), '…', 12) AS snippet,
-                       bm25(search_index, 0.0, 0.0, 8.0, 1.0) AS score
-                FROM search_index WHERE search_index MATCH ?"""
+                        highlight(search_index, 2, char(2), char(3)) AS title_marked,
+                        snippet(search_index, 3, char(2), char(3), '…', 12) AS snippet,
+                        bm25(search_index, 0.0, 0.0, 8.0, 1.0) AS score
+                 FROM search_index WHERE search_index MATCH ?"""
     try:
         with _connection(database) as connection:
             if connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE name = 'search_index'"
             ).fetchone() is None:
                 return None
+            _repair_index(connection)
             counts = {
                 row["kind"]: row["total"]
                 for row in connection.execute(
-                    "SELECT kind, COUNT(*) AS total FROM search_index WHERE search_index MATCH ? GROUP BY kind",
+                    """SELECT kind, COUNT(*) AS total FROM search_index
+                       WHERE search_index MATCH ? GROUP BY kind""",
                     (match,),
                 )
             }
-            groups = []
+            groups: list[dict[str, Any]] = []
             for kind, label in SEARCH_GROUPS:
-                hits = connection.execute(f"{select} AND kind = ? ORDER BY score LIMIT ?", (match, kind, limit)).fetchall()
-                groups.append({"key": kind, "label": label, "total": counts.get(kind, 0), "items": _describe_hits(connection, kind, hits)})
-            best_hits = connection.execute(f"{select} ORDER BY score LIMIT ?", (match, MAX_BEST)).fetchall()
-            best = []
+                try:
+                    hits = connection.execute(
+                        f"{select} AND kind = ? ORDER BY score, kind, ref_id LIMIT ?",
+                        (match, kind, limit),
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    hits = []
+                groups.append(
+                    {
+                        "key": kind,
+                        "label": label,
+                        "total": counts.get(kind, 0),
+                        "items": _describe_hits(connection, kind, hits),
+                    }
+                )
+            best_hits = connection.execute(
+                f"{select} ORDER BY score, kind, ref_id LIMIT ?", (match, MAX_BEST * 2)
+            ).fetchall()
+            best: list[dict[str, Any]] = []
+            seen: set[tuple[str, str]] = set()
             for hit in best_hits:
-                best.extend(_describe_hits(connection, hit["kind"], [hit]))
+                key = (hit["kind"], hit["ref_id"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                described = _describe_hits(connection, hit["kind"], [hit])
+                if not described:
+                    continue
+                best.extend(described)
+                if len(best) >= MAX_BEST:
+                    break
     except sqlite3.OperationalError:
         return None
     return {"groups": groups, "best": best}
