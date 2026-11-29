@@ -500,7 +500,13 @@
 
   function csvFrom(groups) {
     const header = ["Tela", "Tipo", "Severidade", "Código", "Descrição", "Seletor", "Detalhes", "Como corrigir"];
-    const escapeCell = (value) => `"${String(value === null || value === undefined ? "" : value).replace(/"/g, '""').replace(/\s+/g, " ")}"`;
+    const escapeCell = (value) => {
+      const raw = String(value === null || value === undefined ? "" : value);
+      const text = raw.replace(/"/g, '""').replace(/\s+/g, " ");
+      // Spreadsheets evaluate cells starting with these characters as formulas.
+      const safe = /^[=+\-@\t\r]/.test(raw) ? "'" + text : text;
+      return `"${safe}"`;
+    };
     const lines = [header.map(escapeCell).join(";")];
     groups.forEach((group) => {
       group.issues.forEach((issue) => {

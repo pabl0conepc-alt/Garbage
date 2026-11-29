@@ -83,12 +83,23 @@ _SECRET_NAMES = (
 )
 # The key may be quoted (JSON-like evidence quotes) and carry a prefix such as
 # ``db_password`` or ``client_secret``; a bare ``\bpassword\b`` misses both.
-_ASSIGNMENT = re.compile(
-    r"(?i)(?<!\w)(?P<key_quote>[\"']?)"
+_KEY_PATTERN = (
+    r"(?<!\w)(?P<key_quote>[\"']?)"
     r"(?P<key>(?:[A-Za-z0-9]+[_-])*(?:" + "|".join(_SECRET_NAMES) + r"))\b(?P=key_quote)"
-    r"\s*[:=]\s*(?P<value_quote>[\"']?)"
+)
+_ASSIGNMENT = re.compile(
+    r"(?i)" + _KEY_PATTERN +
+    # A space is also used as a separator ("db password hunter2"); require a
+    # word character next so a leftover "=" is never mistaken for a value.
+    r"(?:\s*[:=]\s*|\s+(?=[A-Za-z0-9_]))(?P<value_quote>[\"']?)"
     r"(?P<value>[^\s,;\[\]{}\"']{1,200})(?![A-Za-z0-9_])(?P=value_quote)"
     r"(?!\s*\[REDACTED\])"
+)
+# Quoted values may contain spaces: the unquoted pattern above stops at the
+# first whitespace and would leave "super secret value" in the evidence.
+_QUOTED_ASSIGNMENT = re.compile(
+    r"(?i)" + _KEY_PATTERN +
+    r"\s*[:=]\s*(?P<value_quote>[\"'])(?P<value>[^\"'\r\n]{1,200})(?P=value_quote)"
 )
 _SCHEME_SECRET = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{8,}")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
@@ -183,7 +194,21 @@ def redact_secrets(text: str) -> str:
     value = _XML_SECRET.sub(
         lambda match: f"<{match.group('tag')}>{REDACTED}</{match.group('tag')}>", value
     )
-    value = _ASSIGNMENT.sub(lambda match: f"{match.group('key')}={REDACTED}", value)
+
+    def replace_quoted(match: re.Match[str]) -> str:
+        if match.group("value") == REDACTED:
+            return match.group(0)  # idempotent; do not nest markers
+        start = match.start("value") - match.start()
+        end = match.end("value") - match.start()
+        text = match.group(0)
+        return text[:start] + REDACTED + text[end:]
+
+    value = _QUOTED_ASSIGNMENT.sub(replace_quoted, value)
+    value = _ASSIGNMENT.sub(
+        lambda match: match.group(0) if match.group("value") == REDACTED
+        else f"{match.group('key')}={REDACTED}",
+        value,
+    )
     return value
 
 

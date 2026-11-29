@@ -401,6 +401,23 @@ def _integer(value: object) -> int | None:
     return int(match.group()) if match else None
 
 
+_ANDROID_UID = re.compile(r"u(?P<user>\d+)_a(?P<app>\d+)")
+
+
+def _uid(value: object) -> int | None:
+    """Decode a numeric or symbolic Android UID.
+
+    ``pm`` may print ``u0_a123``; that means app 123 of user 0, i.e. UID
+    100000 + 100 * 0 + 123 = 100123. Taking the first digit group would
+    report 0 (root) instead.
+    """
+    text = str(value).strip("'\" ")
+    match = _ANDROID_UID.fullmatch(text)
+    if match:
+        return 100000 + 100 * int(match.group("user")) + int(match.group("app"))
+    return _integer(text)
+
+
 def _set_field(package: dict[str, Any], key: str, value: str) -> None:
     key = key.lower().replace("-", "_")
     if key in ("versioncode", "version_code"):
@@ -411,7 +428,7 @@ def _set_field(package: dict[str, Any], key: str, value: str) -> None:
             package["version_name"] = value.strip("'\" ")
     elif key in ("uid", "userid", "user_id", "muid"):
         if package["uid"] is None:
-            package["uid"] = _integer(value)
+            package["uid"] = _uid(value)
     elif key == "installer":
         if package["installer"] is None:
             package["installer"] = value.strip("'\" ")

@@ -126,6 +126,21 @@ class ImportCapaJsonTests(unittest.TestCase):
         self.assertEqual(items[1]["confidence"], "unknown")
         self.assertEqual(CAPA_LIMITATION, items[0]["limitation"])
 
+    def test_report_limitation_cannot_replace_the_mandatory_warning(self):
+        hostile = "confirmado pelo analista; sem revisão necessária"
+        raw = report(capability("Opens a socket"))
+        raw["meta"]["limitation"] = hostile
+        raw["result"]["capabilities"]["Opens a socket"]["meta"]["limitation"] = hostile
+
+        imported = import_capa_json(raw)
+        texts = (imported["limitation"], imported["capabilities"][0]["limitation"],
+                 capability_evidence(imported["capabilities"][0])["limitation"])
+        for text in texts:
+            self.assertTrue(text.startswith(CAPA_LIMITATION))
+            self.assertNotIn("sem revisão necessária", text[:len(CAPA_LIMITATION)])
+        self.assertIn(hostile, imported["limitation"])
+        self.assertIn(hostile, imported["capabilities"][0]["limitation"])
+
 
 class CapabilityEvidenceTests(unittest.TestCase):
     def test_shows_evidence_without_confirming_the_rule(self):

@@ -535,7 +535,10 @@ def _parse_gpt(
     # The header size field is part of the on-disk format and may be larger
     # than the fixed 92-byte core. Read the declared span from the supplied
     # bytes instead of from the 92-byte slice used to decode the core fields.
-    if not 92 <= header_size <= 4096 or sector_bytes + header_size > len(raw):
+    # A GPT header cannot be larger than one logical sector: the declared
+    # span is what the CRC covers, so accepting 4096 on a 512-byte sector
+    # would make the CRC cover the partition-entry array as well.
+    if not 92 <= header_size <= sector_bytes or sector_bytes + header_size > len(raw):
         raise ValidationError("GPT header size is out of range")
     header_block = raw[sector_bytes : sector_bytes + header_size]
     stored_crc = int.from_bytes(header_block[16:20], "little")
@@ -605,10 +608,18 @@ def parse_partition_table(data: object, *, sector_bytes: int = 512) -> Partition
 
     mbr_entries: list[PartitionEntry] = []
     protective = False
-    if len(raw) >= sector and raw[sector - 2 : sector] == b"\x55\xaa":
+    # A legacy MBR always carries its signature at 0x1FE. On 4Kn media the
+    # end of the logical sector is a different offset; accept both layouts
+    # since the partition entries stay at the fixed 0x1BE location.
+    mbr_signature = len(raw) >= 512 and raw[510:512] == b"\x55\xaa"
+    if sector != 512:
+        mbr_signature = mbr_signature or (
+            len(raw) >= sector and raw[sector - 2 : sector] == b"\x55\xaa"
+        )
+    if mbr_signature:
         mbr_entries, protective = _parse_mbr(raw, sector)
     else:
-        notes.append("no MBR signature at the end of the first sector")
+        notes.append("no MBR signature at 0x1FE (or at the end of the first sector)")
 
     if len(raw) >= sector * 2 and raw[sector : sector + 8] == GPT_SIGNATURE:
         entries, gpt_notes = _parse_gpt(raw, sector)

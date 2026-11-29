@@ -196,6 +196,9 @@ def _restricted_collection_label(value: object) -> bool:
         label = label[4:].strip()
     elif label.startswith("tlp "):
         label = label[4:].strip()
+    elif label.startswith("tlp-"):
+        # ``_label`` already normalises underscores: TLP_RED -> tlp-red.
+        label = label[4:].strip()
     if label in ("amber+strict", "amber strict", "amberstrict"):
         return True
     if label in TLP and TlpLevel(label) is TlpLevel.RED:
@@ -212,12 +215,14 @@ def is_restricted(item: object) -> bool:
     Records without a classification are kept: the ``collection_basis``
     values used by the database are free-form, so only the labels explicitly
     mapped to TLP:RED there count as restricted.
+
+    Self-declared ``allow_export``/``export_allowed`` flags carry no authority:
+    a record cannot authorise its own release, including when the flag sits in
+    ``metadata`` or inside the ``analysis_json`` payload.
     """
     if item is None:
         return False
     if isinstance(item, dict):
-        if item.get("allow_export") is True or item.get("export_allowed") is True:
-            return False
         for key in CLASSIFICATION_KEYS:
             if key in item and classification_to_tlp(item[key]) is TlpLevel.RED:
                 return True
@@ -297,6 +302,28 @@ def validate_distribution(
     return level, audience
 
 
+def _package_level(
+    tlp: object,
+    groups: list[list[Any]],
+    *,
+    distribution: str | None,
+    allow_restricted: bool,
+) -> tuple[TlpLevel, str]:
+    """Label a package containing the records that will actually be exported.
+
+    Including a TLP:RED record with ``allow_restricted=True`` must never
+    re-label that content as GREEN/AMBER: the package inherits the strictest
+    level and its audience is narrowed accordingly. A caller that asks for a
+    broader audience explicitly gets a ``ValidationError`` (fail closed).
+    """
+    level = normalize_tlp(tlp)
+    if any(is_restricted(item) for group in groups for item in group):
+        level = TlpLevel.RED
+    return validate_distribution(
+        level, distribution=distribution, allow_restricted=allow_restricted
+    )
+
+
 def _misp_distribution(audience: str) -> str:
     return _MISP_DISTRIBUTION.get(audience, "0")
 
@@ -343,14 +370,15 @@ def build_stix(
     database: str, investigation_id: str, *, tlp: str = "amber", include_personal: bool = False,
     distribution: str | None = None, allow_restricted: bool = False,
 ) -> dict[str, Any]:
-    level, audience = validate_distribution(
-        tlp, distribution=distribution, allow_restricted=allow_restricted
-    )
     report = build_report(database, investigation_id)
     files, techniques = _case_extras(database, investigation_id)
     entities, skipped_entities = _partition_restricted(report["entities"], allow_restricted=allow_restricted)
     observations, skipped_observations = _partition_restricted(report["observations"], allow_restricted=allow_restricted)
     files, skipped_files = _partition_restricted(files, allow_restricted=allow_restricted)
+    level, audience = _package_level(
+        tlp, [entities, observations, files],
+        distribution=distribution, allow_restricted=allow_restricted,
+    )
     case = report["investigation"]
     now = _stix_time(None)
     marking_id, _ = TLP[level.value]
@@ -473,13 +501,14 @@ def build_misp(
     database: str, investigation_id: str, *, tlp: str = "amber", include_personal: bool = False,
     distribution: str | None = None, allow_restricted: bool = False,
 ) -> dict[str, Any]:
-    level, audience = validate_distribution(
-        tlp, distribution=distribution, allow_restricted=allow_restricted
-    )
     report = build_report(database, investigation_id)
     files, techniques = _case_extras(database, investigation_id)
     entities = filter_restricted(report["entities"], allow_restricted=allow_restricted)
     files = filter_restricted(files, allow_restricted=allow_restricted)
+    level, audience = _package_level(
+        tlp, [entities, files],
+        distribution=distribution, allow_restricted=allow_restricted,
+    )
     case = report["investigation"]
     attributes: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
@@ -545,11 +574,15 @@ def build_ioc_csv(
     database: str, investigation_id: str, *, include_personal: bool = False, tlp: str = "amber",
     distribution: str | None = None, allow_restricted: bool = False,
 ) -> str:
-    level, audience = validate_distribution(
-        tlp, distribution=distribution, allow_restricted=allow_restricted
-    )
     report = build_report(database, investigation_id)
     files, _ = _case_extras(database, investigation_id)
+    entities = filter_restricted(report["entities"], allow_restricted=allow_restricted)
+    indicators = filter_restricted(report["indicators"], allow_restricted=allow_restricted)
+    files = filter_restricted(files, allow_restricted=allow_restricted)
+    level, audience = _package_level(
+        tlp, [entities, indicators, files],
+        distribution=distribution, allow_restricted=allow_restricted,
+    )
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(["type", "value", "origin", "verification", "confidence", "recorded_at", "context", "tlp", "distribution"])
@@ -561,13 +594,13 @@ def build_ioc_csv(
         seen.add((kind, value))
         writer.writerow([_cell(item) for item in (kind, value, origin, verification, confidence, recorded, context)] + [level.value, audience])
 
-    for entity in filter_restricted(report["entities"], allow_restricted=allow_restricted):
+    for entity in entities:
         if entity["entity_type"] in PERSONAL_TYPES and not include_personal:
             continue
         if entity["entity_type"] in ("domain", "ipv4", "ipv6", "url", "email", "hash", "file"):
             row(entity["entity_type"], entity.get("identifier") or entity.get("name"), "entity", entity.get("verification_status", ""), entity.get("confidence", ""), entity.get("created_at", ""), entity.get("name", ""))
-    for indicator in filter_restricted(report["indicators"], allow_restricted=allow_restricted):
+    for indicator in indicators:
         row(indicator["type"], indicator["value"], "observation", indicator.get("verification_status", ""), "", indicator.get("recorded_at", ""), (indicator.get("context") or "")[:200])
-    for analysis in filter_restricted(files, allow_restricted=allow_restricted):
+    for analysis in files:
         row("sha256", analysis["sha256"], "file-analysis", "", "", analysis.get("created_at", ""), analysis["file_name"])
     return buffer.getvalue()

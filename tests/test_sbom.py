@@ -393,6 +393,21 @@ class SpdxRdfTests(unittest.TestCase):
 
 
 class SharedBehaviorTests(unittest.TestCase):
+    def test_xml_adapters_reject_dtd_entities_and_unbounded_input(self):
+        payload = (
+            '<!DOCTYPE bom [<!ENTITY x "EXPANDED">]>'
+            '<bom xmlns="http://cyclonedx.org/schema/bom/1.5" version="1">'
+            '<components><component type="library"><name>&x;</name></component></components></bom>'
+        )
+        for importer in (import_cyclonedx_xml, import_spdx_rdf):
+            with self.subTest(importer=importer.__name__), self.assertRaisesRegex(
+                ValidationError, "DTD or entity"
+            ):
+                importer(payload)
+        with patch("garbage_intel.sbom.MAX_XML_BYTES", 10):
+            with self.assertRaisesRegex(ValidationError, "exceeds"):
+                import_cyclonedx_xml(CDX_XML)
+
     def test_adapters_do_not_use_each_others_parsers(self):
         with patch.object(ET, "fromstring", side_effect=AssertionError("XML não deve ser usado")):
             self.assertEqual(import_cyclonedx_json(CDX_JSON).version, "1.5")

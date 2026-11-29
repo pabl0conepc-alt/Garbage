@@ -150,7 +150,8 @@ class BrowserArtifactTests(unittest.TestCase):
         self.assertEqual(record["url"], "https://example.net/x")
         self.assertEqual(record["time"], "2024-03-04T05:06:07Z")
         self.assertEqual(record["visit_type"], "typed")
-        self.assertEqual(record["duration_us"], 700000)
+        self.assertIsNone(record["duration_us"])
+        self.assertEqual(record["session_id"], 700000)
 
     def test_firefox_places_rejects_wrong_database(self):
         path = self.database("History", "CREATE TABLE urls (url TEXT);")

@@ -77,7 +77,15 @@ ITEM_FLAGS: dict[str, int] = {
 
 FSEVENT_FLAGS: dict[str, int] = {**STREAM_FLAGS, **ITEM_FLAGS}
 
-_ITEM_MARKER_MASK = 0x00070000 | 0x00180000
+# Bits that switch numeric flags into the item-flag table. ItemCloned is an
+# item marker too; leaving it out made decode_flags(0x00400000) return [].
+_ITEM_MARKER_MASK = sum(
+    ITEM_FLAGS[name]
+    for name in (
+        "ItemIsFile", "ItemIsDir", "ItemIsSymlink", "OwnEvent",
+        "ItemIsHardlink", "ItemIsLastHardlink", "ItemCloned",
+    )
+)
 
 # Canonical order used both for flag rendering and for choosing one primary
 # action per directory event.

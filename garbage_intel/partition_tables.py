@@ -251,10 +251,16 @@ def _decode_header(
         return None, [f"{location} GPT signature 'EFI PART' not found at offset {offset}"], None
 
     header_size = _uint(data, offset + 12, 4) or 0
-    span = min(header_size, len(data) - offset)
+    # The declared span is what the CRC covers. It must fit in one logical
+    # sector, otherwise a header could claim the partition-entry array.
+    span = min(header_size, block_size, len(data) - offset)
     if header_size < GPT_HEADER_SIZE or span < GPT_HEADER_SIZE:
         issues.append(
             f"{location} GPT header size {header_size} is smaller than the required {GPT_HEADER_SIZE} bytes"
+        )
+    if header_size > block_size:
+        issues.append(
+            f"{location} GPT header size {header_size} exceeds the logical sector ({block_size} bytes)"
         )
     raw = bytearray(data[offset : offset + span])
     if span >= 20:

@@ -99,7 +99,8 @@ ausentes são `""`:
 | `target_path` | caminho de destino do download, exatamente como está no banco |
 | `state` | estado normalizado (`complete`, `finished`, `failed`, `paused`…) |
 | `received_bytes`, `total_bytes` | bytes recebidos e totais |
-| `duration_us` | duração da visita/sessão em microssegundos |
+| `duration_us` | duração real da visita em microssegundos (Chromium `visit_duration`); vazio no Firefox |
+| `session_id` | identificador de sessão do `moz_historyvisits` (Firefox), não uma duração |
 | `hidden` | sinal de ocultação da URL no histórico |
 
 Conversões de tempo:

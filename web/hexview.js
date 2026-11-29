@@ -19,7 +19,6 @@
   G.views = G.views || {};
 
   const ROW_HEIGHT = 24;
-  const HEADER_HEIGHT = ROW_HEIGHT;
   const OVERSCAN = 6;
   const MAX_MATCHES = 20000;
   const MAX_SEGMENTS = 3000;
@@ -161,6 +160,7 @@
       const next = byte === 0 ? KIND.zero : ASCII[byte] === "." && byte !== 0x2e ? KIND.other : KIND.printable;
       if (next === kind) continue;
       if (runs.length >= limit - 1) {
+        if (!runs.length) return [{ start: 0, end: bytes.length, kind: KIND.mixed }];
         runs[runs.length - 1].end = bytes.length;
         runs[runs.length - 1].kind = KIND.mixed;
         return runs;
@@ -474,15 +474,17 @@
 
     function changeBpr(value) {
       if (![8, 16, 24, 32].includes(value) || value === state.bpr) return;
-      /* O cabeçalho fixo ocupa ROW_HEIGHT antes do spacer: sem descontá-lo a
-         primeira linha visível avança uma posição a cada troca de bpr. */
-      const firstRow = Math.max(0, Math.floor((viewport.scrollTop - HEADER_HEIGHT) / ROW_HEIGHT));
+      /* scrollTop é sempre a linha do spacer: o cabeçalho sticky ocupa
+         ROW_HEIGHT no início do conteúdo, então scrollTop = linha * ROW_HEIGHT
+         mantém a mesma linha logo abaixo dele (mesma convenção de
+         ensureVisible() e renderWindow()). */
+      const firstRow = Math.max(0, Math.floor(viewport.scrollTop / ROW_HEIGHT));
       const firstOffset = firstRow * state.bpr;
       state.bpr = value;
       rebuildHeader();
       spacer.style.height = `${rowCount() * ROW_HEIGHT}px`;
       viewport.setAttribute("aria-rowcount", String(rowCount()));
-      viewport.scrollTop = HEADER_HEIGHT + Math.floor(firstOffset / value) * ROW_HEIGHT;
+      viewport.scrollTop = Math.floor(firstOffset / value) * ROW_HEIGHT;
       updateMeta();
       updateSelectionInfo();
       renderSoon(true);
@@ -601,8 +603,8 @@
       if (!state.bytes.length || !viewport.clientHeight) return;
       const top = Math.floor(offset / state.bpr) * ROW_HEIGHT;
       if (top < viewport.scrollTop) viewport.scrollTop = top;
-      else if (top + HEADER_HEIGHT + ROW_HEIGHT > viewport.scrollTop + viewport.clientHeight) {
-        viewport.scrollTop = top + HEADER_HEIGHT + ROW_HEIGHT - viewport.clientHeight;
+      else if (top + ROW_HEIGHT > viewport.scrollTop + viewport.clientHeight) {
+        viewport.scrollTop = top + ROW_HEIGHT - viewport.clientHeight;
       }
     }
 
