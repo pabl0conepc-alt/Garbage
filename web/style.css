@@ -12491,3 +12491,87 @@ body { background: transparent; }
   .tool-result-label { grid-column: 1 / -1; }
   .tool-row { grid-template-columns: 1fr; }
 }
+
+/* ================================================================== */
+/* Acessibilidade visual — acréscimos finais                           */
+/* Apenas adições: nenhuma regra anterior é alterada, nenhuma medida de
+   layout é modificada e nenhum recurso externo é carregado. O anel de
+   foco e a área de toque são desenhados sem deslocar elementos.        */
+/* ================================================================== */
+
+/* ---- Foco visível ---------------------------------------------------- */
+/* currentColor acompanha o tema (claro ou escuro) sem introduzir cor
+   decorativa: a cor do contorno já tem contraste com o próprio fundo. */
+:where(a[href], button, input, select, textarea, summary,
+       [role="button"], [role="link"], [role="tab"],
+       [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid currentColor !important;
+  outline-offset: 2px !important;
+}
+
+/* SVG não renderiza outline de forma consistente; o traço faz o papel
+   do anel nos controles desenhados em tela. */
+:where(.chart-hit, .matrix-cell, .timeline-dot, .attack-cell,
+       .geo-marker, .sniper-node):focus-visible {
+  stroke: currentColor !important;
+  stroke-width: 2 !important;
+}
+
+@media (forced-colors: active) {
+  :where(a[href], button, input, select, textarea, summary,
+         [role="button"], [role="link"], [role="tab"],
+         [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid Highlight !important;
+  }
+  :where(.chart-hit, .matrix-cell, .timeline-dot, .attack-cell,
+         .geo-marker, .sniper-node):focus-visible {
+    stroke: Highlight !important;
+  }
+}
+
+/* ---- Alvos de toque -------------------------------------------------- */
+/* Com ponteiro grosso, um pseudo-elemento transparente amplia a área
+   clicável em 6 px para cada lado (12 px no total) sem alterar o layout.
+   Links dentro de texto corrente ficam de fora, conforme WCAG 2.2 2.5.8,
+   e summaries com seta própria mantêm o pseudo-elemento original. */
+@media (pointer: coarse) {
+  :where(button, [role="button"][tabindex],
+         a[href]:not(:where(p a, li a, td a, span a)),
+         summary:not(:where(.more-menu > summary, .dossier-raw > summary, .tool-json-node > summary))):not(:disabled):not(.skip-link) {
+    position: relative;
+  }
+  :where(button, [role="button"][tabindex],
+         a[href]:not(:where(p a, li a, td a, span a)),
+         summary:not(:where(.more-menu > summary, .dossier-raw > summary, .tool-json-node > summary))):not(:disabled):not(.skip-link)::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+    background: transparent;
+    pointer-events: auto;
+  }
+  :where(button, a[href], summary, input[type="button"],
+         input[type="submit"], input[type="reset"],
+         input[type="checkbox"], input[type="radio"]):not(:disabled) {
+    touch-action: manipulation;
+  }
+}
+
+/* ---- Movimento reduzido ---------------------------------------------- */
+/* Cobrem tanto a preferência do sistema quanto o interruptor local
+   data-reduce-motion, incluindo pseudo-elementos e transições de rolagem. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+  transition-duration: 0.01ms !important;
+}
