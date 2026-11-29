@@ -17,7 +17,7 @@ marks unimplemented capabilities as `planned` and refuses to enable them.
 | 3 | Core data and API | Complete |
 | 4 | Entities, sources, relationships, search | Complete for the implemented scope |
 | 5 | Evidence and file/media intelligence | Complete except OCR and video frames: documents, archives, images with EXIF/GPS and perceptual hashes, executables, YARA, custody |
-| 6 | CTI/OSINT | Complete for infrastructure and threats: 31 connectors, transforms, ATT&CK, Sigma, TAXII 2.1, STIX/MISP export; people are out of scope — see [PLANO_OSINT_CSINT.md](PLANO_OSINT_CSINT.md) |
+| 6 | CTI/OSINT | Complete for infrastructure and threats: 92 connectors, transforms, ATT&CK, Sigma, TAXII 2.1, STIX/MISP export; people are out of scope — see [PLANO_OSINT_CSINT.md](PLANO_OSINT_CSINT.md) |
 | 7 | Automation and plugin SDK | Complete: local plugins in a separate process, transforms, monitors on a schedule; no free-form flow runner by design |
 | 8 | Native C/C++/Rust engines | Optional helpers implemented with tested Python fallbacks; no benchmark |
 | 9 | Workstation UI | Complete for enabled modules; no UI for planned modules |
@@ -58,15 +58,16 @@ Delivered:
 - Canonical entity registry with aliases, types, confidence and verification.
 - Relationships with direction, confidence, provenance and cycle-safe deletion.
 - Source registry, case links and entity links.
-- Cross-record search grouped by record type.
+- Cross-record search grouped by record type; BM25-ranked FTS5 search with a
+  `LIKE` fallback was added later (migration 9).
 - Indicator extraction with source provenance, refanging, IPv6/CIDR support,
   canonical comparison and exact-value correlation with independent-source
   strength.
 
 Not delivered:
 
-- Ranked FTS5 search.
-- Bulk import formats (STIX, CSV mapping, MISP).
+- Bulk import of STIX bundles, CSV mappings or MISP events (TAXII objects can
+  be promoted into a case).
 
 ## Phase 5 — evidence and files
 
@@ -82,10 +83,11 @@ Delivered:
 
 Not delivered:
 
-- Full EXIF/XMP/IPTC media forensics.
+- Expanded media forensics (OCR, XMP/IPTC and video frames); basic EXIF with
+  GPS and perceptual hashes are delivered, and `media-forensics` stays `planned`.
 - Video/audio container parsing.
 - Malware disassembly, emulation or execution.
-- Native high-throughput engines.
+- Native high-throughput benchmarks (the optional helpers are delivered).
 
 ## Phase 6 — CTI/OSINT
 
@@ -109,21 +111,26 @@ Delivered:
   centrality, deterministic Louvain communities and shortest paths in C++
   (bit-identical Python fallback); node pivot that promotes approved findings
   to entities and unverified relationships citing their source.
+- Later additions: NVD and 92 connectors in total, offline ATT&CK, Sigma, TAXII
+  2.1 pulls, STIX/MISP/CSV export, MISP/OpenCTI pushes and Sniper cascade
+  search; website, domain and IP sources run as gated connectors.
 
-Not delivered:
+Not delivered (refused by policy, not pending):
 
-- Website, domain, IP and DNS collectors.
-- NVD connector (registered as planned).
-- STIX/TAXII, MITRE ATT&CK, MISP.
+- Search for people, breach data, stealer logs or account/profile tracking.
 - Any collection that would bypass authorization or rate limits.
 
 ## Phase 7 — automation and SDK
 
-Not delivered. [MODULE_DEVELOPMENT.md](MODULE_DEVELOPMENT.md) defines the
-contract and safety constraints. There is intentionally no dynamic plugin
-loader, scheduler or flow runner yet, because executing arbitrary code from a
-workspace directory is a security boundary that needs explicit design and
-tests.
+Delivered: [MODULE_DEVELOPMENT.md](MODULE_DEVELOPMENT.md) defines the contract
+and safety constraints; local plugins are approved by code digest and run in a
+separate process, transforms run from entities, and monitors execute on a
+schedule in one background thread with notifications and a configurable
+webhook.
+
+Not delivered: a free-form flow runner or plugin marketplace. Executing
+arbitrary code from a workspace directory stays a security boundary with
+explicit approval and tests.
 
 ## Phase 8 — native engines
 
@@ -160,7 +167,7 @@ Not delivered:
 
 Delivered:
 
-- 115 Python tests passing with native helpers (`make -C native`); 9 parity tests skip without the build.
+- 295 Python tests passing with native helpers (`make -C native`); 9 parity tests skip without the build.
 - Compile checks for all Python files.
 - `node --check` for all classic scripts.
 - jsdom smoke over every route with a seeded database: 0 failure records,
@@ -182,11 +189,11 @@ Delivered:
 
 - README, development status, architecture, OpenArchive matrix, API, schema,
   module guide, testing, security, installation and development docs.
-- Branch `feature/garbage-universal-intelligence-platform`.
+- Each increment lands as a reviewed pull request.
 
 Pending:
 
-- Commit, push and open the pull request. No merge.
+- Release and merge only with the repository owner's approval.
 
 ## Recommended next increments
 
@@ -196,7 +203,7 @@ Pending:
    intrusion sets and reports pulled from TAXII collections.
 3. A real-browser test suite run in CI (the current end-to-end test stops at
    HTTP).
-4. Native PDF output if a dependency-free writer proves good enough; until then
-   the browser's print.
+4. Extend the dependency-free PDF writer from Sniper reports to case reports;
+   until then the other reports use the browser's print.
 5. Notification delivery to a local command or file drop, never to a remote
    service by default.

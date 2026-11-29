@@ -1,10 +1,13 @@
 # Database schema
 
-Storage: SQLite 3, one file chosen by the analyst (`data/garbage.sqlite3` by
-default). Foreign keys are enabled. The schema is migrated additively; no
-migration drops user data.
+Storage: SQLite 3, one file chosen by the analyst (`.garbage/intelligence.sqlite3`
+by default, or `GARBAGE_DATABASE`). Foreign keys are enabled. The schema is
+migrated additively; no migration drops user data.
 
-Current schema version: **3** (`SCHEMA_VERSION` in `garbage_intel/db.py`).
+Declared schema version: **17** (`SCHEMA_VERSION` in `garbage_intel/db.py`).
+That constant is informational only: it appears in `GET /api/system` and is not
+used to apply migrations. Startup replays the `MIGRATIONS` ledger below, which
+has 20 entries and reaches version 20; the two numbers are not kept in step.
 
 ## Tables
 
@@ -242,6 +245,48 @@ Application-level preferences.
 
 Applied migration ledger used to make startup idempotent.
 
+### `geo_points`
+
+`id`, `investigation_id`, `label`, `latitude`, `longitude`, `note`,
+`source_reference`, `observed_at`, `created_at`
+
+Analyst-added map points; the case owns them (`ON DELETE CASCADE`).
+
+### `ai_sessions`
+
+`id`, `investigation_id`, `question`, `status`, `model`, `max_steps`,
+`steps_json`, `report`, `error`, `created_at`, `finished_at`
+
+One AI investigator run. The case link is cleared if the case is deleted;
+step history and the final report are stored as text.
+
+### Sniper tables
+
+- `sniper_searches`: `id`, `investigation_id`, `root_type`, `root_value`,
+  `purpose`, `legal_basis`, `requested_by`, `options_json`, `status`,
+  `query_count`, `planned_queries`, `indicator_count`, `finding_count`,
+  `error`, `created_at`, `finished_at`, `retention_until`
+- `sniper_nodes`: `search_id`, `indicator_type`, `value`, `depth`,
+  `parent_value`, `relation`, `relevance`, `reason`, `status`, `run_id`,
+  `connector_count`, `created_at`; primary key is search/type/value
+- `sniper_findings`: `id`, `search_id`, `node_type`, `node_value`,
+  `connector_id`, `source_name`, `source_url`, `category`, `result_type`,
+  `value`, `raw_json`, `content_hash`, `collected_at`, `published_at`,
+  `source_type`, `method`, `confidence`, `confidence_reason`, `verified`,
+  `related_json`, `response_sha256`, `cached`; unique per search and content
+  hash
+- `sniper_edges`: `search_id`, `source_type`, `source_value`, `target_type`,
+  `target_value`, `relation`, `connector_id`, `confidence`, `collected_at`
+- `sniper_suppressed`: `id`, `search_id`, `connector_id`, `result_type`,
+  `reason`, `value_hint`, `created_at` — recorded information-policy
+  suppressions
+- `sniper_events`: `id`, `search_id`, `at`, `level`, `message`,
+  `connector_id`, `elapsed_ms` — append-only execution audit
+
+All Sniper child rows cascade when their search is deleted; the search itself
+keeps an audit record when a case link is cleared. Retention is applied by the
+deletion routines, not by a database trigger.
+
 ## Migration history
 
 | Version | Description | Effect |
@@ -263,6 +308,9 @@ Applied migration ledger used to make startup idempotent.
 | 15 | AI assistant conversations and action log | `assistant_conversations`, `assistant_messages` |
 | 16 | Cases sent to MISP and OpenCTI | `cti_pushes` (platform, case, remote id, link, object count, time) |
 | 17 | Live URL checks with screenshots | `live_checks` (url, final url, result JSON, PNG screenshot, case, time) |
+| 18 | Analyst map points | `geo_points` (case, label, coordinates, note, provenance, time) with a case index |
+| 19 | AI investigator sessions | `ai_sessions` (case, question, status, model, step budget, steps JSON, report, error, times) |
+| 20 | Sniper cascade searches | `sniper_searches`, `sniper_nodes`, `sniper_findings`, `sniper_edges`, `sniper_suppressed`, `sniper_events`; `intel_source_status.total_latency_ms` for the source panel |
 
 Version 1 databases are upgraded in place. The application file format used by
 the evidence folder is unchanged.

@@ -742,7 +742,18 @@ same-origin Content Security Policy.
 
 ## Non-goals
 
-There are no write endpoints for website/domain/IP collection, OSINT
-connectors or automation. Those collection capabilities are not implemented and
-remain `planned`. Native C/C++/Rust helpers are local, read-only accelerators
-behind existing endpoints; they never fetch or write data.
+The earlier note that collection and automation had no write endpoints is out
+of date: OSINT runs are created with `POST /api/intel/runs`, monitors with
+`/api/monitors`, local plugins with `/api/plugins`, TAXII pulls with
+`POST /api/taxii/servers/{id}/pull` and `POST /api/taxii/objects/to-case`, and
+MISP/OpenCTI pushes with `POST /api/investigations/{id}/push/(misp|opencti)`.
+Website/domain/IP reconnaissance runs through the same connectors, gated by an
+explicit target-contact switch. Search is FTS5-ranked where available with a
+`LIKE` fallback, and Sniper exports include a native PDF writer. Native C/C++
+and Rust helpers remain local, read-only accelerators behind existing
+endpoints; they never fetch or write data.
+
+Still out of scope by policy: searching for people, profile or username
+enrichment, breach or stealer-log data, doxxing, covert collection and anything
+that bypasses authorization or rate limits. Not implemented: authentication,
+TLS, remote deployment, OCR/video frames and a free-form flow runner.

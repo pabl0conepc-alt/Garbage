@@ -1,8 +1,11 @@
 # Plano — expansão OSINT / CTI do GARBAGE
 
-Data da pesquisa: 2026-11-12. Este documento é um plano: nada aqui está
-implementado ainda. "CSINT" foi interpretado como inteligência cibernética
-(CTI — infraestrutura, malware, vulnerabilidades e ameaças).
+Data da pesquisa: 2026-11-12. O documento começou como plano, mas as fases
+1–11 abaixo foram implementadas e seus resultados estão registrados na
+seção 8; as tabelas descrevem entregas, não trabalho pendente. "CSINT" foi
+interpretado como inteligência cibernética (CTI — infraestrutura, malware,
+vulnerabilidades e ameaças). As exclusões por política (pessoas, vazamentos,
+*stealer logs*, rastreamento) continuam válidas.
 
 ## 1. Referências
 
@@ -164,14 +167,14 @@ Mantendo o design system monocromático do PR #8:
 | --- | --- | --- |
 | 1 | Cliente HTTP seguro (anti-SSRF), cache, limitador, tabelas `intel_*`, registro de conectores — **concluída** (`net.py`, `intel.py`, migração 4) | — |
 | 2 | Conectores sem chave: RDAP, DNS, crt.sh, Wayback, Team Cymru, EPSS e KEV local — **concluída** (`modules/intel_connectors.py`). URLhaus e ThreatFox passaram para a fase 7: a abuse.ch agora exige Auth-Key em todas as APIs | 1 |
-| 3 | Multi-Source Search + painel de fontes (backend e UI) | 2 |
+| 3 | Multi-Source Search + painel de fontes (backend e UI) — **concluída** (`api.py`, `/api/intel/runs`, `intel_source_status`) | 2 |
 | 4 | Inteligência de domínio, IP/ASN, certificados e web — **concluída**: domínio e IP/ASN na fase 2; certificado TLS e impressão digital web (com trava própria de contato com o alvo), parser X.509 e hash de favicon em Python | 2 |
 | 5 | Pivô no grafo + algoritmos C++ — **concluída**: centralidade (grau, intermediação, harmônica), comunidades Louvain e caminho mais curto em C++ com referência Python idêntica; pivô do nó com aprovação por resultado | 3, 4 |
 | 6 | Motores de arquivo — **concluída**: TLSH e ssdeep em C (idênticos ao py-tlsh 5 e ao ssdeep 2.14) com busca de arquivos parecidos; scanner de assinaturas embutidas em Rust (29 formatos, paridade com Python); OLE/VBA, MSI, LNK, ISO 9660 e RTF; motor YARA próprio (subconjunto conferido com o YARA 4.5.5, sem libyara) com conjuntos de regras no workspace | — (paralelo) |
 | 7 | Mais fontes — **concluída**: 17 conectores novos. Sem chave: Shodan InternetDB, RIPEstat, PeeringDB, IPinfo, CIRCL hashlookup, urlscan.io, Cert Spotter, NVD, OSV, GreyNoise, OTX e Shodan host. Com chave do usuário: VirusTotal, AbuseIPDB, URLhaus, ThreatFox e MalwareBazaar. Gerenciador local de chaves (migração 6), que nunca devolve a chave | 1 |
-| 8 | ATT&CK offline, exportação STIX/MISP, typosquatting em Rust | 2 |
-| 9 | Monitoramento local e notificações | 3 |
-| 10 | FTS5, revisão de acessibilidade, testes de ponta a ponta, documentação, atualização da matriz OpenArchive | todas |
+| 8 | ATT&CK offline, exportação STIX/MISP, typosquatting em Rust — **concluída** (`modules/attack.py`, `cti_export.py`, `modules/typosquat.py` com referência Python) | 2 |
+| 9 | Monitoramento local e notificações — **concluída** (`monitoring.py`, `/api/monitors`, webhook opcional configurado pelo analista) | 3 |
+| 10 | FTS5, revisão de acessibilidade, testes de ponta a ponta, documentação, atualização da matriz OpenArchive — **concluída** (FTS5 na migração 9 e testes HTTP ponta a ponta; sem suíte automatizada em navegador real) | todas |
 
 A fase 6 não depende de rede e pode andar em paralelo às fases 1–5.
 
