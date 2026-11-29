@@ -59,6 +59,7 @@ from .redaction import mask_secrets, sanitize_log
 from .modules import sigma, taxii
 from . import assistant, cases, cti_platforms, custody, monitoring, plugins
 from .report_sections import parse_sections
+from .validation import parse_integer, require_string
 from .graph_io import import_graph
 from .graph_add import add_to_graph
 from .auto_pivot import expand as auto_pivot
@@ -213,10 +214,7 @@ def _query_int(
     raw = _query_text(query, key, "").strip()
     if not raw:
         return default
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise ValidationError(f"{key} must be an integer") from exc
+    return parse_integer(raw, key, default=default)
 
 
 def _query_bool(query: dict[str, list[str]], key: str) -> bool:
@@ -338,9 +336,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         value = payload.get(key)
         if value is None and not required:
             return None
-        if not isinstance(value, str):
-            raise ValidationError(f"{key} must be a string")
-        return value
+        return require_string(value, key, max_length=MAX_BODY_BYTES)
 
     def _module(self, module_id: str) -> None:
         with _connection(self.database_path) as connection:
