@@ -55,6 +55,7 @@ from .cti_export import build_ioc_csv, build_misp, build_stix
 from .modules import actors, attack, email_analysis, live_check
 from .geoint import geo_points
 from .net import NetworkError
+from .redaction import mask_secrets, sanitize_log
 from .modules import sigma, taxii
 from . import assistant, cases, cti_platforms, custody, monitoring, plugins
 from .report_sections import parse_sections
@@ -346,10 +347,12 @@ class RequestHandler(BaseHTTPRequestHandler):
             return module_enabled(connection, module_id)
 
     def _handle_app_error(self, error: AppError) -> None:
-        self._error(error.status, str(error), error.code)
+        self._error(error.status, mask_secrets(error), error.code)
 
     def _handle_value_error(self, error: ValueError) -> None:
-        message = str(error)
+        # A validation message may quote a field the operator filled with a
+        # credential; scrub it before returning the error to the UI.
+        message = mask_secrets(error)
         if message.startswith("investigation not found:"):
             self._error(404, message)
         elif message.startswith("no CISA KEV cache"):
@@ -419,7 +422,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._send(200, content_type, body)
 
     def log_message(self, format: str, *args: object) -> None:
-        print(f"garbage-api: {format % args}", file=sys.stderr)
+        # Request lines can carry query strings with tokens. Keep the log
+        # single-line, bounded and free of credential values (G-1026).
+        print(f"garbage-api: {sanitize_log(format % args)}", file=sys.stderr)
 
     # --- health and workspace ------------------------------------------------
 

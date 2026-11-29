@@ -28,6 +28,7 @@ from .errors import NotFoundError, ValidationError
 from .intel import Connector, ConnectorContext, Finding, register_connector
 from .intel_keys import get_secret, set_key, delete_key
 from .net import FetchResult, NetworkError
+from .redaction import mask_secrets
 from .store import get_investigation
 
 FETCH: Callable[..., FetchResult] = net.fetch
@@ -135,7 +136,7 @@ def _request(database: str, kind: str, path: str, *, payload: Any = None, method
             timeout=60.0,
         )
     except NetworkError as exc:
-        raise NetworkError(str(exc).replace(key, "***")) from exc
+        raise NetworkError(mask_secrets(exc, key)) from exc
     try:
         data = json.loads(result.body.decode("utf-8")) if result.body else None
     except (UnicodeDecodeError, json.JSONDecodeError):

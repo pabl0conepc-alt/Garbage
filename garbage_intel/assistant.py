@@ -41,6 +41,7 @@ from .entities import (
 from .errors import ConflictError, NotFoundError, ValidationError
 from .intel import get_run, run_query
 from .net import FetchResult, NetworkError
+from .redaction import mask_secrets
 from .store import add_observation, create_investigation, get_investigation, list_investigations
 
 API = "https://openrouter.ai/api/v1"
@@ -947,7 +948,7 @@ def _chat(database: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
     try:
         return llm.chat_with_tools(database, messages, tool_schemas(), fetch=FETCH)
     except llm.LLMError as exc:
-        raise AssistantError(str(exc).replace(llm.api_key(database) or "\0", "***")) from exc
+        raise AssistantError(mask_secrets(exc, llm.api_key(database))) from exc
 
 
 def _loop(database: str, conversation_id: str) -> None:
