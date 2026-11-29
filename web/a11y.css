@@ -554,3 +554,259 @@ html[data-a11y-contrast="true"] .a11y-panel {
     --a11y-line-strong: var(--border-strong, #ffffff);
   }
 }
+
+/* ---------------- wave 2: alto contraste sem cores decorativas ------- */
+/* Correção de cascata: o tema claro no fim de style.css usa
+   :root:not([data-theme="contrast"]) (mais específico que o bloco original
+   deste arquivo) e reaplicava tokens claros/coloridos mesmo com o alto
+   contraste ligado. Estas declarações vêm depois e usam !important somente
+   para vencer essa camada. Toda a paleta é preto, branco e cinza; os tons
+   usados como texto ou dado ficam em #8c8c8c ou mais claros (>= 4.5:1
+   sobre preto). Nenhuma dimensão de layout é alterada. */
+
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast),
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast) :is(
+  .rail, .rail .display-menu, .graph-stage, .board-stage, .geo-stage,
+  .query-bar, .graph-toolbar, .graph-controls
+) {
+  color-scheme: dark !important;
+
+  --background: #000000 !important;
+  --background-secondary: #000000 !important;
+  --surface: #0a0a0a !important;
+  --surface-secondary: #101010 !important;
+  --surface-tertiary: #181818 !important;
+  --border: #ffffff !important;
+  --border-subtle: #a6a6a6 !important;
+  --border-strong: #ffffff !important;
+  --divider: #808080 !important;
+
+  --text-primary: #ffffff !important;
+  --text-secondary: #ffffff !important;
+  --text-muted: #e6e6e6 !important;
+  --icon-primary: #ffffff !important;
+  --icon-secondary: #ffffff !important;
+  --accent: #ffffff !important;
+  --accent-hover: #ffffff !important;
+  --accent-strong: #ffffff !important;
+  --accent-contrast: #000000 !important;
+
+  --glass-1: #0a0a0a !important;
+  --glass-2: #101010 !important;
+  --glass-3: #181818 !important;
+  --glass-4: #242424 !important;
+  --glass-chrome: #000000 !important;
+  --glass-chrome-strong: #000000 !important;
+  --glass-line: #ffffff !important;
+  --glass-line-strong: #ffffff !important;
+  --glass-line-faint: #a6a6a6 !important;
+  --glass-edge: inset 0 0 0 0 transparent !important;
+  --glass-edge-strong: inset 0 0 0 0 transparent !important;
+  --glass-blur: none !important;
+  --glass-blur-soft: none !important;
+  --shadow-soft: none !important;
+  --shadow-deep: none !important;
+  --shadow: none !important;
+  --light-1: transparent !important;
+  --light-2: transparent !important;
+  --light-3: transparent !important;
+  --texture-dot: transparent !important;
+
+  --state-hover: #1a1a1a !important;
+  --state-active: #262626 !important;
+  --state-selected: #303030 !important;
+  --state-focus: #ffffff !important;
+  --selection: #ffffff !important;
+  --focus-ring: 0 0 0 2px #000000, 0 0 0 4px #ffffff !important;
+  --overlay: rgba(0, 0, 0, 0.92) !important;
+
+  --pill-fill: #000000 !important;
+  --pill-line: #ffffff !important;
+  --pill-shine: inset 0 0 0 0 transparent !important;
+  --pill-drop: none !important;
+
+  --success: #ffffff !important;
+  --warning: #ffffff !important;
+  --danger: #ffffff !important;
+  --info: #ffffff !important;
+  --success-soft: #101010 !important;
+  --warning-soft: #101010 !important;
+  --danger-soft: #101010 !important;
+  --info-soft: #101010 !important;
+  --green: #ffffff !important;
+  --amber: #ffffff !important;
+  --red: #ffffff !important;
+  --violet: #ffffff !important;
+  --violet-soft: #101010 !important;
+
+  --layer-people: #ffffff !important;
+  --layer-accounts: #e6e6e6 !important;
+  --layer-domains: #cccccc !important;
+  --layer-ips: #b3b3b3 !important;
+  --layer-files: #999999 !important;
+  --layer-groups: #8c8c8c !important;
+  --layer-other: #8c8c8c !important;
+
+  --viz-1: #ffffff !important;
+  --viz-2: #e6e6e6 !important;
+  --viz-3: #cccccc !important;
+  --viz-4: #b3b3b3 !important;
+  --viz-5: #999999 !important;
+  --viz-6: #8c8c8c !important;
+  --viz-7: #ffffff !important;
+  --viz-8: #999999 !important;
+  --viz-good: #ffffff !important;
+  --viz-warning: #e6e6e6 !important;
+  --viz-serious: #cccccc !important;
+  --viz-critical: #ffffff !important;
+  --viz-neutral: #a6a6a6 !important;
+  --viz-grid: #808080 !important;
+  --viz-axis: #a6a6a6 !important;
+  --viz-seq-1: #ffffff !important;
+  --viz-seq-2: #e6e6e6 !important;
+  --viz-seq-3: #cccccc !important;
+  --viz-seq-4: #b3b3b3 !important;
+  --viz-seq-5: #999999 !important;
+  --dash-series-1: #ffffff !important;
+  --dash-series-2: #b3b3b3 !important;
+}
+
+/* Texturas e brilhos fixados em style.css também são decorativos. */
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast),
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast) body {
+  background-color: #000000 !important;
+  background-image: none !important;
+}
+
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast)
+  :is(.graph-stage, .board-stage, .geo-stage) {
+  background-image: none !important;
+}
+
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast)
+  .rail .nav-link.is-active {
+  background-color: #303030 !important;
+  background-image: none !important;
+  border-color: #ffffff !important;
+  box-shadow: none !important;
+}
+
+/* Glifos de toast com cores próprias viram monocromáticos. */
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast) .toast::before {
+  background: #000000 !important;
+  color: #ffffff !important;
+}
+
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast) .graph-ask:focus-within {
+  border-color: #ffffff !important;
+}
+
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast) .graph-ask-send {
+  background: #ffffff !important;
+  color: #000000 !important;
+}
+
+/* Seleção de texto: fundo branco exige texto preto para continuar legível. */
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast) ::selection {
+  background: #ffffff !important;
+  color: #000000 !important;
+}
+
+/* superfícies e indicadores com cor fixa em style.css (o tema claro
+   escreve valores literais com especificidade alta). */
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast)
+  :is(.rail, .rail .rail-search, .rail .notify-count, .toast,
+      .tooltip, .command-dialog, .app-dialog, .mobile-nav-toggle) {
+  background-color: #000000 !important;
+  color: #ffffff !important;
+  border-color: #ffffff !important;
+  box-shadow: none !important;
+}
+
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast) .rail .notify-count {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+}
+
+/* O ponto "somente local" é decorativo (aria-hidden): sem verde. */
+:root:is([data-a11y-contrast="true"], .a11y-high-contrast) .live-dot {
+  background: #ffffff !important;
+  box-shadow: none !important;
+}
+
+/* Preferência do sistema: aplica a mesma base monocromática sem depender
+   do botão local, mantendo a promessa de nenhuma cor decorativa. */
+@media (prefers-contrast: more) {
+  :root {
+    color-scheme: dark !important;
+    --background: #000000 !important;
+    --surface: #0a0a0a !important;
+    --surface-secondary: #101010 !important;
+    --surface-tertiary: #181818 !important;
+    --border: #ffffff !important;
+    --border-subtle: #a6a6a6 !important;
+    --border-strong: #ffffff !important;
+    --divider: #808080 !important;
+    --text-primary: #ffffff !important;
+    --text-secondary: #ffffff !important;
+    --text-muted: #e6e6e6 !important;
+    --icon-primary: #ffffff !important;
+    --icon-secondary: #ffffff !important;
+    --accent: #ffffff !important;
+    --accent-hover: #ffffff !important;
+    --accent-contrast: #000000 !important;
+    --glass-1: #0a0a0a !important;
+    --glass-2: #101010 !important;
+    --glass-3: #181818 !important;
+    --glass-4: #242424 !important;
+    --glass-chrome: #000000 !important;
+    --glass-chrome-strong: #000000 !important;
+    --glass-line: #ffffff !important;
+    --glass-line-strong: #ffffff !important;
+    --glass-line-faint: #a6a6a6 !important;
+    --glass-blur: none !important;
+    --glass-blur-soft: none !important;
+    --shadow-soft: none !important;
+    --shadow-deep: none !important;
+    --light-1: transparent !important;
+    --light-2: transparent !important;
+    --light-3: transparent !important;
+    --texture-dot: transparent !important;
+    --state-focus: #ffffff !important;
+    --selection: #ffffff !important;
+    --focus-ring: 0 0 0 2px #000000, 0 0 0 4px #ffffff !important;
+  }
+  html { background-image: none !important; }
+
+  /* Mesmas superfícies literais do modo local, pelo mesmo motivo. */
+  :is(html, body, .rail, .rail .rail-search, .toast, .tooltip,
+      .command-dialog, .app-dialog, .graph-stage, .board-stage,
+      .geo-stage, .mobile-nav-toggle) {
+    background-color: #000000 !important;
+    background-image: none !important;
+    color: #ffffff !important;
+  }
+  .rail .nav-link.is-active {
+    background-color: #303030 !important;
+    background-image: none !important;
+    border-color: #ffffff !important;
+  }
+  .rail .notify-count { background: #ffffff !important; color: #000000 !important; }
+  .toast::before { background: #000000 !important; color: #ffffff !important; }
+  .live-dot { background: #ffffff !important; box-shadow: none !important; }
+  .graph-ask-send { background: #ffffff !important; color: #000000 !important; }
+  ::selection { background: #ffffff !important; color: #000000 !important; }
+}
+
+/* O rótulo do filtro do painel é um <label>, não um <button>: a regra
+   global de ponteiro grosso não alcança etiquetas. */
+@media (pointer: coarse) {
+  .a11y-check { position: relative; }
+  .a11y-check::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+    background: transparent;
+    pointer-events: auto;
+  }
+}
