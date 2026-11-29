@@ -3,6 +3,12 @@
 Rule sets are compiled on save so syntax errors surface immediately. Enabled
 sets run against every new file analysis inside a separate process with a
 deadline (see ``yara_engine.run_isolated``).
+
+A bounded, opt-in compilation cache avoids re-parsing unchanged sources on
+repeated validation/scans. The child process receives compiled rule sets only
+when their source fingerprint matches; otherwise it recompiles the source. A
+ruleset that fails to compile is reported with an error and an empty match list
+without aborting the other sets. See ``docs/YARA_ENGINE_IMPROVEMENTS.md``.
 """
 
 from __future__ import annotations
@@ -16,6 +22,10 @@ from ..validation import clean_text
 from . import yara_engine
 
 SCAN_TIMEOUT_SECONDS = 20.0
+
+# The engine cache is opt-in; the workspace integration opts in with a small
+# LRU so unchanged rule sources are not recompiled on each validation/scan.
+COMPILATION_CACHE = yara_engine.CompilationCache()
 
 
 def _row(row: sqlite3.Row, *, with_source: bool = True) -> dict[str, Any]:
@@ -34,27 +44,45 @@ def _row(row: sqlite3.Row, *, with_source: bool = True) -> dict[str, Any]:
     return item
 
 
-def validate_source(source: str) -> yara_engine.RuleSet:
+def validate_source(
+    source: str, *, cache: yara_engine.CompilationCache | None = COMPILATION_CACHE
+) -> yara_engine.RuleSet:
+    """Compile ``source``, raising a :class:`ValidationError` with context."""
+
     try:
-        return yara_engine.compile_rules(source)
+        return yara_engine.compile_rules(source, cache=cache)
     except yara_engine.YaraError as exc:
         raise ValidationError(f"YARA rule error: {exc}") from exc
 
 
-def check_source(source: str) -> dict[str, Any]:
-    """Compile without storing; report the first error and its line."""
+def check_source(
+    source: str, *, cache: yara_engine.CompilationCache | None = COMPILATION_CACHE
+) -> dict[str, Any]:
+    """Compile without storing; report the first error, line, rule and hint."""
+
     if not isinstance(source, str):
         raise ValidationError("source must be a string")
     try:
-        ruleset = yara_engine.compile_rules(source)
+        ruleset = yara_engine.compile_rules(source, cache=cache)
     except yara_engine.YaraError as exc:
-        return {"valid": False, "error": str(exc), "line": exc.line, "rules": []}
+        return {
+            "valid": False, "error": str(exc), "line": exc.line,
+            "rule": exc.rule or "", "hint": exc.hint, "rules": [],
+        }
     return {
         "valid": True,
         "error": "",
         "line": 0,
+        "rule": "",
+        "hint": "",
         "rules": [{"name": rule.name, "tags": rule.tags, "strings": len(rule.strings), "private": rule.private} for rule in ruleset.rules],
     }
+
+
+def clear_compilation_cache() -> int:
+    """Explicitly drop every cached compilation; return the entry count."""
+
+    return COMPILATION_CACHE.clear()
 
 
 def list_rulesets(database: str) -> dict[str, Any]:
@@ -158,7 +186,19 @@ def scan_with_enabled(database: str, data: bytes) -> dict[str, Any] | None:
     sources = enabled_sources(database)
     if not sources:
         return None
-    outcome = yara_engine.run_isolated(sources, data, timeout=SCAN_TIMEOUT_SECONDS)
+    # Reuse cached compilations in the parent, but always let the child verify
+    # the source fingerprint; a ruleset that fails here is left for the child
+    # to report so one bad set cannot hide the others.
+    compiled: dict[str, tuple[str, yara_engine.RuleSet]] = {}
+    for identifier, _name, source in sources:
+        try:
+            compiled[identifier] = (
+                yara_engine.source_key(source),
+                yara_engine.compile_rules(source, cache=COMPILATION_CACHE),
+            )
+        except yara_engine.YaraError:
+            continue
+    outcome = yara_engine.run_isolated(sources, data, timeout=SCAN_TIMEOUT_SECONDS, compiled=compiled)
     return {
         "rulesets": outcome["rulesets"],
         "timed_out": outcome["timed_out"],
@@ -172,6 +212,16 @@ def test_source(source: str, data: bytes) -> dict[str, Any]:
     checked = check_source(source)
     if not checked["valid"]:
         return {**checked, "result": None}
-    outcome = yara_engine.run_isolated([("test", "test", source)], data, timeout=SCAN_TIMEOUT_SECONDS)
+    compiled: dict[str, tuple[str, yara_engine.RuleSet]] = {}
+    try:
+        compiled["test"] = (
+            yara_engine.source_key(source),
+            yara_engine.compile_rules(source, cache=COMPILATION_CACHE),
+        )
+    except yara_engine.YaraError:
+        pass  # the child recompiles and reports the error
+    outcome = yara_engine.run_isolated(
+        [("test", "test", source)], data, timeout=SCAN_TIMEOUT_SECONDS, compiled=compiled
+    )
     ruleset = outcome["rulesets"][0]
     return {**checked, "result": {"matches": ruleset["matches"], "capped_strings": ruleset["capped_strings"], "error": ruleset["error"], "timed_out": outcome["timed_out"]}}
