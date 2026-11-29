@@ -2,10 +2,20 @@
 environment (``SNIPER_<PROVIDER>_API_KEY``).
 
 Without the key a connector reports ``key-missing`` ("pendente de
-configuração") and is never called. With it, each sends the key only to its
-own provider, in the header or parameter that provider documents. These
-connectors are tested against recorded responses; they were not run live
-without keys.
+configuração") and is never called. Every connector also guards itself: even
+when called directly (bypassing the runtime gate), it refuses to send a
+request without a key and masks credentials in the errors it raises.
+
+**Validation status:** these sources were exercised only against recorded
+responses in this repository (``tests/test_sniper_connectors.py``). None was
+run against a live provider endpoint, because no operator keys are available
+here. The documented request shapes follow provider documentation; treat them
+as unverified until an operator confirms one live call. See
+``docs/SNIPER_CONNECTORS_IMPROVEMENTS.md``.
+
+Each request has an explicit, bounded timeout (``REQUEST_TIMEOUT_SECONDS``),
+shorter than the connector's orchestration budget, so a slow provider cannot
+outlive its own source row.
 """
 
 from __future__ import annotations
@@ -16,13 +26,43 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from ..intel import Connector, ConnectorContext, Finding, register_connector
-from ..intel_keys import env_value
+from ..intel_keys import env_value, env_var_names
 from ..modules import intel_open_connectors as shared
 from ..net import NetworkError
+from ..redaction import mask_secrets
+
+# Two calls at most (Etherscan), each with one short retry inside request_json:
+# 2 * (10 + 1.5 + 10) = 43 s, below Etherscan's 45 s orchestration budget.
+REQUEST_TIMEOUT_SECONDS = 10.0
+ETHERSCAN_TIMEOUT_SECONDS = 45
 
 
 def _text(value: Any, limit: int = 300) -> str:
     return str(value).strip()[:limit] if value not in (None, "") else ""
+
+
+def _require_key(context: ConnectorContext, key_id: str) -> None:
+    """Fail before any network call when the operator's key is absent."""
+    key = context.api_key
+    if isinstance(key, str) and key.strip():
+        return
+    variable = env_var_names(key_id)[0] if key_id else "SNIPER_<PROVIDER>_API_KEY"
+    raise NetworkError(mask_secrets(f"{key_id or 'provider'}: API key is not configured; set {variable}"))
+
+
+def _gated(key_id: str, run: Any) -> Any:
+    """Attach the key gate and error masking to a keyed connector function."""
+    def wrapped(context: ConnectorContext) -> list[Finding]:
+        _require_key(context, key_id)
+        try:
+            return run(context)
+        except NetworkError as exc:
+            # A provider may echo a header, query parameter or body in its
+            # error; mask both the key and the Google engine id here, before
+            # the runtime records the row (the runtime masks again).
+            raise NetworkError(mask_secrets(exc, context.api_key, env_value("SNIPER_GOOGLE_CSE_CX"))) from exc
+
+    return wrapped
 
 
 def _domain(context: ConnectorContext) -> str:
@@ -45,6 +85,7 @@ def _securitytrails(context: ConnectorContext) -> list[Finding]:
         f"https://api.securitytrails.com/v1/domain/{quote(domain)}/subdomains?children_only=false",
         hosts=("api.securitytrails.com",),
         headers={"APIKEY": context.api_key},
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     names = (data or {}).get("subdomains") or [] if isinstance(data, dict) else []
     return [
@@ -60,6 +101,7 @@ def _netlas(context: ConnectorContext) -> list[Finding]:
         f"https://app.netlas.io/api/host/{quote(target)}/",
         hosts=("app.netlas.io",),
         headers={"X-API-Key": context.api_key},
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     if not isinstance(data, dict):
         return []
@@ -88,6 +130,7 @@ def _hunter(context: ConnectorContext) -> list[Finding]:
     data, result = shared.request_json(
         "https://api.hunter.io/v2/email-count?" + urlencode({"domain": domain, "api_key": context.api_key}),
         hosts=("api.hunter.io",),
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     body = (data or {}).get("data") if isinstance(data, dict) else None
     if not isinstance(body, dict):
@@ -108,7 +151,8 @@ def _hunter(context: ConnectorContext) -> list[Finding]:
 
 def _emailrep(context: ConnectorContext) -> list[Finding]:
     data, result = shared.request_json(
-        f"https://emailrep.io/{quote(context.query_value)}", hosts=("emailrep.io",), headers={"Key": context.api_key}
+        f"https://emailrep.io/{quote(context.query_value)}", hosts=("emailrep.io",), headers={"Key": context.api_key},
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     if not isinstance(data, dict):
         return []
@@ -141,6 +185,7 @@ def _brave(context: ConnectorContext) -> list[Finding]:
         "https://api.search.brave.com/res/v1/web/search?" + urlencode({"q": context.query_value, "count": "20"}),
         hosts=("api.search.brave.com",),
         headers={"X-Subscription-Token": context.api_key},
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     rows = (((data or {}).get("web") or {}).get("results") or []) if isinstance(data, dict) else []
     return [_hit(row.get("title"), row.get("url"), row.get("description"), row.get("page_age"), result.sha256, "Brave") for row in rows[:20]]
@@ -149,10 +194,11 @@ def _brave(context: ConnectorContext) -> list[Finding]:
 def _google_cse(context: ConnectorContext) -> list[Finding]:
     engine = env_value("SNIPER_GOOGLE_CSE_CX")
     if not engine:
-        raise NetworkError("SNIPER_GOOGLE_CSE_CX (the search engine id) is not set")
+        raise NetworkError(mask_secrets("SNIPER_GOOGLE_CSE_CX (the search engine id) is not set", context.api_key))
     data, result = shared.request_json(
         "https://www.googleapis.com/customsearch/v1?" + urlencode({"key": context.api_key, "cx": engine, "q": context.query_value, "num": "10"}),
         hosts=("www.googleapis.com",),
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     rows = (data or {}).get("items") or [] if isinstance(data, dict) else []
     return [_hit(row.get("title"), row.get("link"), row.get("snippet"), "", result.sha256, "Google") for row in rows[:10]]
@@ -166,6 +212,7 @@ def _tavily(context: ConnectorContext) -> list[Finding]:
         method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {context.api_key}"},
         body=body,
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     rows = (data or {}).get("results") or [] if isinstance(data, dict) else []
     return [_hit(row.get("title"), row.get("url"), row.get("content"), row.get("published_date"), result.sha256, "Tavily") for row in rows[:10]]
@@ -179,6 +226,7 @@ def _exa(context: ConnectorContext) -> list[Finding]:
         method="POST",
         headers={"Content-Type": "application/json", "x-api-key": context.api_key},
         body=body,
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     rows = (data or {}).get("results") or [] if isinstance(data, dict) else []
     return [_hit(row.get("title"), row.get("url"), row.get("text") or row.get("summary"), row.get("publishedDate"), result.sha256, "Exa") for row in rows[:10]]
@@ -190,11 +238,13 @@ def _exa(context: ConnectorContext) -> list[Finding]:
 def _etherscan(context: ConnectorContext) -> list[Finding]:
     def call(**params: str) -> tuple[Any, Any]:
         query = {"chainid": "1", "module": "account", "address": context.query_value, "apikey": context.api_key, **params}
-        return shared.request_json("https://api.etherscan.io/v2/api?" + urlencode(query), hosts=("api.etherscan.io",))
+        return shared.request_json(
+            "https://api.etherscan.io/v2/api?" + urlencode(query), hosts=("api.etherscan.io",), timeout=REQUEST_TIMEOUT_SECONDS
+        )
 
     data, result = call(action="balance", tag="latest")
     if not isinstance(data, dict) or str(data.get("status")) != "1":
-        message = _text((data or {}).get("result") if isinstance(data, dict) else "", 200)
+        message = mask_secrets(_text((data or {}).get("result") if isinstance(data, dict) else "", 200), context.api_key)
         raise NetworkError(f"Etherscan refused the request: {message or 'unknown error'}")
     source = (f"https://etherscan.io/address/{context.query_value}", result.sha256)
     findings = [Finding("balance", f"{int(data['result']) / 10**18:.6f} ETH", {"provider": "Etherscan"}, *source)]
@@ -220,6 +270,7 @@ def _opencorporates(context: ConnectorContext) -> list[Finding]:
     data, result = shared.request_json(
         "https://api.opencorporates.com/v0.4/companies/search?" + urlencode({"q": context.query_value, "api_token": context.api_key, "per_page": "10"}),
         hosts=("api.opencorporates.com",),
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     rows = ((((data or {}).get("results") or {}).get("companies")) or []) if isinstance(data, dict) else []
     findings: list[Finding] = []
@@ -245,6 +296,7 @@ def _companieshouse(context: ConnectorContext) -> list[Finding]:
         "https://api.company-information.service.gov.uk/search/companies?" + urlencode({"q": context.query_value, "items_per_page": "10"}),
         hosts=("api.company-information.service.gov.uk",),
         headers={"Authorization": f"Basic {token}"},
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     rows = (data or {}).get("items") or [] if isinstance(data, dict) else []
     return [
@@ -266,6 +318,7 @@ def _opensanctions(context: ConnectorContext) -> list[Finding]:
         "https://api.opensanctions.org/search/default?" + urlencode({"q": context.query_value, "schema": "Organization", "limit": "10"}),
         hosts=("api.opensanctions.org",),
         headers={"Authorization": f"ApiKey {context.api_key}"},
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     rows = (data or {}).get("results") or [] if isinstance(data, dict) else []
     findings: list[Finding] = []
@@ -286,9 +339,10 @@ def _opensanctions(context: ConnectorContext) -> list[Finding]:
 
 
 def _keyed(connector_id: str, name: str, description: str, accepts: tuple[str, ...], run: Any, key_id: str,
-           rate: int, ttl: int, url: str) -> Connector:
-    return Connector(connector_id, name, description, accepts, run, network=True, requires_key=True, key_id=key_id,
-                     rate_per_minute=rate, ttl_seconds=ttl, source_url=url)
+           rate: int, ttl: int, url: str, timeout: int = 0) -> Connector:
+    return Connector(connector_id, name, description, accepts, _gated(key_id, run), network=True,
+                     requires_key=True, key_id=key_id, rate_per_minute=rate, ttl_seconds=ttl,
+                     source_url=url, timeout_seconds=timeout)
 
 
 for _connector in (
@@ -300,7 +354,7 @@ for _connector in (
     _keyed("google-cse", "Google Programmable Search", "Google web results for topic: terms (needs SNIPER_GOOGLE_CSE_CX too).", ("topic",), _google_cse, "google-cse", 10, 3600, "https://programmablesearchengine.google.com/"),
     _keyed("tavily", "Tavily", "Web search results for topic: terms.", ("topic",), _tavily, "tavily", 10, 3600, "https://tavily.com/"),
     _keyed("exa", "Exa", "Web search results for topic: terms.", ("topic",), _exa, "exa", 10, 3600, "https://exa.ai/"),
-    _keyed("etherscan", "Etherscan", "Balance and latest transactions of an Ethereum address.", ("eth-address",), _etherscan, "etherscan", 5, 900, "https://etherscan.io/"),
+    _keyed("etherscan", "Etherscan", "Balance and latest transactions of an Ethereum address.", ("eth-address",), _etherscan, "etherscan", 5, 900, "https://etherscan.io/", timeout=ETHERSCAN_TIMEOUT_SECONDS),
     _keyed("opencorporates", "OpenCorporates", "Company register records matching a name, across jurisdictions.", ("organization",), _opencorporates, "opencorporates", 10, 7 * 24 * 3600, "https://opencorporates.com/"),
     _keyed("companieshouse", "UK Companies House", "UK companies matching a name.", ("organization",), _companieshouse, "companieshouse", 30, 7 * 24 * 3600, "https://find-and-update.company-information.service.gov.uk/"),
     _keyed("opensanctions", "OpenSanctions", "Organisations on sanctions and watch lists matching a name (people are skipped).", ("organization",), _opensanctions, "opensanctions", 10, 24 * 3600, "https://www.opensanctions.org/"),

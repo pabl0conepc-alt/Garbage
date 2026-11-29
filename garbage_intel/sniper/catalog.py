@@ -134,6 +134,47 @@ OFFLINE_SOURCES = frozenset({
 })
 SCRAPING_SOURCES = frozenset({"username-sites", "web-surface", "web-fingerprint", "telegram", "security-txt"})
 
+# --- Gates and validation status -------------------------------------------
+# The Sniper sources below read a key from the environment or need a local
+# executable; the rest of the catalogue keeps its existing behaviour.
+KEY_GATED_SOURCES = frozenset({
+    "securitytrails", "netlas", "hunter", "emailrep", "brave-search", "google-cse",
+    "tavily", "exa", "etherscan", "opencorporates", "companieshouse", "opensanctions",
+})
+TOOL_GATED_SOURCES = frozenset({"sherlock", "maigret", "theharvester"})
+
+# Honest validation status: every connector declared in connectors_open.py,
+# connectors_keyed.py and connectors_cli.py was exercised only against a
+# stubbed transport or an injected runner in this repository. No live
+# provider endpoint was contacted, so a successful recorded response is not
+# proof that the provider still answers that way. This is separate from
+# confidence: a source can be the primary registry for a fact and still be
+# unvalidated against a live call. Details in
+# docs/SNIPER_CONNECTORS_IMPROVEMENTS.md.
+RECORDED_ONLY_SOURCES = frozenset({
+    # connectors_open.py
+    "mempool-space", "blockscout-eth", "blockchair", "gleif", "sec-edgar",
+    "wikidata-org", "icij-offshore", "circl-vulnerability", "pncp-orgao",
+    # connectors_keyed.py
+    *KEY_GATED_SOURCES,
+    # connectors_cli.py
+    *TOOL_GATED_SOURCES,
+})
+
+
+def gate_type(connector_id: str) -> str:
+    """How a source is gated before it may run: ``key``, ``tool`` or ``none``."""
+    if connector_id in KEY_GATED_SOURCES:
+        return "key"
+    if connector_id in TOOL_GATED_SOURCES:
+        return "tool"
+    return "none"
+
+
+def live_test_status(connector_id: str) -> str:
+    """``recorded-only`` for sources never called against a live endpoint."""
+    return "recorded-only" if connector_id in RECORDED_ONLY_SOURCES else "not-documented"
+
 
 def category_of(connector_id: str) -> str:
     return CONNECTOR_CATEGORY.get(connector_id, "other")
