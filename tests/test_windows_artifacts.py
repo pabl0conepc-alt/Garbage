@@ -153,16 +153,22 @@ class RecordHeaderTests(unittest.TestCase):
         self.assertEqual(result["records"][0]["event_record_id"], 100)
         self.assertFalse(any("outside the chunk range" in note for note in result["notes"]))
 
-    def test_last_record_offset_is_read_from_0x2c_not_free_space_offset(self):
+    def test_last_record_is_not_lost_when_0x2c_points_at_its_start(self):
         stamp = filetime(datetime(2026, 1, 1, tzinfo=timezone.utc))
-        chunk = bytearray(make_chunk(
-            [(1, stamp, b"x"), (2, stamp, b"x")],
-            last_record_offset=wa.CHUNK_HEADER_SIZE + wa.RECORD_HEADER_SIZE + 1,
-        ))
-        struct.pack_into("<I", chunk, 48, 0xFFFFFFFF)  # free-space offset is not a record bound
+        first_end = wa.CHUNK_HEADER_SIZE + wa.RECORD_HEADER_SIZE + 1
+        records_end = first_end * 2 - wa.CHUNK_HEADER_SIZE
+        chunk = bytearray(make_chunk([(1, stamp, b"x"), (2, stamp, b"x")]))
+        # 0x2C is the start of the last record; 0x30 is the free-space offset
+        # (exclusive end). The last record must still be read.
+        struct.pack_into("<I", chunk, 44, first_end)
+        struct.pack_into("<I", chunk, 48, records_end)
         result = wa.extract_event_records(make_evtx([bytes(chunk)]))
-        self.assertEqual([item["event_record_id"] for item in result["records"]], [1])
-        self.assertFalse(any("last record offset outside" in note for note in result["notes"]))
+        self.assertEqual([item["event_record_id"] for item in result["records"]], [1, 2])
+
+        # An out-of-range free-space offset falls back to scanning the chunk.
+        struct.pack_into("<I", chunk, 48, 0xFFFFFFFF)
+        result = wa.extract_event_records(make_evtx([bytes(chunk)]))
+        self.assertEqual([item["event_record_id"] for item in result["records"]], [1, 2])
 
 
 class ChannelTests(unittest.TestCase):

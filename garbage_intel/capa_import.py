@@ -26,6 +26,19 @@ CAPA_LIMITATION = (
 )
 UNKNOWN_CONFIDENCE = "unknown"
 
+
+def _limitation(value: Any) -> str:
+    """Keep the mandatory "indício, não confirmação" notice first.
+
+    A report supplied by an operator may add context, but it cannot replace
+    or weaken the warning attached to every capability.
+    """
+    extra = _text(value)
+    if not extra or extra in CAPA_LIMITATION or extra.startswith(CAPA_LIMITATION):
+        return CAPA_LIMITATION
+    return f"{CAPA_LIMITATION} {extra[:500]}"
+
+
 # Defensive caps for unusually large or hostile reports (parsing only).
 MAX_EVIDENCE_ITEMS = 200
 MAX_TREE_NODES = 5000
@@ -204,7 +217,7 @@ def import_capa_json(data: Any) -> dict[str, Any]:
             continue
         cap_meta = body.get("meta")
         cap_meta = cap_meta if isinstance(cap_meta, dict) else {}
-        limitation = _text(cap_meta.get("limitation")) or _text(body.get("limitation")) or CAPA_LIMITATION
+        limitation = _limitation(cap_meta.get("limitation") or body.get("limitation"))
         capabilities.append(
             {
                 "rule": rule,
@@ -225,7 +238,7 @@ def import_capa_json(data: Any) -> dict[str, Any]:
         "capabilities": capabilities,
         "total": len(capabilities),
         "warnings": warnings,
-        "limitation": _text(meta.get("limitation")) or CAPA_LIMITATION,
+        "limitation": _limitation(meta.get("limitation")),
     }
 
 
@@ -254,7 +267,7 @@ def capability_evidence(capability: dict[str, Any]) -> dict[str, Any]:
     addresses = sorted({item["address"] for item in evidence if item["address"]})
     descriptions = sorted({item["description"] for item in evidence if item["description"]})
     confidence = _text(capability.get("confidence")).lower() or UNKNOWN_CONFIDENCE
-    limitation = _text(capability.get("limitation")) or CAPA_LIMITATION
+    limitation = _limitation(capability.get("limitation"))
     return {
         "rule": rule,
         "namespace": _text(capability.get("namespace")),

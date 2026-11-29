@@ -212,6 +212,13 @@ class PackageManagerTests(unittest.TestCase):
         serialized = json.dumps(result)
         self.assertNotIn("551199999999", serialized)
 
+    def test_symbolic_android_uid_is_not_mistaken_for_root(self):
+        result = parse_pm_packages(
+            "package:com.example uid:u0_a123\n"
+            "package:com.example.two uid:u1_a7\n"
+        )
+        self.assertEqual([item["uid"] for item in result["packages"]], [100123, 100107])
+
     def test_merging_and_empty_input(self):
         result = parse_pm_packages(
             "package:com.example.app versionCode:1\n"

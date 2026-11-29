@@ -13,6 +13,8 @@
   /* Cada busca recebe um número de sequência; respostas antigas são
      descartadas para não sobrescrever o resultado mais recente. */
   let attackSeq = 0;
+  let pushesSeq = 0;
+  let checksSeq = 0;
 
   function button(label, onClick, options = {}) {
     return el(
@@ -99,6 +101,7 @@
   /* --- CTI: the backend keeps a push per case and platform. ------------ */
 
   async function showPushes(host, investigationId) {
+    const seq = ++pushesSeq;
     if (!investigationId) {
       host.replaceChildren(el("p", { class: "panel-empty" }, "Selecione um caso."));
       return;
@@ -108,6 +111,7 @@
       const data = await api(
         `/api/investigations/${encodeURIComponent(investigationId)}/pushes`,
       );
+      if (seq !== pushesSeq) return;  // a newer selection already won
       host.replaceChildren(
         table({
           columns: [
@@ -141,7 +145,7 @@
         }),
       );
     } catch (error) {
-      host.replaceChildren(inlineError(error.message));
+      if (seq === pushesSeq) host.replaceChildren(inlineError(error.message));
     }
   }
 
@@ -320,11 +324,13 @@
   /* --- Live checks: the stored detail has hops, flags and screenshot. -- */
 
   async function showCheck(host, checkId) {
+    const seq = ++checksSeq;
     host.replaceChildren(loadingBlock("Carregando verificação…"));
     try {
       const item = await api(
         `/api/intelligence/live-checks/${encodeURIComponent(checkId)}`,
       );
+      if (seq !== checksSeq) return;  // a newer selection already won
       const hops = (item.hops || []).map((hop, index) =>
         el(
           "li",
@@ -357,7 +363,7 @@
           : el("p", { class: "field-hint" }, "Esta verificação não tem captura de tela."),
       );
     } catch (error) {
-      host.replaceChildren(inlineError(error.message));
+      if (seq === checksSeq) host.replaceChildren(inlineError(error.message));
     }
   }
 
@@ -417,4 +423,7 @@
   }
 
   G.views.ops = renderOps;
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { showPushes, showCheck };
+  }
 })();

@@ -162,14 +162,19 @@ class TlpPolicyTests(unittest.TestCase):
             {"entity_type": "domain", "value": "secret.example", "classification": "restricted"},
             {"entity_type": "domain", "value": "secret2.example", "tlp": "TLP:RED"},
             {"entity_type": "domain", "value": "shared.example", "classification": "restricted", "allow_export": True},
+            {"entity_type": "domain", "value": "nested.example", "metadata": {"classification": "restricted", "allow_export": True}},
+            {"entity_type": "domain", "value": "payload.example", "export_allowed": True,
+             "analysis_json": '{"classification":"restricted","allow_export":true}'},
             {"entity_type": "ipv4", "value": "192.0.2.1", "collection_basis": "user-provided"},
             {"entity_type": "ipv4", "value": "192.0.2.2", "collection_basis": "restricted"},
+            {"entity_type": "ipv4", "value": "192.0.2.3", "collection_basis": "TLP_RED"},
+            {"entity_type": "ipv4", "value": "192.0.2.4", "collection_basis": "tlp-red"},
             {"entity_type": "file", "value": "x", "metadata": {"classification": "segredo"}},
         ]
         kept = filter_restricted(items)
         self.assertEqual(
             [item["value"] for item in kept],
-            ["public.example", "shared.example", "192.0.2.1"],
+            ["public.example", "192.0.2.1"],
         )
         self.assertEqual(len(filter_restricted(items, allow_restricted=True)), len(items))
         self.assertTrue(is_restricted({"classification": "unrecognised-label"}))
@@ -179,7 +184,7 @@ class TlpPolicyTests(unittest.TestCase):
     def test_tlp_prefixed_collection_basis_is_restricted(self):
         # collection_basis is free-form, but an explicit TLP:RED label — with
         # or without the prefix — must never be treated as unrestricted.
-        for label in ("tlp:red", "TLP:RED", "TLP RED", "tlp:amber+strict"):
+        for label in ("tlp:red", "TLP:RED", "TLP RED", "TLP_RED", "tlp-red", "tlp:amber+strict"):
             with self.subTest(label=label):
                 record = {
                     "entity_type": "domain", "identifier": "secret.example",
@@ -242,8 +247,35 @@ class RestrictedExportTests(CtiExportCase):
             self.assertEqual(rows[0][-2:], ["tlp", "distribution"])
             self.assertTrue(all(row[-2:] == ["green", "community"] for row in rows[1:]))
 
+            # Authorising the release does not re-label RED content as GREEN.
             authorised = build_stix(self.database, self.case, tlp="green", allow_restricted=True)
             self.assertIn("secret.example", json.dumps(authorised["bundle"]))
+            self.assertEqual(authorised["tlp"], "red")
+            self.assertEqual(authorised["distribution"], "none")
+            marking = next(item for item in authorised["bundle"]["objects"]
+                           if item["type"] == "marking-definition")
+            self.assertEqual(marking["definition"], {"tlp": "red"})
+            self.assertTrue(all(
+                item.get("object_marking_refs") == [TLP["red"][0]]
+                for item in authorised["bundle"]["objects"]
+                if item["type"] not in ("marking-definition", "identity")
+                or item.get("identity_class") == "organization"
+            ))
+
+            misp = build_misp(self.database, self.case, tlp="green", allow_restricted=True)["Event"]
+            self.assertIn("secret.example", json.dumps(misp))
+            self.assertEqual(misp["Tag"][0], {"name": "tlp:red"})
+            self.assertEqual(misp["distribution"], "0")
+
+            rows = list(csv.reader(io.StringIO(
+                build_ioc_csv(self.database, self.case, tlp="green", allow_restricted=True)
+            )))
+            self.assertTrue(any(row[1] == "secret.example" for row in rows[1:]))
+            self.assertTrue(all(row[-2:] == ["red", "none"] for row in rows[1:]))
+
+            with self.assertRaises(ValidationError):
+                build_stix(self.database, self.case, tlp="green",
+                           distribution="community", allow_restricted=True)
         self._with_restricted_records(check)
 
     def test_red_package_requires_explicit_authorisation(self):

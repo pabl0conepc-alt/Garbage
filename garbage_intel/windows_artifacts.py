@@ -139,12 +139,16 @@ def _parse_chunk(data: bytes, base: int, index: int, remaining: int, notes: list
     first_id = _u64(chunk, 24)
     last_id = _u64(chunk, 32)
     chunk_header_size = _u32(chunk, 40)
-    last_record_offset = _u32(chunk, 44)
+    last_record_offset = _u32(chunk, 44)  # start of the last record, metadata only
+    free_space_offset = _u32(chunk, 48)  # exclusive end of the record area
     if chunk_header_size != 128:
         notes.append(f"chunk {index}: unexpected chunk header size {chunk_header_size}")
-    limit = last_record_offset if CHUNK_HEADER_SIZE < last_record_offset <= len(chunk) else len(chunk)
-    if last_record_offset > len(chunk):
-        notes.append(f"chunk {index}: last record offset outside chunk; scanning the bytes present")
+    # 0x2C points at the *start* of the last record. Using it as an exclusive
+    # bound silently drops that record from every chunk. 0x30 is the end of
+    # the populated area and therefore the correct scan limit.
+    limit = free_space_offset if CHUNK_HEADER_SIZE < free_space_offset <= len(chunk) else len(chunk)
+    if free_space_offset > len(chunk):
+        notes.append(f"chunk {index}: free-space offset outside chunk; scanning the bytes present")
 
     records: list[dict[str, Any]] = []
     position = CHUNK_HEADER_SIZE

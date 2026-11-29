@@ -211,6 +211,21 @@ class VulnImportTests(unittest.TestCase):
         self.assertIn("Bearer [REDACTED]", redact_secrets("Authorization: Bearer abcdefgh1234"))
         self.assertNotIn("gvm-pass", redact_secrets("<password>gvm-pass</password>"))
 
+    def test_multiword_quoted_values_and_space_separators_are_redacted(self):
+        for text, secret in (
+            ('password="super secret value"', "super secret value"),
+            ('client_secret = "a b c d e f"', "a b c d e f"),
+            ("db password hunter2", "hunter2"),
+        ):
+            with self.subTest(text=text):
+                redacted = redact_secrets(text)
+                self.assertNotIn(secret, redacted)
+                self.assertIn("[REDACTED]", redacted)
+        # Repeated redaction must not nest markers or lose the quotes.
+        self.assertEqual(
+            redact_secrets('password="[REDACTED]"'), 'password="[REDACTED]"'
+        )
+
     def test_quoted_and_prefixed_secret_keys_are_redacted(self):
         for text, secret in (
             ('{"password": "hunter2"}', "hunter2"),

@@ -191,6 +191,18 @@ class GptTests(unittest.TestCase):
         self.assertTrue(result["protective_mbr"]["covers_image"])
         self.assertEqual(result["overlaps"], [])
 
+    def test_gpt_header_cannot_exceed_the_logical_sector(self):
+        image = bytearray(make_gpt([(LINUX_GUID, 34, 39, "data")]))
+        struct.pack_into("<I", image, BLOCK + 12, 4096)
+        struct.pack_into("<I", image, BLOCK + 16, 0)
+        struct.pack_into(
+            "<I", image, BLOCK + 16,
+            zlib.crc32(bytes(image[BLOCK : BLOCK + 4096])) & 0xFFFFFFFF,
+        )
+        result = parse_gpt(bytes(image), IMAGE_SIZE)
+        self.assertFalse(result["valid"])
+        self.assertTrue(any("exceeds the logical sector" in issue for issue in result["issues"]))
+
     def test_protective_mbr_entry_may_start_at_lba_one(self):
         image = bytearray(make_gpt([(LINUX_GUID, 34, 39, "data")]))
         # A real protective entry starts at LBA 1 and covers through the end.

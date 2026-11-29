@@ -268,6 +268,10 @@ class FSEventsTests(unittest.TestCase):
         )
         self.assertEqual(decode_flags(["ItemRemoved", 0x20000]), ["ItemRemoved", "ItemIsDir"])
 
+    def test_item_cloned_is_decoded_without_file_events_hint(self):
+        self.assertEqual(decode_flags(0x00400000), ["ItemCloned"])
+        self.assertEqual(decode_flags(0x00400000, file_events=True), ["ItemCloned"])
+
     def test_json_dump_and_directory_changes(self):
         source = "\n".join(
             [

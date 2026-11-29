@@ -52,6 +52,10 @@ SUPPORTED_SPDX_VERSIONS = ("SPDX-2.2", "SPDX-2.3")
 
 _RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 _CDX_NS_RE = re.compile(r"^http://cyclonedx\.org/schema/bom/([0-9.]+)/?$")
+# Entity expansion is never needed by CycloneDX/SPDX and can be used as a
+# local decompression bomb. Reject DTD/ENTITY declarations before parsing.
+_XML_DTD = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)", re.IGNORECASE)
+MAX_XML_BYTES = 16 * 1024 * 1024
 _HASH_ALIASES = {
     "SHA1": "SHA-1",
     "SHA224": "SHA-224",
@@ -357,6 +361,19 @@ def _as_text(data: Any, label: str) -> str:
         except UnicodeDecodeError as exc:
             raise ValidationError(f"{label} must be UTF-8") from exc
     raise ValidationError(f"{label} must be str, bytes or bytearray")
+
+
+def _xml_root(data: Any, label: str) -> ET.Element:
+    """Parse untrusted SBOM XML without DTDs, entities or unbounded input."""
+    text = _as_text(data, label)
+    if len(text.encode("utf-8")) > MAX_XML_BYTES:
+        raise ValidationError(f"{label} exceeds {MAX_XML_BYTES} bytes")
+    if _XML_DTD.search(text):
+        raise ValidationError(f"{label} must not contain a DTD or entity declaration")
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise ValidationError(f"invalid {label}: {exc}") from exc
 
 
 def _as_object(data: Any, label: str) -> dict[str, Any]:
@@ -680,11 +697,7 @@ def _flatten_cdx_xml(components: list[ET.Element], result: list[Component], pare
 
 def import_cyclonedx_xml(data: Any) -> SbomDocument:
     """Importa um BOM CycloneDX XML; a versão vem do namespace declarado."""
-    text = _as_text(data, "CycloneDX XML")
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError as exc:
-        raise ValidationError(f"invalid CycloneDX XML: {exc}") from exc
+    root = _xml_root(data, "CycloneDX XML")
     schema = CYCLONEDX_XML_SCHEMA
     if _local(root.tag) != schema["root"]:
         raise ValidationError("CycloneDX XML root must be bom")
@@ -1008,11 +1021,7 @@ def _rdf_package_fields(element: ET.Element) -> dict[str, Any]:
 def import_spdx_rdf(data: Any) -> SbomDocument:
     """Importa SPDX RDF/XML sem usar o adaptador JSON ou o tag-value."""
     schema = SPDX_RDF_SCHEMA
-    text = _as_text(data, "SPDX RDF")
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError as exc:
-        raise ValidationError(f"invalid SPDX RDF XML: {exc}") from exc
+    root = _xml_root(data, "SPDX RDF XML")
     if _local(root.tag) != schema["root"]:
         raise ValidationError("SPDX RDF root must be RDF")
     if _namespace(root.tag) and _namespace(root.tag) != schema["root_namespace"]:

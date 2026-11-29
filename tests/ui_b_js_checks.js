@@ -352,17 +352,19 @@ function run() {
     );
   }
 
-  /* Trocar bytes por linha preserva a primeira linha visível (cabeçalho sticky). */
+  /* Trocar bytes por linha preserva a primeira linha visível. scrollTop é a
+     linha do spacer: com 48px a primeira linha de dados é a de índice 2
+     (offset 32), que com bpr 8 vira a linha 4 (scrollTop 96). */
   {
     const ctx = setup(new Uint8Array(64));
-    ctx.viewport.scrollTop = 48; // linha 1: 24px de cabeçalho + 24px de linha
+    ctx.viewport.scrollTop = 48;
     ctx.bpr.value = "8";
     ctx.bpr.dispatch("change", { target: { value: "8" } });
     ctx.env.flushFrames();
     assert.strictEqual(
       ctx.viewport.scrollTop,
-      72,
-      "a primeira linha visível (offset 16) deve permanecer no topo",
+      96,
+      "a primeira linha visível (offset 32) deve permanecer abaixo do cabeçalho",
     );
     ctx.destroy();
   }

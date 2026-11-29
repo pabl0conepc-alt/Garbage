@@ -173,6 +173,25 @@ class PartitionTableTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             parse_partition_table(bytes(short[:1200]))
 
+        # A declared header may not exceed the logical sector even when all
+        # the bytes and a matching CRC are present.
+        oversized = bytearray(gpt_bytes())
+        struct.pack_into("<I", oversized, 512 + 12, 4096)
+        struct.pack_into("<I", oversized, 512 + 16, 0)
+        struct.pack_into(
+            "<I", oversized, 512 + 16,
+            zlib.crc32(bytes(oversized[512 : 512 + 4096])) & 0xFFFFFFFF,
+        )
+        with self.assertRaises(ValidationError):
+            parse_partition_table(bytes(oversized))
+
+    def test_g0005_mbr_signature_at_0x1fe_on_4kn_media(self):
+        raw = mbr_bytes([(0, 0x07, 2048, 1024)], sector_bytes=4096)
+        table = parse_partition_table(raw, sector_bytes=4096)
+        self.assertEqual(table.scheme, "mbr")
+        self.assertEqual(table.sector_bytes, 4096)
+        self.assertEqual([entry.start_sector for entry in table.entries], [2048])
+
     def test_g0005_unreadable_or_oversized_bytes_are_rejected(self):
         with self.assertRaises(ValidationError):
             parse_partition_table(b"\x00" * 512)

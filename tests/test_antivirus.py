@@ -8,8 +8,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from garbage_intel import offline_guard
 from garbage_intel.db import initialize
 from garbage_intel.modules import antivirus, file_intel
+from garbage_intel.offline_guard import OfflineModeError
 
 BAD = b"GARBAGE test sample"
 
@@ -68,6 +70,18 @@ class AntivirusTests(unittest.TestCase):
     def test_only_loopback_daemons(self):
         with self.assertRaises(OSError):
             antivirus._connect("tcp://192.0.2.1:3310", 1)
+
+    def test_offline_mode_refuses_the_clamd_socket_before_connecting(self):
+        offline_guard.enable()
+        self.addCleanup(offline_guard.disable)
+        def connect(*args, **kwargs):
+            raise AssertionError("offline mode must not open a socket")
+        with patch.object(antivirus.socket, "create_connection", connect), \
+                patch.object(antivirus.socket, "socket", connect):
+            with self.assertRaises(OfflineModeError):
+                antivirus._connect("tcp://127.0.0.1:3310", 1)
+            with self.assertRaises(OfflineModeError):
+                antivirus._connect("/run/clamav/clamd.ctl", 1)
 
     def test_clamscan_and_missing_engine(self):
         class Done:

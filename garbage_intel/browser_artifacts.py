@@ -57,6 +57,7 @@ RECORD_FIELDS = (
     "received_bytes",
     "total_bytes",
     "duration_us",
+    "session_id",
     "hidden",
 )
 
@@ -447,7 +448,10 @@ def firefox_places(path: str | Path, *, limit: int | None = None) -> list[dict[s
                             visit_count=_int(row.get("p_visit_count")),
                             typed_count=typed,
                             visit_type=_visit_type(row.get("visit_type")),
-                            duration_us=_int(row.get("session")),
+                            # moz_historyvisits.session is a session identifier,
+                            # not a duration; publishing it as microseconds
+                            # would fabricate forensic data.
+                            session_id=_int(row.get("session")),
                             hidden=_int(row.get("p_hidden")),
                         )
                     )
