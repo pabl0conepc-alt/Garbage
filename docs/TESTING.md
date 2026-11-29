@@ -15,18 +15,58 @@ and evidence directories. It does not need network access.
 
 ## 2. Current result
 
-On 2026-11-14 (branch `feature/refinement`):
+Measured on **2026-11-29** (branch `orchestration/w1-test-suite`) with:
 
-- **295 tests pass** with the optional native build; without it the native
-  parity tests skip and the rest pass. A full run takes about four minutes.
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+- **505 tests run: OK (14 skipped)** — 491 executed and passed, 14 skipped
+  because the optional native build is absent. A full run takes about 80-120
+  seconds on this host.
+- One full run on 2026-11-29 had one intermittent failure in
+  `test_sniper_engine.RuntimeTests.test_cancel_run` (run still `running` after
+  the cancel request). The test passes in isolation, in its module and in the
+  subsequent full run; treat it as a timing flake under load, not a baseline
+  failure.
 - `node --check` passes for every browser script.
 - `tools/a11y_audit.js`, run in a real browser on all 21 navigation screens
   and the detail screens (case, entity, graph, board, query run, monitor), in
   the dark and contrast themes, reports no issues.
 
-Native tests build C, C++ and Rust helpers and compare entropy, ELF/PE
-hardening, graph metrics, edit distance, lookalikes and typosquatting with the
-Python fallback. They skip cleanly when `native/build` is absent.
+Native tests compare C, C++ and Rust helpers with the Python fallback for
+entropy, ELF/PE hardening, graph metrics, fuzzy hashes, embedded signatures
+and typosquatting. They skip cleanly when `native/build` is absent; the Python
+fallbacks are covered by the active tests. No external dependency or build
+step is needed to run the suite.
+
+### Skipped tests (2026-11-29)
+
+All 14 skips are legitimate platform/optional-dependency skips (category a):
+they require the optional C, C++ or Rust shared libraries in `native/build`,
+which are not present on this host. None is an easy, safe fix without adding
+a build step or a dependency, so no skip was converted into an active test.
+
+| Test | Reason reported | Requirement |
+| --- | --- | --- |
+| `test_native.NativeEngineTests.test_all_engines_report_their_abi` | native libraries are not built | `native/build` (C, C++, Rust) |
+| `test_native.NativeEngineTests.test_native_entropy_matches_python` | native libraries are not built | `native/build` (C, C++, Rust) |
+| `test_native.NativeEngineTests.test_elf_hardening_matches_python_fallback` | native libraries are not built | `native/build` (C, C++, Rust) |
+| `test_native.NativeEngineTests.test_pe_hardening_matches_python_fallback` | native libraries are not built | `native/build` (C, C++, Rust) |
+| `test_native.NativeEngineTests.test_truncated_binary_is_rejected_by_both_paths` | native libraries are not built | `native/build` (C, C++, Rust) |
+| `test_native.NativeEngineTests.test_file_analysis_exposes_hardening` | native libraries are not built | `native/build` (C, C++, Rust) |
+| `test_native.NativeEngineTests.test_graph_metrics_match_python_fallback` | native libraries are not built | `native/build` (C, C++, Rust) |
+| `test_native.NativeEngineTests.test_rust_distance_and_skeleton_match_python` | native libraries are not built | `native/build` (C, C++, Rust) |
+| `test_native.NativeEngineTests.test_lookalikes_use_rust_and_fall_back_cleanly` | native libraries are not built | `native/build` (C, C++, Rust) |
+| `test_native.GraphAnalyticsParityTests.test_cpp_matches_python_exactly_on_random_graphs` | C++ graph analytics are not built | `libgarbage_cpp.so` with analytics symbols |
+| `test_native.GraphAnalyticsParityTests.test_invalid_indexes_are_rejected` | C++ graph analytics are not built | `libgarbage_cpp.so` with analytics symbols |
+| `test_embedded_scan.NativeParityTests.test_native_matches_reference` | Rust signature engine not built | `libgarbage_rust.so` with signature symbols |
+| `test_fuzzy_hash.NativeParityTests.test_native_matches_python` | C similarity engine not built | `libgarbage_c.so` with TLSH/ssdeep symbols |
+| `test_typosquat.GeneratorTests.test_rust_matches_python` | Rust engine not built | `libgarbage_rust.so` with typosquat symbols |
+
+The symlink guards in `test_document_metadata.py` and `test_forensics.py` are
+conditional platform skips; symbolic links work on this host, so those tests
+run and pass.
 
 ## 3. What the tests cover
 

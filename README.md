@@ -292,12 +292,13 @@ python3 -m compileall -q garbage_intel tests
 for f in web/*.js; do node --check "$f"; done
 ```
 
-Current result: **295 tests pass** with the native build present (native
-parity tests skip cleanly without it). They include an end-to-end run of a
-whole case over HTTP and a contract check between the web interface and the
-API routes. `tools/a11y_audit.js` audits every screen in a real browser for
-names, labels, contrast, ids and headings. See [TESTING.md](docs/TESTING.md)
-for what is and is not verified.
+Current result (2026-11-29): **505 tests run, OK (14 skipped)** — the 14
+native parity tests skip cleanly because the optional C/C++/Rust build is
+absent. The active tests include an end-to-end run of a whole case over HTTP
+and a contract check between the web interface and the API routes.
+`tools/a11y_audit.js` audits every screen in a real browser for names, labels,
+contrast, ids and headings. See [TESTING.md](docs/TESTING.md) for the list of
+skipped tests and for what is and is not verified.
 
 Optional native helpers:
 
