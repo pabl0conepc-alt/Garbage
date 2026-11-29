@@ -108,6 +108,8 @@ G.NAV = [
       { view: "toolsTimestamp", label: "Conversor de timestamp", tab: "Timestamp", icon: "clock" },
       { view: "toolsSubnet", label: "Calculadora de sub-redes", tab: "Sub-redes", icon: "globe" },
       { view: "toolsJson", label: "Visualizador de JSON", tab: "JSON", icon: "list" },
+      { view: "hexview", label: "Visualizador hexadecimal", tab: "Hex", icon: "list" },
+      { view: "a11y", label: "Acessibilidade", tab: "Acessibilidade", icon: "activity" },
     ],
   },
   {
