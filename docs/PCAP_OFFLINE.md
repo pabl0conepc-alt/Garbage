@@ -1,0 +1,106 @@
+# Análise offline de capturas (PCAP/PCAPNG)
+
+Módulo: `garbage_intel/pcap_offline.py`. Itens do catálogo: **G-0501**
+(validificação de PCAP/PCAPNG, blocos e interfaces), **G-0502** (resumo de
+fluxos TCP) e **G-0503** (sessões UDP por tupla e janela temporal).
+
+Tudo acontece em memória sobre bytes fornecidos pelo analista. O módulo
+**não abre socket, não captura tráfego, não transmite pacotes e não resolve
+nomes**: não há dependência de `socket`, `scapy`, `tcpdump` ou qualquer
+ferramenta externa — apenas biblioteca padrão (`struct`, `ipaddress`,
+`math`, `collections`).
+
+## API
+
+```python
+from garbage_intel.pcap_offline import (
+    iter_packets, tcp_flow_summary, udp_sessions, validate_pcap,
+)
+
+report = validate_pcap(capture_bytes)
+packets = list(iter_packets(capture_bytes))   # (timestamp_s, linktype, ip_packet)
+flows = tcp_flow_summary(packets)
+sessions = udp_sessions(packets, window_seconds=60)
+```
+
+### `validate_pcap(data) -> dict`
+
+Detecta o formato pelo magic e devolve um relatório com `format`
+(`"pcap"` ou `"pcapng"`), `endianness`, `version`, `sections`, `interfaces`,
+`linktypes`, `packets` e `bytes`. Levanta `ValidationError` em vez de
+devolver um relatório parcial.
+
+| Formato | Verificações |
+| --- | --- |
+| PCAP clássico | magic little/big-endian (micro e nanossegundo), versão 2.4, `snaplen` (1–262144), LinkType suportado, cabeçalho e registros completos, `captured <= original`, `captured <= snaplen`, fração de timestamp válida, sem bytes residuais |
+| PCAPNG | primeiro bloco SHB, BOM de ordem de bytes, versão SHB 1.0, tamanho de seção, blocos SHB/IDB/EPB com tamanho declarado múltiplo de 4 e trailer igual ao tamanho, LinkType e `snaplen` do IDB, `if_tsresol`, `interface_id` do EPB existente, `captured <= original`, tamanho do EPB igual a `32 + capturado_alinhado_4` |
+
+Blocos PCAPNG desconhecidos com tamanho válido são ignorados; apenas EPBs
+geram pacotes. Várias seções e várias interfaces por seção são aceitas, e a
+tabela de interfaces é reiniciada em cada SHB.
+
+### `iter_packets(data) -> Iterator[(float, int, bytes)]`
+
+Valida a captura inteira antes de produzir o primeiro pacote e devolve
+`(timestamp_em_segundos, linktype, pacote_ip)`. O terceiro elemento começa no
+cabeçalho IPv4/IPv6; o cabeçalho de enlace e o preenchimento Ethernet são
+removidos. Timestamps vêm do cabeçalho do registro (PCAP) ou de
+`ts_high/ts_low` dividido pela resolução da interface (PCAPNG, padrão 10⁻⁶ s;
+`if_tsresol` é respeitado).
+
+LinkTypes suportados: `0` NULL, `1` Ethernet (com VLANs), `101` RAW, `108`
+LOOP, `113` LINUX_SLL e `276` LINUX_SLL2. Quadros que não são IP e fragmentos
+IP não iniciais são descartados — não há réplica de fragmentos.
+
+### `tcp_flow_summary(packets) -> dict`
+
+Agrupa pacotes TCP pela tupla bidirecional canônica (`endereço:porta <->
+endereço:porta`, extremos ordenados), de modo que os dois sentidos caiam na
+mesma entrada. Cada fluxo traz `packets`, `bytes` (payload TCP, sem
+cabeçalhos), `total_bytes` (pacotes IP inteiros), `syn`, `fin`, `rst`
+(contagem de flags; SYN-ACK conta como SYN), `first_seen`, `last_seen`,
+`endpoint_a` e `endpoint_b`. Resultado ordenado pela chave.
+
+### `udp_sessions(packets, window_seconds) -> list[dict]`
+
+Agrupa datagramas UDP pela mesma tupla canônica e separa sessões quando o
+intervalo entre pacotes consecutivos ultrapassa `window_seconds` (intervalo
+igual à janela mantém a sessão aberta). Cada sessão traz `flow`, extremos,
+`start`, `end`, `duration`, `packets`, `bytes` (payload UDP, sem os 8 bytes do
+cabeçalho), `total_bytes`. A janela deve ser finita, maior que zero e no
+máximo 86400 s; pacotes fora de ordem são ordenados antes do cálculo.
+Resultado ordenado por início e chave.
+
+As duas funções aceitam qualquer iterável de tuplas `(timestamp, linktype,
+ip_packet)`, normalmente a saída de `iter_packets`. Entrada estruturalmente
+inválida levanta `ValidationError`; pacotes de transporte malformados são
+ignorados.
+
+## Limites
+
+| Constante | Valor |
+| --- | --- |
+| `MAX_CAPTURE_BYTES` | 256 MiB por captura |
+| `MAX_PACKETS` | 1.000.000 de pacotes |
+| `MAX_PACKET_BYTES` | 1 MiB por pacote capturado |
+| `MAX_SNAPLEN` | 262144 bytes |
+| `MAX_WINDOW_SECONDS` | 86400 s |
+
+Esses limites impedem loops e alocações sem cota superior. O módulo não
+persiste nada, não registra horário local e não faz inferência sobre
+identidades: apenas contagens derivadas dos bytes fornecidos.
+
+## Testes
+
+`tests/test_pcap_offline.py` usa apenas capturas sintéticas montadas com
+`struct` (PCAP little/big-endian e nanossegundo; PCAPNG SHB/IDB/EPB, várias
+interfaces e seções, `if_tsresol`). Cobre sucesso, truncation, tamanhos
+inconsistentes, magic/versão/LinkType inválidos, agrupamento TCP e UDP,
+janelas, limites e uma verificação com `socket.socket` substituído para
+garantir que nenhuma rede é tocada.
+
+Execução isolada:
+
+```sh
+python -m unittest tests.test_pcap_offline -v
+```
