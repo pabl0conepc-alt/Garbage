@@ -23,6 +23,7 @@ from typing import Any
 from xml.etree import ElementTree
 
 from .. import native
+from ..acquisition import PartitionTable, parse_partition_table
 from ..db import _connection, module_enabled, new_id, record_activity, utc_now
 from ..errors import NotFoundError, ValidationError
 from ..validation import clean_text
@@ -1714,3 +1715,17 @@ def similar_file_analyses(database: str, analysis_id: str, *, limit: int = 20) -
         "thresholds": {"tlsh_max_distance": TLSH_CLOSE_DISTANCE, "ssdeep_min_score": 1, "phash_max_distance": PHASH_CLOSE_DISTANCE},
         "note": "Byte-level (TLSH, ssdeep) and visual (pHash) resemblance only; not shared authorship, purpose or verdict.",
     }
+
+
+# ---------------------------------------------------------------------------
+# Acquisition metadata bridge (catalogue G-0005)
+
+
+def analyse_partition_table(data: bytes, *, sector_bytes: int = 512) -> PartitionTable:
+    """Record an MBR/GPT table from bytes already held in memory.
+
+    The table is read before any filesystem is interpreted. This is an
+    additive helper: no device or evidence path is opened, no command is run,
+    and the existing analysis functions keep their behaviour.
+    """
+    return parse_partition_table(data, sector_bytes=sector_bytes)
