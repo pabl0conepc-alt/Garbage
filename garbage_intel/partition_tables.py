@@ -363,7 +363,9 @@ def _protective_mbr(data: bytes, block_size: int, image_size: int) -> dict[str, 
         "type_ee_entries": len(covering),
         "covers_image": bool(
             covering
-            and covering[0]["start_lba"] == 0
+            # A protective entry normally starts at LBA 1 (LBA 0 holds the MBR
+            # itself); images that start it at LBA 0 are accepted as well.
+            and covering[0]["start_lba"] <= 1
             and covering[0]["exclusive_end_lba"] >= image_size // block_size
         ),
     }

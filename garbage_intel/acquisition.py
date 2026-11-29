@@ -532,11 +532,15 @@ def _parse_gpt(
         raise ValidationError("GPT header is truncated or has an invalid signature")
     notes: list[str] = []
     header_size = int.from_bytes(header[12:16], "little")
-    if not 92 <= header_size <= min(4096, len(header)):
+    # The header size field is part of the on-disk format and may be larger
+    # than the fixed 92-byte core. Read the declared span from the supplied
+    # bytes instead of from the 92-byte slice used to decode the core fields.
+    if not 92 <= header_size <= 4096 or sector_bytes + header_size > len(raw):
         raise ValidationError("GPT header size is out of range")
-    stored_crc = int.from_bytes(header[16:20], "little")
+    header_block = raw[sector_bytes : sector_bytes + header_size]
+    stored_crc = int.from_bytes(header_block[16:20], "little")
     actual_crc = zlib.crc32(
-        header[:16] + b"\x00\x00\x00\x00" + header[20:header_size]
+        header_block[:16] + b"\x00\x00\x00\x00" + header_block[20:]
     ) & 0xFFFFFFFF
     if stored_crc != actual_crc:
         notes.append("GPT header CRC mismatch; header kept as found")

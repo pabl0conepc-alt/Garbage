@@ -152,6 +152,16 @@ class BinaryReaderTests(unittest.TestCase):
         self.assertEqual(btmp.notes[0], "5 trailing bytes are not a complete 384-byte record")
         self.assertEqual(la.parse_btmp(b"").records, [])
 
+    def test_non_glibc_record_size_never_decodes_across_record_boundaries(self):
+        raw = utmp_record(7, user="alice", tv_sec=T0)
+        for size in (16, 400):
+            with self.subTest(size=size):
+                result = la.read_utmp_records(raw, record_size=size)
+                self.assertEqual(result.records, [])
+                self.assertTrue(
+                    any("non-default record size" in note for note in result.notes)
+                )
+
     def test_lastlog_uid_indexing_and_sparse_skipping(self):
         self.assertEqual(LASTLOG.size, 292)
         data = b"".join([
@@ -240,6 +250,20 @@ class ReconstructionTests(unittest.TestCase):
         )
         self.assertEqual(late[-1]["source"], "unmatched")
         self.assertEqual(len(late[-1]["unmatched"]["wtmp"]), 1)
+
+    def test_untimed_boot_ids_do_not_capture_timed_records(self):
+        journal = (
+            f"_BOOT_ID={'A' * 32}\nMESSAGE=first\n\n"
+            f"_BOOT_ID={'B' * 32}\nMESSAGE=second\n"
+        )
+        boots = la.reconstruct_boots(
+            journal_entries=journal,
+            wtmp_records=utmp_record(7, user="alice", line="pts/0", tv_sec=T0),
+        )
+        self.assertEqual([boot["boot_id"] for boot in boots[:2]], ["a" * 32, "b" * 32])
+        self.assertTrue(all(boot["sessions"] == [] for boot in boots[:2]))
+        self.assertEqual(boots[-1]["source"], "unmatched")
+        self.assertEqual(boots[-1]["unmatched"]["wtmp"][0]["user"], "alice")
 
     def test_accepts_parsed_results_and_refuses_paths(self):
         parsed_journal = la.parse_journal_export(

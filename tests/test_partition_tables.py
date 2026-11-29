@@ -191,6 +191,19 @@ class GptTests(unittest.TestCase):
         self.assertTrue(result["protective_mbr"]["covers_image"])
         self.assertEqual(result["overlaps"], [])
 
+    def test_protective_mbr_entry_may_start_at_lba_one(self):
+        image = bytearray(make_gpt([(LINUX_GUID, 34, 39, "data")]))
+        # A real protective entry starts at LBA 1 and covers through the end.
+        struct.pack_into("<II", image, 446 + 8, 1, BACKUP_LBA)
+        result = parse_gpt(bytes(image), IMAGE_SIZE)
+        self.assertTrue(result["protective_mbr"]["covers_image"])
+        self.assertTrue(result["valid"], result["issues"])
+
+        struct.pack_into("<II", image, 446 + 8, 2, BACKUP_LBA - 2)
+        self.assertFalse(
+            parse_gpt(bytes(image), IMAGE_SIZE)["protective_mbr"]["covers_image"]
+        )
+
     def test_primary_header_crc_mismatch(self):
         image = make_gpt([(LINUX_GUID, 34, 39, "data")], corrupt_primary_crc=True)
         result = parse_gpt(image, IMAGE_SIZE)
