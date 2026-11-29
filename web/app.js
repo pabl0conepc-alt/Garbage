@@ -101,6 +101,16 @@ G.NAV = [
     ],
   },
   {
+    key: "tools",
+    label: "Ferramentas",
+    icon: "clock",
+    items: [
+      { view: "toolsTimestamp", label: "Conversor de timestamp", tab: "Timestamp", icon: "clock" },
+      { view: "toolsSubnet", label: "Calculadora de sub-redes", tab: "Sub-redes", icon: "globe" },
+      { view: "toolsJson", label: "Visualizador de JSON", tab: "JSON", icon: "list" },
+    ],
+  },
+  {
     key: "settings",
     label: "Configurações",
     icon: "settings",
