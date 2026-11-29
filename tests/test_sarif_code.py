@@ -103,6 +103,10 @@ class ValidateSarifTests(unittest.TestCase):
                 with self.assertRaises(ValidationError):
                     validate_sarif(document(results))
 
+    def test_rejects_non_string_message_text(self):
+        with self.assertRaisesRegex(ValidationError, "message.text"):
+            validate_sarif(document([{"ruleId": "x", "message": {"text": 42}}]))
+
 
 class ExtractRegionsTests(unittest.TestCase):
     def setUp(self):

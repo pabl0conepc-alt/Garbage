@@ -211,6 +211,18 @@ class VulnImportTests(unittest.TestCase):
         self.assertIn("Bearer [REDACTED]", redact_secrets("Authorization: Bearer abcdefgh1234"))
         self.assertNotIn("gvm-pass", redact_secrets("<password>gvm-pass</password>"))
 
+    def test_quoted_and_prefixed_secret_keys_are_redacted(self):
+        for text, secret in (
+            ('{"password": "hunter2"}', "hunter2"),
+            ("'api_token': 'abcdefgh1234'", "abcdefgh1234"),
+            ("client_secret=supersecret", "supersecret"),
+            ("db_password: hunter2", "hunter2"),
+        ):
+            with self.subTest(text=text):
+                redacted = redact_secrets(text)
+                self.assertNotIn(secret, redacted)
+                self.assertIn("[REDACTED]", redacted)
+
     def test_malformed_and_unsafe_input_is_rejected(self):
         for data in (b"{not json", {"results": []}, b"<result><host>x</host>"):
             with self.assertRaises(ValidationError):

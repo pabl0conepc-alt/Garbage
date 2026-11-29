@@ -176,6 +176,18 @@ class TlpPolicyTests(unittest.TestCase):
         self.assertFalse(is_restricted("public"))
         self.assertFalse(is_restricted(None))
 
+    def test_tlp_prefixed_collection_basis_is_restricted(self):
+        # collection_basis is free-form, but an explicit TLP:RED label — with
+        # or without the prefix — must never be treated as unrestricted.
+        for label in ("tlp:red", "TLP:RED", "TLP RED", "tlp:amber+strict"):
+            with self.subTest(label=label):
+                record = {
+                    "entity_type": "domain", "identifier": "secret.example",
+                    "collection_basis": label,
+                }
+                self.assertTrue(is_restricted(record))
+                self.assertEqual(filter_restricted([record]), [])
+
 
 class RestrictedExportTests(CtiExportCase):
     """G-1041: restricted records stay out of every package by default."""
