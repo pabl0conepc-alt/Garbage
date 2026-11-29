@@ -9,6 +9,48 @@
   const C = G.charts;
   const SVG = "http://www.w3.org/2000/svg";
   const MAX_MATRIX = 150;
+  const MAX_TIMELINE_NODES = 400;
+  const MAX_TIMELINE_LINKS = 600;
+
+  /* Tooltip readouts follow the pointer, but one update per animation frame
+     is enough. Delays are bounded by a frame, not by a timer. */
+  function frameThrottle(fn) {
+    let queued = false;
+    let lastArgs = null;
+    const throttled = (...args) => {
+      lastArgs = args;
+      if (queued) return;
+      queued = true;
+      window.requestAnimationFrame(() => {
+        queued = false;
+        fn(...lastArgs);
+      });
+    };
+    throttled.cancel = () => {
+      queued = false;
+      lastArgs = null;
+    };
+    return throttled;
+  }
+
+  /* Timeline redraws are coalesced across every view instance; detached
+     hosts are dropped so switching tabs does not accumulate callbacks. */
+  const timelineRedraws = new Set();
+  let timelineFrame = 0;
+  function scheduleTimelineRedraw() {
+    if (timelineFrame) return;
+    timelineFrame = window.requestAnimationFrame(() => {
+      timelineFrame = 0;
+      for (const entry of [...timelineRedraws]) {
+        if (!entry.host.isConnected) {
+          timelineRedraws.delete(entry);
+          continue;
+        }
+        entry.draw();
+      }
+    });
+  }
+  window.addEventListener("resize", scheduleTimelineRedraw);
 
   const VERIFICATION = [
     ["verified", "Verificado", "var(--viz-good)"],
@@ -89,7 +131,7 @@
         mark.style.fill = VERIFICATION_COLOR[edge.verification_status] || VERIFICATION_COLOR["not-verified"];
         const source = byId.get(edge.source_entity_id);
         const target = byId.get(edge.target_entity_id);
-        const readout = (event) => {
+        const readout = frameThrottle((event) => {
           highlightRow.setAttribute("y", gutter + r * cell);
           highlightColumn.setAttribute("x", gutter + c * cell);
           highlightRow.setAttribute("visibility", "visible");
@@ -98,8 +140,9 @@
             { value: relationshipLabel(edge.relationship_type), label: "" },
             { value: VERIFICATION_LABEL[edge.verification_status] || edge.verification_status, label: "verificação" },
           ]);
-        };
+        });
         const leave = () => {
+          readout.cancel();
           highlightRow.setAttribute("visibility", "hidden");
           highlightColumn.setAttribute("visibility", "hidden");
           C.hideTooltip();
@@ -131,20 +174,33 @@
      recorded, the bottom lane holds relationships. */
   function timeline({ nodes, edges, onSelect }) {
     const wrap = el("div", { class: "graph-timeline" });
-    const items = nodes.filter((node) => node.created_at);
-    const links = edges.filter((edge) => edge.created_at);
+    const items = nodes.filter((node) => node.created_at).sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const links = edges.filter((edge) => edge.created_at).sort((a, b) => a.created_at.localeCompare(b.created_at));
     if (!items.length) {
       wrap.append(el("p", { class: "panel-empty" }, "As entidades deste grafo não têm data de registro."));
       return wrap;
     }
+    const shownItems = items.slice(0, MAX_TIMELINE_NODES);
+    const shownLinks = links.slice(0, MAX_TIMELINE_LINKS);
+    const chartHost = el("div", { class: "timeline-chart" });
+    wrap.append(chartHost);
+    if (shownItems.length < items.length || shownLinks.length < links.length) {
+      wrap.append(
+        el(
+          "p",
+          { class: "tool-limit" },
+          `Linha do tempo limitada a ${shownItems.length} entidades e ${shownLinks.length} relacionamentos de ${items.length} e ${links.length}. Filtre ou pesquise para ver o restante.`,
+        ),
+      );
+    }
     const draw = () => {
       const width = Math.max(420, wrap.clientWidth || 900);
-      const types = [...new Set(items.map((node) => node.entity_type))].sort();
+      const types = [...new Set(shownItems.map((node) => node.entity_type))].sort();
       const lanes = [...types.map((type) => ({ key: type, label: entityTypeLabel(type) })), { key: "__links", label: "Relacionamentos" }];
       const laneHeight = 36;
       const pad = { left: 150, right: 18, top: 10, bottom: 28 };
       const height = pad.top + lanes.length * laneHeight + pad.bottom;
-      const times = [...items.map((node) => Date.parse(node.created_at)), ...links.map((edge) => Date.parse(edge.created_at))].filter(Number.isFinite);
+      const times = [...shownItems.map((node) => Date.parse(node.created_at)), ...shownLinks.map((edge) => Date.parse(edge.created_at))].filter(Number.isFinite);
       let min = Math.min(...times);
       let max = Math.max(...times);
       if (max - min < 3600_000) {
@@ -192,11 +248,15 @@
         const mark = svg("circle", { cx, cy, r: 4.5, class: "timeline-mark" });
         mark.style.fill = fill;
         group.append(mark);
-        const readout = (event) => C.showTooltip(event, title, rows);
+        const readout = frameThrottle((event) => C.showTooltip(event, title, rows));
+        const clear = () => {
+          readout.cancel();
+          C.hideTooltip();
+        };
         group.addEventListener("pointermove", readout);
         group.addEventListener("focus", readout);
-        group.addEventListener("pointerleave", C.hideTooltip);
-        group.addEventListener("blur", C.hideTooltip);
+        group.addEventListener("pointerleave", clear);
+        group.addEventListener("blur", clear);
         if (select) {
           group.addEventListener("click", select);
           group.addEventListener("keydown", (event) => {
@@ -206,7 +266,7 @@
         root.append(group);
       };
       const when = (iso) => new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-      for (const node of [...items].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+      for (const node of shownItems) {
         const time = Date.parse(node.created_at);
         const spot = place(node.entity_type, time);
         dot(spot.cx, spot.cy, "var(--viz-1)", node.name, [
@@ -215,7 +275,7 @@
         ], () => onSelect?.(node.id));
       }
       const names = new Map(nodes.map((node) => [node.id, node.name]));
-      for (const edge of [...links].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+      for (const edge of shownLinks) {
         const time = Date.parse(edge.created_at);
         const spot = place("__links", time);
         dot(spot.cx, spot.cy, "var(--viz-2)", `${names.get(edge.source_entity_id) || "?"} → ${names.get(edge.target_entity_id) || "?"}`, [
@@ -223,9 +283,10 @@
           { value: when(edge.created_at), label: "registrado" },
         ]);
       }
-      wrap.replaceChildren(root);
+      chartHost.replaceChildren(root);
     };
-    requestAnimationFrame(draw);
+    window.requestAnimationFrame(draw);
+    timelineRedraws.add({ host: wrap, draw });
     return wrap;
   }
 

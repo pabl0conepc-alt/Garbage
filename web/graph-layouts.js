@@ -11,6 +11,27 @@
   const G = window.GARBAGE;
   const SPACING = 120;
 
+  /* A layout can be asked to stop between its expensive steps. graph.js
+     bumps a token when a newer layout/filter request arrives, so an obsolete
+     force relaxation stops at the next iteration instead of finishing in the
+     background. A cancelled run may leave some nodes unplaced; callers use
+     ensurePositions() to give those a deterministic fallback point. */
+  function cancelled(options) {
+    return typeof options?.isCancelled === "function" && options.isCancelled();
+  }
+
+  function ensurePositions(nodes) {
+    const columns = Math.max(1, Math.ceil(Math.sqrt(nodes.length)));
+    let slot = 0;
+    for (let index = 0; index < nodes.length; index += 1) {
+      const node = nodes[index];
+      if (Number.isFinite(node.x) && Number.isFinite(node.y)) continue;
+      node.x = 100 + (slot % columns) * SPACING * 1.5;
+      node.y = 90 + Math.floor(slot / columns) * SPACING * 1.25;
+      slot += 1;
+    }
+  }
+
   function adjacency(nodes, edges) {
     const map = new Map(nodes.map((node) => [node.id, new Set()]));
     for (const edge of edges) {
@@ -45,12 +66,13 @@
   }
 
   /* BFS layers from a root; returns [[ids at depth 0], [depth 1], ...]. */
-  function layers(rootId, members, neighbours) {
+  function layers(rootId, members, neighbours, isCancelled) {
     const allowed = new Set(members);
     const depth = new Map([[rootId, 0]]);
     const result = [[rootId]];
     const queue = [rootId];
     while (queue.length) {
+      if (typeof isCancelled === "function" && isCancelled()) break;
       const current = queue.shift();
       for (const next of [...(neighbours.get(current) || [])].sort()) {
         if (!allowed.has(next) || depth.has(next)) continue;
@@ -112,22 +134,25 @@
   function perComponent(nodes, edges, options, place) {
     const byId = new Map(nodes.map((node) => [node.id, node]));
     const neighbours = adjacency(nodes, edges);
-    const blocks = components(nodes, neighbours).map((members) => {
+    const blocks = [];
+    for (const members of components(nodes, neighbours)) {
+      if (cancelled(options)) break;
       const local = members.map((id) => byId.get(id));
-      place(members, local, byId, neighbours);
-      return block(local);
-    });
-    pack(blocks, options.width, options.height);
+      place(members, local, byId, neighbours, options);
+      blocks.push(block(local));
+    }
+    if (blocks.length) pack(blocks, options.width, options.height);
   }
 
   /* Hierarchical: BFS layers from the selected or best-connected node,
      ordered by barycentre sweeps to cut crossings. */
   function hierarchical(nodes, edges, options) {
-    perComponent(nodes, edges, options, (members, local, byId, neighbours) => {
-      const { result } = layers(pickRoot(members, byId, options.rootId), members, neighbours);
+    perComponent(nodes, edges, options, (members, local, byId, neighbours, opts) => {
+      const { result } = layers(pickRoot(members, byId, options.rootId), members, neighbours, opts?.isCancelled);
       const position = new Map();
       result.forEach((level) => level.forEach((id, index) => position.set(id, index)));
       for (let sweep = 0; sweep < 4; sweep += 1) {
+        if (cancelled(opts)) return;
         const order = sweep % 2 === 0 ? result.slice(1) : result.slice(0, -1).reverse();
         for (const level of order) {
           const score = new Map(
@@ -141,6 +166,7 @@
           level.forEach((id, index) => position.set(id, index));
         }
       }
+      if (cancelled(opts)) return;
       const widest = Math.max(...result.map((level) => level.length));
       result.forEach((level, depth) => {
         const offset = ((widest - level.length) * SPACING) / 2;
@@ -156,9 +182,10 @@
   /* Radial: rings by hop distance; each subtree gets a wedge sized by its
      number of leaves so branches do not overlap. */
   function radial(nodes, edges, options) {
-    perComponent(nodes, edges, options, (members, local, byId, neighbours) => {
+    perComponent(nodes, edges, options, (members, local, byId, neighbours, opts) => {
+      if (cancelled(opts)) return;
       const root = pickRoot(members, byId, options.rootId);
-      const { depth } = layers(root, members, neighbours);
+      const { depth } = layers(root, members, neighbours, opts?.isCancelled);
       const children = new Map(members.map((id) => [id, []]));
       for (const id of members) {
         if (id === root) continue;
@@ -167,6 +194,7 @@
       }
       const leaves = new Map();
       const countLeaves = (id) => {
+        if (cancelled(opts)) return 1;
         const kids = children.get(id);
         const total = kids.length ? kids.reduce((sum, kid) => sum + countLeaves(kid), 0) : 1;
         leaves.set(id, total);
@@ -175,6 +203,7 @@
       countLeaves(root);
       const ring = SPACING * 1.15;
       const place = (id, start, end) => {
+        if (cancelled(opts)) return;
         const node = byId.get(id);
         const level = depth.get(id);
         const angle = (start + end) / 2;
@@ -182,7 +211,8 @@
         node.y = Math.sin(angle) * ring * level;
         let cursor = start;
         for (const kid of children.get(id).sort((a, b) => leaves.get(b) - leaves.get(a) || a.localeCompare(b))) {
-          const span = ((end - start) * leaves.get(kid)) / leaves.get(id);
+          if (cancelled(opts)) return;
+          const span = ((end - start) * (leaves.get(kid) || 1)) / (leaves.get(id) || 1);
           place(kid, cursor, cursor + span);
           cursor += span;
         }
@@ -264,7 +294,7 @@
     node.vy += (dy / distance) * force;
   }
 
-  function relax(local, edges, size, iterations) {
+  function relax(local, edges, size, iterations, options) {
     const ids = new Set(local.map((node) => node.id));
     const byId = new Map(local.map((node) => [node.id, node]));
     const inner = edges.filter((edge) => ids.has(edge.source_entity_id) && ids.has(edge.target_entity_id));
@@ -272,6 +302,7 @@
     let temperature = size / 4;
     const cooling = temperature / (iterations + 1);
     for (let step = 0; step < iterations; step += 1) {
+      if (cancelled(options)) return;
       for (const node of local) {
         node.vx = 0;
         node.vy = 0;
@@ -330,7 +361,8 @@
 
   function force(nodes, edges, options) {
     const iterations = nodes.length > 1000 ? 50 : nodes.length > 300 ? 70 : nodes.length > 120 ? 160 : 240;
-    perComponent(nodes, edges, options, (members, local) => {
+    perComponent(nodes, edges, options, (members, local, byId, neighbours, opts) => {
+      if (cancelled(opts)) return;
       if (local.length === 1) {
         local[0].x = 0;
         local[0].y = 0;
@@ -338,7 +370,7 @@
       }
       const size = Math.sqrt(local.length) * SPACING * 1.2;
       seedCircle(local, size / 3);
-      relax(local, edges, size, iterations);
+      relax(local, edges, size, iterations, opts);
     });
   }
 
@@ -350,15 +382,15 @@
       if (!groups.has(id)) groups.set(id, []);
       groups.get(id).push(node);
     }
-    const blocks = [...groups.values()]
-      .sort((a, b) => b.length - a.length)
-      .map((local) => {
-        const size = Math.sqrt(local.length) * SPACING;
-        seedCircle(local, local.length > 1 ? size / 3 : 0);
-        if (local.length > 2) relax(local, edges, size, 140);
-        return block(local);
-      });
-    pack(blocks, options.width, options.height);
+    const blocks = [];
+    for (const local of [...groups.values()].sort((a, b) => b.length - a.length)) {
+      if (cancelled(options)) break;
+      const size = Math.sqrt(local.length) * SPACING;
+      seedCircle(local, local.length > 1 ? size / 3 : 0);
+      if (local.length > 2) relax(local, edges, size, 140, options);
+      blocks.push(block(local));
+    }
+    if (blocks.length) pack(blocks, options.width, options.height);
   }
 
   /* Concentric: most central nodes in the middle ring, by betweenness. */
@@ -370,11 +402,13 @@
     let capacity = 1;
     let index = 0;
     while (index < ranked.length) {
+      if (cancelled(options)) break;
       rings.push(ranked.slice(index, index + capacity));
       index += capacity;
       capacity = Math.max(6, Math.round(capacity * 1.8 + 4));
     }
     rings.forEach((ring, level) => {
+      if (cancelled(options)) return;
       ring.sort((a, b) => community(a) - community(b) || a.id.localeCompare(b.id));
       const radius = level * SPACING * 1.1;
       ring.forEach((node, position) => {
@@ -390,6 +424,7 @@
     const types = [...new Set(nodes.map((node) => node.entity_type))].sort();
     const community = (node) => options.analytics?.nodes?.[node.id]?.community ?? 0;
     types.forEach((type, column) => {
+      if (cancelled(options)) return;
       const members = nodes
         .filter((node) => node.entity_type === type)
         .sort((a, b) => community(a) - community(b) || b.degree - a.degree || a.id.localeCompare(b.id));
@@ -398,6 +433,7 @@
         node.y = row * SPACING * 0.62;
       });
     });
+    if (cancelled(options)) return;
     const height = Math.max(...nodes.map((node) => node.y));
     for (const node of nodes) node.y += options.height / 2 - height / 2;
   }
@@ -407,15 +443,17 @@
     const ordered = [...nodes].sort((a, b) => community(a) - community(b) || a.id.localeCompare(b.id));
     const radius = Math.max(Math.min(options.width, options.height) * 0.36, (ordered.length * 34) / (Math.PI * 2));
     ordered.forEach((node, index) => {
+      if (cancelled(options)) return;
       const angle = (index / ordered.length) * Math.PI * 2 - Math.PI / 2;
       node.x = options.width / 2 + Math.cos(angle) * radius;
       node.y = options.height / 2 + Math.sin(angle) * radius;
     });
   }
 
-  function grid(nodes) {
+  function grid(nodes, edges, options) {
     const columns = Math.max(1, Math.ceil(Math.sqrt(nodes.length)));
     [...nodes].sort((a, b) => a.entity_type.localeCompare(b.entity_type) || a.name.localeCompare(b.name)).forEach((node, index) => {
+      if (cancelled(options)) return;
       node.x = 100 + (index % columns) * 190;
       node.y = 90 + Math.floor(index / columns) * 150;
     });
@@ -509,4 +547,7 @@
     grid: { label: "Grade", run: grid },
     categories: { label: "Radial por categorias", run: categoryLayout, scene: categoryScene },
   };
+  /* Kept outside the layout table: callers enumerate graphLayouts to build
+     the layout menu, so this helper must not appear as a selectable layout. */
+  G.graphLayoutEnsurePositions = ensurePositions;
 })();
