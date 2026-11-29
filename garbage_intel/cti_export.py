@@ -1,6 +1,11 @@
 """Investigation export in CTI exchange formats (plan phase 8): STIX 2.1
 bundles, MISP events and a CSV of indicators.
 
+Every package carries a TLP label and is checked against the audience it is
+meant for. Internal classification labels are mapped to STIX
+``marking-definition`` objects, and records classified as restricted are left
+out unless the caller explicitly authorises their release.
+
 Exports carry what the case records, with its uncertainty: verification
 status and confidence travel in descriptions and comments, indicators are
 typed "unknown" rather than "malicious", and MISP's to_ids flag is set only
@@ -16,6 +21,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone
+from enum import Enum
 from typing import Any
 
 from .db import _connection
@@ -24,13 +30,62 @@ from .store import build_report
 
 STIX_NAMESPACE = uuid.UUID("00abedb4-aa42-466c-9c01-fed23315a9b7")  # STIX 2.1 section 2.9
 GARBAGE_NAMESPACE = uuid.UUID("6d1c2f43-7d1e-5f9a-9e53-3f0a52f1c7a1")
+
+
+class TlpLevel(str, Enum):
+    """The four TLP 1.0 levels carried by STIX 2.1 marking definitions."""
+
+    WHITE = "white"
+    GREEN = "green"
+    AMBER = "amber"
+    RED = "red"
+
+
 # Standard TLP 1.0 marking definitions from the STIX 2.1 specification.
+# Keyed by plain strings (and, thanks to str+Enum, by TlpLevel as well) for
+# compatibility with existing callers.
 TLP = {
     "white": ("marking-definition--613f2e26-407d-48c7-9eca-b8e91df99dc9", "2017-01-20T00:00:00.000Z"),
     "green": ("marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da", "2017-01-20T00:00:00.000Z"),
     "amber": ("marking-definition--f88d31f6-486f-44da-b317-01333bde0b82", "2017-01-20T00:00:00.000Z"),
     "red": ("marking-definition--5e57c739-391a-4eb3-b6be-7d15ca92d5ed", "2017-01-20T00:00:00.000Z"),
 }
+
+# Internal classification labels -> TLP. Labels not listed here are treated
+# as restricted when they appear as an explicit classification (fail closed).
+INTERNAL_CLASSIFICATIONS: dict[str, TlpLevel] = {
+    "public": TlpLevel.WHITE,
+    "public-domain": TlpLevel.WHITE,
+    "open": TlpLevel.WHITE,
+    "internal": TlpLevel.GREEN,
+    "internal-only": TlpLevel.GREEN,
+    "partner": TlpLevel.GREEN,
+    "confidential": TlpLevel.AMBER,
+    "confidencial": TlpLevel.AMBER,
+    "user-provided": TlpLevel.AMBER,
+    "restricted": TlpLevel.RED,
+    "restrito": TlpLevel.RED,
+    "secret": TlpLevel.RED,
+    "segredo": TlpLevel.RED,
+    "amber+strict": TlpLevel.RED,  # TLP 2.0 -> fail closed as TLP:RED
+}
+CLASSIFICATION_KEYS = (
+    "classification", "classificacao", "tlp", "sensitivity", "sensibilidade", "handling",
+)
+COLLECTION_KEYS = ("collection_basis",)
+
+# Audience of an exported package, from narrowest to broadest.
+DISTRIBUTIONS = ("none", "organization", "community", "public")
+_TLP_MAX_DISTRIBUTION = {
+    TlpLevel.WHITE: "public",
+    TlpLevel.GREEN: "community",
+    TlpLevel.AMBER: "organization",
+    TlpLevel.RED: "none",
+}
+# MISP distribution codes: 0 = own organisation, 1 = this community,
+# 3 = all communities. TLP:RED stays at 0 even when explicitly authorised.
+_MISP_DISTRIBUTION = {"none": "0", "organization": "0", "community": "1", "public": "3"}
+
 PERSONAL_TYPES = {"person", "username", "profile"}
 _HASH_NAMES = {32: "MD5", 40: "SHA-1", 64: "SHA-256"}
 
@@ -65,6 +120,163 @@ def _escape_pattern(value: str) -> str:
 
 def _hash_name(value: str) -> str | None:
     return _HASH_NAMES.get(len(value)) if re.fullmatch(r"[0-9a-fA-F]+", value or "") else None
+
+
+# ---------------------------------------------------------------------------
+# TLP policy: levels, internal classification mapping, distribution and filtering
+
+
+def _label(value: object) -> str:
+    if isinstance(value, TlpLevel):
+        return value.value
+    if isinstance(value, str):
+        return value.strip().lower().replace("_", "-")
+    return ""
+
+
+def normalize_tlp(value: object, *, allow_none: bool = False) -> TlpLevel | None:
+    """Accept a ``TlpLevel``, ``"tlp:amber"``, ``"amber"`` or a record with a
+    classification field; reject anything else with ``ValidationError``."""
+    if value is None:
+        if allow_none:
+            return None
+        raise ValidationError("tlp must be white, green, amber or red")
+    if isinstance(value, TlpLevel):
+        return value
+    if isinstance(value, dict):
+        for key in CLASSIFICATION_KEYS:
+            if key in value and value[key] not in (None, ""):
+                return normalize_tlp(value[key])
+        if allow_none:
+            return None
+        raise ValidationError("tlp must be white, green, amber or red")
+    label = _label(value)
+    if label in ("amber+strict", "amber strict", "amberstrict"):
+        return TlpLevel.RED
+    if label.startswith("tlp:"):
+        label = label[4:].strip()
+    elif label.startswith("tlp "):
+        label = label[4:].strip()
+    return TlpLevel(label) if label in TLP else _invalid_tlp()
+
+
+def _invalid_tlp() -> TlpLevel:
+    raise ValidationError("tlp must be white, green, amber or red")
+
+
+def classification_to_tlp(value: object) -> TlpLevel:
+    """Map an internal classification label to a TLP level.
+
+    Unknown explicit classifications fail closed as TLP:RED; a mapping is
+    also accepted so callers can pass a whole record.
+    """
+    label = _label(value)
+    if label in INTERNAL_CLASSIFICATIONS:
+        return INTERNAL_CLASSIFICATIONS[label]
+    if isinstance(value, dict):
+        for key in CLASSIFICATION_KEYS:
+            if key in value and value[key] not in (None, ""):
+                return classification_to_tlp(value[key])
+    try:
+        return normalize_tlp(value)
+    except ValidationError:
+        return TlpLevel.RED
+
+
+def is_restricted(item: object) -> bool:
+    """Whether a record carries an explicit restricted classification.
+
+    Records without a classification are kept: the ``collection_basis``
+    values used by the database are free-form, so only the labels explicitly
+    mapped to TLP:RED there count as restricted.
+    """
+    if item is None:
+        return False
+    if isinstance(item, dict):
+        if item.get("allow_export") is True or item.get("export_allowed") is True:
+            return False
+        for key in CLASSIFICATION_KEYS:
+            if key in item and classification_to_tlp(item[key]) is TlpLevel.RED:
+                return True
+        for key in COLLECTION_KEYS:
+            label = _label(item.get(key))
+            if label in INTERNAL_CLASSIFICATIONS and INTERNAL_CLASSIFICATIONS[label] is TlpLevel.RED:
+                return True
+        metadata = item.get("metadata")
+        if isinstance(metadata, dict) and is_restricted(metadata):
+            return True
+        payload = item.get("analysis_json")
+        if isinstance(payload, str):
+            try:
+                return is_restricted(json.loads(payload))
+            except (ValueError, TypeError):
+                return False
+        return False
+    return classification_to_tlp(item) is TlpLevel.RED
+
+
+def _skip_label(item: object) -> str:
+    if isinstance(item, dict):
+        kind = item.get("entity_type") or item.get("evidence_type") or item.get("type") or "record"
+        return f"restricted:{kind}"
+    return "restricted:record"
+
+
+def _partition_restricted(
+    items: Any, *, allow_restricted: bool = False
+) -> tuple[list[Any], list[str]]:
+    kept: list[Any] = []
+    skipped: list[str] = []
+    for item in items:
+        if is_restricted(item) and not allow_restricted:
+            skipped.append(_skip_label(item))
+        else:
+            kept.append(item)
+    return kept, skipped
+
+
+def filter_restricted(items: Any, *, allow_restricted: bool = False) -> list[Any]:
+    """Drop records classified as restricted unless explicitly authorised."""
+    return _partition_restricted(items, allow_restricted=allow_restricted)[0]
+
+
+def marking_definition(tlp: object) -> dict[str, Any]:
+    """STIX 2.1 ``marking-definition`` for a TLP level."""
+    level = normalize_tlp(tlp)
+    marking_id, created = TLP[level.value]
+    return {
+        "type": "marking-definition", "spec_version": "2.1", "id": marking_id,
+        "created": created, "definition_type": "tlp",
+        "name": f"TLP:{level.value.upper()}", "definition": {"tlp": level.value},
+    }
+
+
+def validate_distribution(
+    tlp: object, *, distribution: str | None = None, allow_restricted: bool = False
+) -> tuple[TlpLevel, str]:
+    """Validate export labelling and audience.
+
+    TLP:RED is only exportable with ``allow_restricted=True`` and never beyond
+    the ``none`` audience; broader audiences than the TLP level allows are
+    rejected. Returns the normalised level and audience.
+    """
+    level = normalize_tlp(tlp)
+    audience_raw = distribution if distribution is not None else _TLP_MAX_DISTRIBUTION[level]
+    audience = _label(audience_raw)
+    if audience not in DISTRIBUTIONS:
+        raise ValidationError("distribution must be none, organization, community or public")
+    if level is TlpLevel.RED:
+        if not allow_restricted:
+            raise ValidationError("TLP:RED exports require allow_restricted=True")
+        if audience != "none":
+            raise ValidationError("TLP:RED cannot be distributed beyond 'none'")
+    elif DISTRIBUTIONS.index(audience) > DISTRIBUTIONS.index(_TLP_MAX_DISTRIBUTION[level]):
+        raise ValidationError(f"{level.value} does not allow distribution='{audience}'")
+    return level, audience
+
+
+def _misp_distribution(audience: str) -> str:
+    return _MISP_DISTRIBUTION.get(audience, "0")
 
 
 def _observable(entity_type: str, value: str) -> tuple[dict[str, Any], str] | None:
@@ -105,28 +317,35 @@ def _case_extras(database: str, investigation_id: str) -> tuple[list[dict[str, A
     return files, techniques
 
 
-def build_stix(database: str, investigation_id: str, *, tlp: str = "amber", include_personal: bool = False) -> dict[str, Any]:
-    if tlp not in TLP:
-        raise ValidationError("tlp must be white, green, amber or red")
+def build_stix(
+    database: str, investigation_id: str, *, tlp: str = "amber", include_personal: bool = False,
+    distribution: str | None = None, allow_restricted: bool = False,
+) -> dict[str, Any]:
+    level, audience = validate_distribution(
+        tlp, distribution=distribution, allow_restricted=allow_restricted
+    )
     report = build_report(database, investigation_id)
     files, techniques = _case_extras(database, investigation_id)
+    entities, skipped_entities = _partition_restricted(report["entities"], allow_restricted=allow_restricted)
+    observations, skipped_observations = _partition_restricted(report["observations"], allow_restricted=allow_restricted)
+    files, skipped_files = _partition_restricted(files, allow_restricted=allow_restricted)
     case = report["investigation"]
     now = _stix_time(None)
-    marking_id, marking_created = TLP[tlp]
+    marking_id, _ = TLP[level.value]
     identity_id = _sdo_id("identity", "garbage-workstation")
     common = {"spec_version": "2.1", "created_by_ref": identity_id, "object_marking_refs": [marking_id]}
     objects: dict[str, dict[str, Any]] = {}
     entity_refs: dict[str, str] = {}
-    skipped: list[str] = []
+    skipped: list[str] = skipped_entities + skipped_observations + skipped_files
 
     def add(item: dict[str, Any]) -> str:
         objects.setdefault(item["id"], item)
         return item["id"]
 
-    add({"type": "marking-definition", "spec_version": "2.1", "id": marking_id, "created": marking_created, "definition_type": "tlp", "name": f"TLP:{tlp.upper()}", "definition": {"tlp": tlp}})
+    add(marking_definition(level))
     add({"type": "identity", "spec_version": "2.1", "id": identity_id, "created": "2026-01-01T00:00:00.000Z", "modified": "2026-01-01T00:00:00.000Z", "name": "GARBAGE workstation export", "identity_class": "system"})
 
-    for entity in report["entities"]:
+    for entity in entities:
         kind = entity["entity_type"]
         if kind in PERSONAL_TYPES and not include_personal:
             skipped.append(kind)
@@ -195,7 +414,7 @@ def build_stix(database: str, investigation_id: str, *, tlp: str = "amber", incl
 
     report_id = _sdo_id("report", investigation_id)
     content_refs = [item_id for item_id, item in objects.items() if item["type"] not in ("marking-definition",) and item_id != identity_id]
-    for observation in report["observations"]:
+    for observation in observations:
         created = _stix_time(observation.get("recorded_at"))
         add({
             **common, "type": "note", "id": _sdo_id("note", observation["id"]), "created": created, "modified": created,
@@ -210,7 +429,10 @@ def build_stix(database: str, investigation_id: str, *, tlp: str = "amber", incl
         "report_types": ["threat-report"], "published": now, "object_refs": (content_refs + note_refs) or [identity_id],
     })
     bundle = {"type": "bundle", "id": f"bundle--{uuid.uuid4()}", "objects": list(objects.values())}
-    return {"bundle": bundle, "skipped": sorted(set(skipped)), "tlp": tlp}
+    return {
+        "bundle": bundle, "skipped": sorted(set(skipped)),
+        "tlp": level.value, "distribution": audience,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -225,11 +447,17 @@ _MISP_TYPES = {
 }
 
 
-def build_misp(database: str, investigation_id: str, *, tlp: str = "amber", include_personal: bool = False) -> dict[str, Any]:
-    if tlp not in TLP:
-        raise ValidationError("tlp must be white, green, amber or red")
+def build_misp(
+    database: str, investigation_id: str, *, tlp: str = "amber", include_personal: bool = False,
+    distribution: str | None = None, allow_restricted: bool = False,
+) -> dict[str, Any]:
+    level, audience = validate_distribution(
+        tlp, distribution=distribution, allow_restricted=allow_restricted
+    )
     report = build_report(database, investigation_id)
     files, techniques = _case_extras(database, investigation_id)
+    entities = filter_restricted(report["entities"], allow_restricted=allow_restricted)
+    files = filter_restricted(files, allow_restricted=allow_restricted)
     case = report["investigation"]
     attributes: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
@@ -244,7 +472,7 @@ def build_misp(database: str, investigation_id: str, *, tlp: str = "amber", incl
             "distribution": "5",
         })
 
-    for entity in report["entities"]:
+    for entity in entities:
         kind = entity["entity_type"]
         if kind in PERSONAL_TYPES and not include_personal:
             continue
@@ -264,7 +492,7 @@ def build_misp(database: str, investigation_id: str, *, tlp: str = "amber", incl
             attribute("ssdeep", "Payload delivery", analysis["ssdeep"], f"similarity digest of {analysis['file_name']}", False)
         if analysis.get("tlsh"):
             attribute("tlsh", "Payload delivery", analysis["tlsh"], f"similarity digest of {analysis['file_name']}", False)
-    tags = [{"name": f"tlp:{tlp}"}]
+    tags = [{"name": f"tlp:{level.value}"}]
     for technique in techniques:
         if technique.get("name"):
             tags.append({"name": f'misp-galaxy:mitre-attack-pattern="{technique["name"]} - {technique["technique_id"]}"'})
@@ -275,7 +503,7 @@ def build_misp(database: str, investigation_id: str, *, tlp: str = "amber", incl
             "date": (case.get("created_at") or datetime.now(timezone.utc).isoformat())[:10],
             "threat_level_id": "4",
             "analysis": "2" if case.get("status") == "closed" else "1",
-            "distribution": "0",
+            "distribution": _misp_distribution(audience),
             "published": False,
             "Tag": tags,
             "Attribute": attributes,
@@ -291,27 +519,33 @@ def _cell(value: Any) -> str:
     return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
 
 
-def build_ioc_csv(database: str, investigation_id: str, *, include_personal: bool = False) -> str:
+def build_ioc_csv(
+    database: str, investigation_id: str, *, include_personal: bool = False, tlp: str = "amber",
+    distribution: str | None = None, allow_restricted: bool = False,
+) -> str:
+    level, audience = validate_distribution(
+        tlp, distribution=distribution, allow_restricted=allow_restricted
+    )
     report = build_report(database, investigation_id)
     files, _ = _case_extras(database, investigation_id)
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(["type", "value", "origin", "verification", "confidence", "recorded_at", "context"])
+    writer.writerow(["type", "value", "origin", "verification", "confidence", "recorded_at", "context", "tlp", "distribution"])
     seen: set[tuple[str, str]] = set()
 
     def row(kind: str, value: str, origin: str, verification: str, confidence: str, recorded: str, context: str) -> None:
         if not value or (kind, value) in seen:
             return
         seen.add((kind, value))
-        writer.writerow([_cell(item) for item in (kind, value, origin, verification, confidence, recorded, context)])
+        writer.writerow([_cell(item) for item in (kind, value, origin, verification, confidence, recorded, context)] + [level.value, audience])
 
-    for entity in report["entities"]:
+    for entity in filter_restricted(report["entities"], allow_restricted=allow_restricted):
         if entity["entity_type"] in PERSONAL_TYPES and not include_personal:
             continue
         if entity["entity_type"] in ("domain", "ipv4", "ipv6", "url", "email", "hash", "file"):
             row(entity["entity_type"], entity.get("identifier") or entity.get("name"), "entity", entity.get("verification_status", ""), entity.get("confidence", ""), entity.get("created_at", ""), entity.get("name", ""))
-    for indicator in report["indicators"]:
+    for indicator in filter_restricted(report["indicators"], allow_restricted=allow_restricted):
         row(indicator["type"], indicator["value"], "observation", indicator.get("verification_status", ""), "", indicator.get("recorded_at", ""), (indicator.get("context") or "")[:200])
-    for analysis in files:
+    for analysis in filter_restricted(files, allow_restricted=allow_restricted):
         row("sha256", analysis["sha256"], "file-analysis", "", "", analysis.get("created_at", ""), analysis["file_name"])
     return buffer.getvalue()

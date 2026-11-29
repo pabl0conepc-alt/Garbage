@@ -7,12 +7,18 @@ PyMISP when this was written.
 
 import csv
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from garbage_intel.cti_export import _sco_id, build_ioc_csv, build_misp, build_stix
+from garbage_intel import cti_export
+from garbage_intel.cti_export import (
+    TLP, TlpLevel, _sco_id, build_ioc_csv, build_misp, build_stix,
+    classification_to_tlp, filter_restricted, is_restricted, marking_definition,
+    normalize_tlp, validate_distribution,
+)
 from garbage_intel.entities import create_entity, create_relationship, link_entity_to_investigation
 from garbage_intel.errors import ValidationError
 from garbage_intel.modules import attack
@@ -22,7 +28,7 @@ from garbage_intel.store import add_observation, create_investigation, initializ
 from tests.test_attack import BUNDLE, reply
 
 
-class CtiExportTests(unittest.TestCase):
+class CtiExportCase(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.database = str(Path(self.directory.name) / "cti.sqlite3")
@@ -52,6 +58,8 @@ class CtiExportTests(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
+
+class CtiExportTests(CtiExportCase):
     def test_sco_ids_follow_the_specification(self):
         self.assertEqual(_sco_id("domain-name", {"value": "example.org"}), "domain-name--3500c14b-9bde-5393-b4e5-b260aea7e058")
         self.assertEqual(_sco_id("ipv4-addr", {"value": "192.0.2.10"}), "ipv4-addr--a2fbe2c6-009e-52e0-b452-90b71e3109c2")
@@ -100,6 +108,144 @@ class CtiExportTests(unittest.TestCase):
         self.assertIn("login-secure.example", values)
         self.assertNotIn("Fulano de Tal", values)
         self.assertTrue(all(not cell.startswith("=") for row in rows for cell in row))
+
+
+class TlpPolicyTests(unittest.TestCase):
+    """G-1039/G-1040: TLP levels, STIX markings and distribution rules."""
+
+    def test_tlp_levels_map_to_standard_stix_markings(self):
+        self.assertEqual([level.value for level in TlpLevel], ["white", "green", "amber", "red"])
+        for level in TlpLevel:
+            marking = marking_definition(level)
+            self.assertEqual(marking["id"], TLP[level.value][0])
+            self.assertEqual(marking["definition_type"], "tlp")
+            self.assertEqual(marking["definition"], {"tlp": level.value})
+            self.assertEqual(marking["name"], f"TLP:{level.value.upper()}")
+        self.assertIs(normalize_tlp("TLP:GREEN"), TlpLevel.GREEN)
+        self.assertIs(normalize_tlp({"tlp": "amber"}), TlpLevel.AMBER)
+        self.assertIs(normalize_tlp("amber+strict"), TlpLevel.RED)
+        with self.assertRaises(ValidationError):
+            normalize_tlp("purple")
+
+    def test_internal_classifications_map_to_tlp_and_fail_closed(self):
+        self.assertIs(classification_to_tlp("public"), TlpLevel.WHITE)
+        self.assertIs(classification_to_tlp("internal"), TlpLevel.GREEN)
+        self.assertIs(classification_to_tlp("confidential"), TlpLevel.AMBER)
+        self.assertIs(classification_to_tlp("user-provided"), TlpLevel.AMBER)
+        self.assertIs(classification_to_tlp("restrito"), TlpLevel.RED)
+        self.assertIs(classification_to_tlp("amber+strict"), TlpLevel.RED)
+        self.assertIs(classification_to_tlp("rótulo-desconhecido"), TlpLevel.RED)
+        self.assertIs(classification_to_tlp({"classification": "restricted"}), TlpLevel.RED)
+
+    def test_distribution_validation(self):
+        expected = {
+            "white": "public", "green": "community", "amber": "organization", "red": "none",
+        }
+        for tlp, audience in expected.items():
+            if tlp == "red":
+                continue  # TLP:RED is only reachable with explicit authorisation
+            self.assertEqual(validate_distribution(tlp), (TlpLevel(tlp), audience))
+        self.assertEqual(
+            validate_distribution("red", distribution="none", allow_restricted=True),
+            (TlpLevel.RED, "none"),
+        )
+        for tlp, audience in (("purple", None), ("amber", "public"), ("green", "public"),
+                              ("white", "broadcast"), ("red", None)):
+            with self.assertRaises(ValidationError):
+                validate_distribution(tlp, distribution=audience)
+        with self.assertRaises(ValidationError):
+            validate_distribution("red", distribution="community", allow_restricted=True)
+
+    def test_filter_excludes_restricted_unless_authorized(self):
+        items = [
+            {"entity_type": "domain", "value": "public.example"},
+            {"entity_type": "domain", "value": "secret.example", "classification": "restricted"},
+            {"entity_type": "domain", "value": "secret2.example", "tlp": "TLP:RED"},
+            {"entity_type": "domain", "value": "shared.example", "classification": "restricted", "allow_export": True},
+            {"entity_type": "ipv4", "value": "192.0.2.1", "collection_basis": "user-provided"},
+            {"entity_type": "ipv4", "value": "192.0.2.2", "collection_basis": "restricted"},
+            {"entity_type": "file", "value": "x", "metadata": {"classification": "segredo"}},
+        ]
+        kept = filter_restricted(items)
+        self.assertEqual(
+            [item["value"] for item in kept],
+            ["public.example", "shared.example", "192.0.2.1"],
+        )
+        self.assertEqual(len(filter_restricted(items, allow_restricted=True)), len(items))
+        self.assertTrue(is_restricted({"classification": "unrecognised-label"}))
+        self.assertFalse(is_restricted("public"))
+        self.assertFalse(is_restricted(None))
+
+
+class RestrictedExportTests(CtiExportCase):
+    """G-1041: restricted records stay out of every package by default."""
+
+    def _with_restricted_records(self, test):
+        real_report, real_extras = cti_export.build_report, cti_export._case_extras
+
+        def report(database, investigation_id, *args, **kwargs):
+            result = real_report(database, investigation_id, *args, **kwargs)
+            result["entities"] = result["entities"] + [{
+                "id": "restricted-entity", "entity_type": "domain", "identifier": "secret.example",
+                "name": "secret.example", "verification_status": "not-verified",
+                "confidence": "unconfirmed", "created_at": "2026-01-01T00:00:00Z",
+                "classification": "restricted",
+            }]
+            result["observations"] = result["observations"] + [{
+                "id": "restricted-observation", "title": "Restrito", "content": "CLASSIFIED-XYZ",
+                "recorded_at": "2026-01-01T00:00:00Z", "classification": "restrito",
+            }]
+            return result
+
+        def extras(database, investigation_id):
+            files, techniques = real_extras(database, investigation_id)
+            files.append({
+                "id": "restricted-file", "file_name": "secret.bin", "sha256": "b" * 64,
+                "analysis_json": json.dumps({"classification": "restricted"}),
+                "created_at": "2026-01-01T00:00:00Z",
+            })
+            return files, techniques
+
+        with patch.object(cti_export, "build_report", report), patch.object(cti_export, "_case_extras", extras):
+            return test()
+
+    def test_restricted_records_are_excluded_from_all_formats(self):
+        def check():
+            stix = build_stix(self.database, self.case, tlp="green")
+            stix_text = json.dumps(stix["bundle"])
+            self.assertNotIn("secret.example", stix_text)
+            self.assertNotIn("CLASSIFIED-XYZ", stix_text)
+            self.assertNotIn("secret.bin", stix_text)
+            self.assertIn("restricted:domain", stix["skipped"])
+            self.assertEqual(stix["distribution"], "community")
+
+            misp = build_misp(self.database, self.case, tlp="green")["Event"]
+            self.assertNotIn("secret.example", json.dumps(misp))
+            self.assertEqual(misp["distribution"], "1")
+
+            csv_text = build_ioc_csv(self.database, self.case, tlp="green")
+            self.assertNotIn("secret.example", csv_text)
+            self.assertNotIn("secret.bin", csv_text)
+            rows = list(csv.reader(io.StringIO(csv_text)))
+            self.assertEqual(rows[0][-2:], ["tlp", "distribution"])
+            self.assertTrue(all(row[-2:] == ["green", "community"] for row in rows[1:]))
+
+            authorised = build_stix(self.database, self.case, tlp="green", allow_restricted=True)
+            self.assertIn("secret.example", json.dumps(authorised["bundle"]))
+        self._with_restricted_records(check)
+
+    def test_red_package_requires_explicit_authorisation(self):
+        with self.assertRaises(ValidationError):
+            build_stix(self.database, self.case, tlp="red")
+        with self.assertRaises(ValidationError):
+            build_misp(self.database, self.case, tlp="red")
+        with self.assertRaises(ValidationError):
+            build_ioc_csv(self.database, self.case, tlp="red")
+        result = build_stix(self.database, self.case, tlp="red", allow_restricted=True)
+        marking = next(item for item in result["bundle"]["objects"] if item["type"] == "marking-definition")
+        self.assertEqual(marking["definition"], {"tlp": "red"})
+        self.assertEqual(result["distribution"], "none")
+        self.assertEqual(build_misp(self.database, self.case, tlp="red", allow_restricted=True)["Event"]["distribution"], "0")
 
 
 if __name__ == "__main__":
