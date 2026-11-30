@@ -8,7 +8,10 @@ from garbage_intel import vuln_context as vc
 from garbage_intel import vuln_lifecycle as vl
 from garbage_intel.net_protocol_forensics import dhcp_transactions, http2_metadata
 
-from .test_w3_11b import HTTP2_PREFACE, dhcp, dhcp_option, http2_frame, tcp, udp
+try:  # unittest discover puts ``tests/`` on sys.path
+    from test_w3_11b import HTTP2_PREFACE, dhcp, dhcp_option, http2_frame, tcp, udp
+except ImportError:  # ``python -m unittest tests.test_w6_fix_03``
+    from tests.test_w3_11b import HTTP2_PREFACE, dhcp, dhcp_option, http2_frame, tcp, udp
 
 V40 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
 

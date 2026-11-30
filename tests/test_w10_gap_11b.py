@@ -11,20 +11,36 @@ from garbage_intel.net_protocol_forensics import (
     http2_metadata,
 )
 
-from .test_w3_11b import (
-    CLIENT_MAC,
-    HTTP2_PREFACE,
-    OTHER_MAC,
-    SRC,
-    arp_frame,
-    classic_pcap,
-    dhcp,
-    dhcp_option,
-    hpack_literal,
-    http2_frame,
-    tcp,
-    udp,
-)
+try:  # unittest discover puts ``tests/`` on sys.path
+    from test_w3_11b import (
+        CLIENT_MAC,
+        HTTP2_PREFACE,
+        OTHER_MAC,
+        SRC,
+        arp_frame,
+        classic_pcap,
+        dhcp,
+        dhcp_option,
+        hpack_literal,
+        http2_frame,
+        tcp,
+        udp,
+    )
+except ImportError:  # ``python -m unittest tests.test_w10_gap_11b``
+    from tests.test_w3_11b import (
+        CLIENT_MAC,
+        HTTP2_PREFACE,
+        OTHER_MAC,
+        SRC,
+        arp_frame,
+        classic_pcap,
+        dhcp,
+        dhcp_option,
+        hpack_literal,
+        http2_frame,
+        tcp,
+        udp,
+    )
 
 
 class TestHPACKBounds(unittest.TestCase):
