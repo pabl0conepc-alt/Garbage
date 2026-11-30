@@ -54,11 +54,16 @@ def _octet_der(value: bytes) -> bytes:
     return _der(0x04, value)
 
 
-def make_token(manifest: bytes, *, gen_time: bytes = b"20261129233000Z") -> bytes:
+def make_token(
+    manifest: bytes,
+    *,
+    gen_time: bytes = b"20261129233000Z",
+    imprint_oid: str = "2.16.840.1.101.3.4.2.1",
+) -> bytes:
     """Build a minimal RFC 3161-shaped CMS token with a real SHA-256 imprint."""
     imprint = _der(
         0x30,
-        _der(0x30, _oid_der("2.16.840.1.101.3.4.2.1"))
+        _der(0x30, _oid_der(imprint_oid))
         + _octet_der(hashlib.sha256(manifest).digest()),
     )
     tst_info = _der(
@@ -287,8 +292,12 @@ class TimestampTests(unittest.TestCase):
         self.assertTrue(malformed["issues"])
 
     def test_g0025_unsupported_imprint_algorithm_is_flagged(self):
-        token = make_token(self.manifest)
-        token = token.replace(bytes.fromhex("2a864886f70d0101080201"), b"")
+        token = make_token(self.manifest, imprint_oid="2.16.840.1.101.3.4.2.9")
+        parsed = aw.parse_timestamp_token(token)
+        self.assertFalse(parsed["valid"])
+        self.assertIsNone(parsed["imprint_algorithm"])
+        self.assertTrue(any("unsupported messageImprint" in item for item in parsed["issues"]))
+        self.assertFalse(aw.verify_timestamp_token(token, self.manifest)["valid"])
         request = aw.timestamp_request_record(self.manifest, algorithm="sha512")
         self.assertEqual(request["message_imprint_bytes"], 64)
 
