@@ -42,7 +42,7 @@ __all__ = [
     "label_inventory",
     "image_inventory",
     "mutable_tag_findings",
-    "analyze_compose",
+    "analyze_compose_references", "analyze_compose",
     "compare_compose",
     "normalize_docker_inspect",
     "group_docker_events",
@@ -1000,7 +1000,7 @@ def _volume_sources(values: Any) -> list[tuple[str, str]]:
     return sources
 
 
-def analyze_compose(compose: Any) -> dict[str, Any]:
+def analyze_compose_references(compose: Any) -> dict[str, Any]:
     """G-0459: normalise a Compose file and validate internal references."""
     documents = yaml_documents(compose)
     doc = next((item for item in documents if isinstance(item, Mapping) and "services" in item), None)
@@ -1092,6 +1092,7 @@ def analyze_compose(compose: Any) -> dict[str, Any]:
                                             "missing_secret", "missing_config")}},
         "version": doc.get("version"),
     }
+analyze_compose = analyze_compose_references  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 
 _SECURITY_COMPOSE_FIELDS = frozenset({
@@ -1107,8 +1108,8 @@ def _stable(value: Any) -> str:
 
 def compare_compose(before: Any, after: Any) -> dict[str, Any]:
     """G-0460: compare two Compose releases and mark security-relevant changes."""
-    old = analyze_compose(before)
-    new = analyze_compose(after)
+    old = analyze_compose_references(before)
+    new = analyze_compose_references(after)
     old_services = {item["name"]: item for item in old["services"]}
     new_services = {item["name"]: item for item in new["services"]}
     changes: list[dict[str, Any]] = []

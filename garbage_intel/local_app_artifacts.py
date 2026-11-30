@@ -51,7 +51,7 @@ __all__ = [
     "clock_skew_report",
     "relevant_apps_report",
     "sqlite_schema_info",
-    "sqlite_integrity",
+    "artifact_sqlite_integrity", "sqlite_integrity",
     "read_sqlite_rows",
     "detect_family",
     "read_browser_history",
@@ -1005,7 +1005,7 @@ def clock_skew_report(
     }
     if not raw:
         report["note"] = "no numeric timestamp columns found"
-        report["integrity"] = sqlite_integrity(target)
+        report["integrity"] = artifact_sqlite_integrity(target)
         return _mask_report_paths(report)
 
     best: tuple[float, str, list[float]] | None = None
@@ -1047,7 +1047,7 @@ def clock_skew_report(
                 "mean": round(sum(skews) / len(skews), 3),
             },
             "divergent": max(abs(skew) for skew in skews) > tolerance_seconds,
-            "integrity": sqlite_integrity(target),
+            "integrity": artifact_sqlite_integrity(target),
         }
     )
     return _mask_report_paths(report)
@@ -1270,7 +1270,7 @@ def _family_from_tables(tables: set[str]) -> str:
     return "unknown"
 
 
-def sqlite_integrity(path: str | Path, *, full: bool = False) -> dict[str, Any]:
+def artifact_sqlite_integrity(path: str | Path, *, full: bool = False) -> dict[str, Any]:
     """Verifica integridade estrutural e sinaliza cópia SQLite inconsistente."""
     target = _require_file(path)
     check = "integrity_check" if full else "quick_check"
@@ -1299,6 +1299,7 @@ def sqlite_integrity(path: str | Path, *, full: bool = False) -> dict[str, Any]:
         # ter ficado fora do arquivo copiado (immutable=1 as ignora).
         "inconsistent_copy": bool(issues or errors) or wal_bytes > 0,
     }
+sqlite_integrity = artifact_sqlite_integrity  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 
 def read_sqlite_rows(
@@ -1356,7 +1357,7 @@ def read_sqlite_rows(
         "rows": rows,
         "truncated": truncated,
         "schema_version": sqlite_schema_info(path),
-        "integrity": sqlite_integrity(path),
+        "integrity": artifact_sqlite_integrity(path),
     })
 
 

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .errors import ValidationError
-from .validation import choice, clean_text
+from .validation import JsonRecordMixin, choice, clean_text
 
 FORMAT = "garbage-incident"
 VERSION = 1
@@ -132,7 +132,7 @@ def _normalize_step(value: object) -> dict[str, Any]:
 
 
 @dataclass
-class Incident:
+class Incident(JsonRecordMixin):
     """A declared incident. All text is operator-supplied; nothing is inferred.
 
     ``category``, ``scope`` and ``impact`` are declarations, not measurements.
@@ -184,9 +184,7 @@ class Incident:
 
     def to_json(self) -> str:
         """Serialise the incident, including checklist progress and notes."""
-        return json.dumps(
-            self.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
+        return super().to_json()
 
     @classmethod
     def from_json(cls, raw: str | bytes | dict[str, Any]) -> Incident:

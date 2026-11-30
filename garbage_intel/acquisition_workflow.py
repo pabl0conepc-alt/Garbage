@@ -54,7 +54,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
 from .errors import ValidationError
-from .validation import clean_text, choice
+from .validation import clean_text, choice, json_records
 
 __all__ = [
     "SCHEMA_VERSION",
@@ -88,7 +88,8 @@ __all__ = [
     "Adapter",
     "adapter_inventory",
     "check_destination_capacity",
-    "to_json",
+    "workflow_to_json",
+    "to_json",  # compat alias retained for existing importers
 ]
 
 SCHEMA_VERSION = 1
@@ -1664,8 +1665,9 @@ _RECORDS = (
 )
 
 
-def to_json(value: Any) -> str:
+def workflow_to_json(value: Any) -> str:
     """Serialise one workflow record to deterministic JSON text."""
-    if not isinstance(value, _RECORDS):
-        raise ValidationError("unsupported acquisition workflow record")
-    return json.dumps(value.to_dict(), ensure_ascii=False, sort_keys=True, indent=2)
+    return json_records(value, _RECORDS, "acquisition workflow record")
+
+
+to_json = workflow_to_json  # W8-FIX-01: compat alias for the shared name

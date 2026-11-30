@@ -378,30 +378,31 @@ def compare_sboms(left: Any, right: Any) -> SbomDiff:
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class DependencyNode(_Record):
+class SbomDependencyNode(_Record):
     ref: str
     label: str
     children: tuple[str, ...]
     parents: tuple[str, ...]
     declared: bool
+DependencyNode = SbomDependencyNode  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 @dataclass(frozen=True)
 class DependencyGraph(_Record):
     roots: tuple[str, ...]
-    nodes: Mapping[str, DependencyNode]
+    nodes: Mapping[str, SbomDependencyNode]
     cycles: tuple[tuple[str, ...], ...]
     missing_refs: tuple[str, ...]
 
     def transitive(self, ref: str) -> tuple[str, ...]:
         """Todos os descendentes de ``ref``, sem repetição e sem travar em ciclos."""
         seen: set[str] = set()
-        pending = list(self.nodes.get(ref, DependencyNode(ref, ref, (), (), False)).children)
+        pending = list(self.nodes.get(ref, SbomDependencyNode(ref, ref, (), (), False)).children)
         while pending:
             item = pending.pop(0)
             if item in seen or item == ref:
                 continue
             seen.add(item)
-            pending.extend(self.nodes.get(item, DependencyNode(item, item, (), (), False)).children)
+            pending.extend(self.nodes.get(item, SbomDependencyNode(item, item, (), (), False)).children)
         return tuple(sorted(seen))
 
     def as_dict(self) -> dict[str, Any]:
@@ -484,7 +485,7 @@ def build_dependency_graph(document: Any, root: str | None = None) -> Dependency
         if state.get(ref, 0) == 0:
             visit(ref)
     nodes = {
-        ref: DependencyNode(ref, labels[ref], tuple(sorted(children[ref])), tuple(sorted(parents[ref])), ref in component_refs)
+        ref: SbomDependencyNode(ref, labels[ref], tuple(sorted(children[ref])), tuple(sorted(parents[ref])), ref in component_refs)
         for ref in refs
     }
     return DependencyGraph(tuple(roots), nodes, tuple(cycles), tuple(sorted(missing)))
@@ -2349,7 +2350,7 @@ def catalog_ci_workflows(exported: Any) -> WorkflowCatalog:
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class Dependency(_Record__w3_14b):
+class SbomDependency(_Record__w3_14b):
     name: str
     version: str
     ecosystem: str
@@ -2359,8 +2360,8 @@ class Dependency(_Record__w3_14b):
     extra: dict[str, Any] = field(default_factory=dict)
 
 def _dep(name: Any, version: Any, ecosystem: str, scope: str, source: str,
-         spec: Any, **extra: Any) -> Dependency:
-    return Dependency(
+         spec: Any, **extra: Any) -> SbomDependency:
+    return SbomDependency(
         name=_text__w3_14b(name), version=_text__w3_14b(version), ecosystem=ecosystem,
         scope=scope, source=_text__w3_14b(source), raw_spec=_text__w3_14b(spec), extra=dict(extra),
     )
@@ -2371,7 +2372,7 @@ def _strip_spec(value: str) -> str:
     text = text.split()[0] if text else ""
     return text.split(",")[0]
 
-def _pep508_dependency(spec: Any, scope: str, source: str) -> Dependency | None:
+def _pep508_dependency(spec: Any, scope: str, source: str) -> SbomDependency | None:
     text = _text__w3_14b(spec)
     if not text or text.startswith("#") or text.startswith("-"):
         return None
@@ -2388,13 +2389,13 @@ def _pep508_dependency(spec: Any, scope: str, source: str) -> Dependency | None:
     return _dep(name, version, "pypi", scope, source, text,
                 extras=match.group(2) or "")
 
-def _parse_package_json(text: str, source: str) -> list[Dependency]:
+def _parse_package_json(text: str, source: str) -> list[SbomDependency]:
     data = _as_object(text, source)
     sections = {
         "dependencies": "production", "devDependencies": "development",
         "optionalDependencies": "production", "peerDependencies": "production",
     }
-    deps: list[Dependency] = []
+    deps: list[SbomDependency] = []
     for section, scope in sections.items():
         block = data.get(section)
         if not isinstance(block, dict):
@@ -2405,8 +2406,8 @@ def _parse_package_json(text: str, source: str) -> list[Dependency]:
                              section=section))
     return deps
 
-def _parse_pnpm(text: str, source: str) -> list[Dependency]:
-    deps: list[Dependency] = []
+def _parse_pnpm(text: str, source: str) -> list[SbomDependency]:
+    deps: list[SbomDependency] = []
     section = ""
     pattern = re.compile(r"^\s{2}/?((?:@[^/:\s]+/)?[^/@:\s]+)@([^:\s]+):\s*$")
     for line in _as_text(text, source).splitlines():
@@ -2423,9 +2424,9 @@ def _parse_pnpm(text: str, source: str) -> list[Dependency]:
                              f"{match.group(1)}@{match.group(2)}", lock_section=section))
     return deps
 
-def _parse_yarn(text: str, source: str) -> list[Dependency]:
+def _parse_yarn(text: str, source: str) -> list[SbomDependency]:
     lines = _as_text(text, source).splitlines()
-    deps: list[Dependency] = []
+    deps: list[SbomDependency] = []
     for index, line in enumerate(lines):
         if not line or line[0].isspace() or not line.rstrip().endswith(":"):
             continue
@@ -2447,8 +2448,8 @@ def _parse_yarn(text: str, source: str) -> list[Dependency]:
             deps.append(_dep(name, version, "npm", "production", source, spec))
     return deps
 
-def _parse_cargo_manifest(text: str, source: str) -> list[Dependency]:
-    deps: list[Dependency] = []
+def _parse_cargo_manifest(text: str, source: str) -> list[SbomDependency]:
+    deps: list[SbomDependency] = []
     section = ""
     scope = "production"
     for raw in _as_text(text, source).splitlines():
@@ -2475,8 +2476,8 @@ def _parse_cargo_manifest(text: str, source: str) -> list[Dependency]:
                          git=git.group(1) if git else ""))
     return deps
 
-def _parse_go_mod(text: str, source: str) -> list[Dependency]:
-    deps: list[Dependency] = []
+def _parse_go_mod(text: str, source: str) -> list[SbomDependency]:
+    deps: list[SbomDependency] = []
     in_block = False
     for raw in _as_text(text, source).splitlines():
         line = raw.strip()
@@ -2496,8 +2497,8 @@ def _parse_go_mod(text: str, source: str) -> list[Dependency]:
                          indirect="// indirect" in line))
     return deps
 
-def _parse_go_sum(text: str, source: str) -> list[Dependency]:
-    deps: list[Dependency] = []
+def _parse_go_sum(text: str, source: str) -> list[SbomDependency]:
+    deps: list[SbomDependency] = []
     for line in _as_text(text, source).splitlines():
         parts = line.split()
         if len(parts) < 2 or parts[1].endswith("/go.mod"):
@@ -2505,9 +2506,9 @@ def _parse_go_sum(text: str, source: str) -> list[Dependency]:
         deps.append(_dep(parts[0], parts[1], "go", "production", source, parts[1]))
     return deps
 
-def _parse_requirements(text: str, source: str) -> list[Dependency]:
+def _parse_requirements(text: str, source: str) -> list[SbomDependency]:
     scope = "development" if re.search(r"dev|test", source, re.I) else "production"
-    deps: list[Dependency] = []
+    deps: list[SbomDependency] = []
     for line in _as_text(text, source).splitlines():
         item = _pep508_dependency(line.split(";")[0], scope, source)
         if item:
@@ -2517,11 +2518,11 @@ def _parse_requirements(text: str, source: str) -> list[Dependency]:
 def _quoted_items(line: str) -> list[str]:
     return re.findall(r'"([^"]+)"|\'([^\']+)\'', line)
 
-def _parse_pyproject(text: str, source: str) -> list[Dependency]:
+def _parse_pyproject(text: str, source: str) -> list[SbomDependency]:
     section = ""
     group = "production"
     collecting = False
-    deps: list[Dependency] = []
+    deps: list[SbomDependency] = []
     for raw in _as_text(text, source).splitlines():
         line = raw.strip()
         header = re.match(r"^\[([^\]]+)\]", line)
@@ -2547,8 +2548,8 @@ def _parse_pyproject(text: str, source: str) -> list[Dependency]:
             collecting = False
     return deps
 
-def _parse_pipfile(text: str, source: str) -> list[Dependency]:
-    deps: list[Dependency] = []
+def _parse_pipfile(text: str, source: str) -> list[SbomDependency]:
+    deps: list[SbomDependency] = []
     scope = "production"
     for raw in _as_text(text, source).splitlines():
         line = raw.strip()
@@ -2569,9 +2570,9 @@ def _parse_pipfile(text: str, source: str) -> list[Dependency]:
         deps.append(_dep(name, version, "pypi", scope, source, version or rest))
     return deps
 
-def _parse_npm_lock(text: str, source: str) -> list[Dependency]:
+def _parse_npm_lock(text: str, source: str) -> list[SbomDependency]:
     data = _as_object(text, source)
-    deps: list[Dependency] = []
+    deps: list[SbomDependency] = []
     packages = data.get("packages")
     if isinstance(packages, dict):
         for path, info in packages.items():
@@ -2590,8 +2591,8 @@ def _parse_npm_lock(text: str, source: str) -> list[Dependency]:
             deps.append(_dep(name, version, "npm", "production", source, version))
     return deps
 
-def _parse_cargo_lock(text: str, source: str) -> list[Dependency]:
-    deps: list[Dependency] = []
+def _parse_cargo_lock(text: str, source: str) -> list[SbomDependency]:
+    deps: list[SbomDependency] = []
     for block in re.split(r"(?m)^\[\[package\]\]\s*$", _as_text(text, source))[1:]:
         name = re.search(r'(?m)^name\s*=\s*"([^"]+)"', block)
         version = re.search(r'(?m)^version\s*=\s*"([^"]+)"', block)
@@ -2637,12 +2638,12 @@ class ManifestFile(_Record__w3_14b):
 @dataclass(frozen=True)
 class ManifestImport(_Record__w3_14b):
     files: tuple[ManifestFile, ...]
-    dependencies: tuple[Dependency, ...]
+    dependencies: tuple[SbomDependency, ...]
 
 def import_dependency_manifests(files: Any) -> ManifestImport:
     """G-0680: lê manifests npm, pnpm, Yarn, Cargo, Go e Python."""
     records: list[ManifestFile] = []
-    deps: list[Dependency] = []
+    deps: list[SbomDependency] = []
     for path, content in _files_input(files):
         name = _detect_manifest(path)
         if not name:
@@ -2686,8 +2687,8 @@ class DependencyChange(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class LockfileDiff(_Record__w3_14b):
-    added: tuple[Dependency, ...]
-    removed: tuple[Dependency, ...]
+    added: tuple[SbomDependency, ...]
+    removed: tuple[SbomDependency, ...]
     updated: tuple[DependencyChange, ...]
     unchanged_count: int
 
@@ -2710,8 +2711,8 @@ def diff_lockfiles(before: Any, after: Any, *, format: str | None = None) -> Loc
             unchanged += 1
     return LockfileDiff(added, removed, tuple(updated), unchanged)
 
-def _coerce_dep(value: Any) -> Dependency:
-    if isinstance(value, Dependency):
+def _coerce_dep(value: Any) -> SbomDependency:
+    if isinstance(value, SbomDependency):
         return value
     if isinstance(value, Mapping):
         extras = {key: item for key, item in value.items()
@@ -2726,9 +2727,9 @@ def _coerce_dep(value: Any) -> Dependency:
                     _text__w3_14b(value.get("ecosystem")) or "generic",
                     _text__w3_14b(value.get("scope")), _text__w3_14b(value.get("source")),
                     value.get("raw_spec") or value.get("spec") or "", **extra, **extras)
-    raise ValidationError("dependencies must be Dependency objects or mappings")
+    raise ValidationError("dependencies must be SbomDependency objects or mappings")
 
-def _dependency_urls(dep: Dependency) -> list[str]:
+def _dependency_urls(dep: SbomDependency) -> list[str]:
     values = [dep.raw_spec]
     for key in ("git", "url", "purl", "registry", "source_url", "downloadLocation"):
         value = dep.extra.get(key)
@@ -2994,7 +2995,7 @@ def scan_source_sbom(path: Any, *, project_name: str = "",
         item for item in _walk_files(root, names=manifest_names, max_files=max_files)
         if _detect_manifest(item.name) or item.name.lower().startswith("requirements")
     ]
-    declared: list[Dependency] = []
+    declared: list[SbomDependency] = []
     for manifest in manifest_paths:
         try:
             declared.extend(import_dependency_manifests({str(manifest): _read_text(manifest, "manifest")}).dependencies)
@@ -3004,7 +3005,7 @@ def scan_source_sbom(path: Any, *, project_name: str = "",
     python_files = _walk_files(root, suffixes={".py"}, max_files=max_files)
     local_modules = {item.stem for item in python_files}
     stdlib = set(getattr(sys, "stdlib_module_names", ()))
-    inferred: list[Dependency] = []
+    inferred: list[SbomDependency] = []
     for source in python_files:
         try:
             tree = ast.parse(_read_text(source, "source"), filename=str(source))
@@ -3038,7 +3039,7 @@ def scan_source_sbom(path: Any, *, project_name: str = "",
             inferred.append(_dep(name, "", "npm", "production", str(source), value,
                                  inferred_from=value))
 
-    merged: dict[tuple[str, str], Dependency] = {
+    merged: dict[tuple[str, str], SbomDependency] = {
         (item.name.lower(), item.version): item for item in inferred
     }
     for item in declared:
@@ -3504,17 +3505,18 @@ def filter_sbom_by_scope(document: Any, scope: str) -> SbomDocument:
     return SbomDocument(original.format, original.version, original.name, selected, extra)
 
 @dataclass(frozen=True)
-class IndexEntry(_Record__w3_14b):
+class ComponentIndexEntry(_Record__w3_14b):
     key: str
     name: str
     version: str
     purl: str
     projects: tuple[str, ...]
     reuse_count: int
+IndexEntry = ComponentIndexEntry  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 @dataclass(frozen=True)
 class ComponentIndex(_Record__w3_14b):
-    entries: tuple[IndexEntry, ...]
+    entries: tuple[ComponentIndexEntry, ...]
 
 def build_component_index(projects: Mapping[Any, Any], *,
                           reused_only: bool = True) -> ComponentIndex:
@@ -3532,7 +3534,7 @@ def build_component_index(projects: Mapping[Any, Any], *,
             })
             entry["projects"].add(label)
     entries = tuple(
-        IndexEntry(key, data["name"], data["version"], data["purl"],
+        ComponentIndexEntry(key, data["name"], data["version"], data["purl"],
                    tuple(sorted(data["projects"])), len(data["projects"]))
         for key, data in accumulated.items()
         if not reused_only or len(data["projects"]) > 1
@@ -3648,7 +3650,7 @@ def schema_fixtures(*, validate: bool = True) -> dict[str, Any]:
         import_spdx_rdf(fixtures["spdx_rdf"])
     return fixtures
 
-__all__ = [
+__all__ = ["SbomDependencyNode", "DependencyNode",
     'as_sbom_document',
     'component_identity',
     'component_label',
@@ -3694,7 +3696,7 @@ __all__ = [
     'find_mutable_action_refs',
     'ShaComparison',
     'compare_pinned_action_sha',
-    'Dependency',
+    'SbomDependency',
     'ManifestFile',
     'ManifestImport',
     'import_dependency_manifests',
@@ -3740,7 +3742,7 @@ __all__ = [
     'TransparencyAssessment',
     'assess_provenance_transparency',
     'filter_sbom_by_scope',
-    'IndexEntry',
+    'ComponentIndexEntry', 'IndexEntry',
     'ComponentIndex',
     'build_component_index',
     'SbomTextDiff',

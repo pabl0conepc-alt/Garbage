@@ -53,7 +53,7 @@ __all__ = [
     "VEXStatement",
     "VersionRange",
     "VersionEvidence",
-    "Advisory",
+    "ProductAdvisory",
     "AdvisoryConflict",
     "EOLRecord",
     "CPE_PART_FIELD",
@@ -1396,7 +1396,7 @@ ADVISORY_STATUSES = frozenset({"affected", "fixed", "under_investigation"})
 
 
 @dataclass(frozen=True)
-class Advisory:
+class ProductAdvisory:
     """A vendor or aggregator advisory about a product and vulnerability (G-0613)."""
 
     advisory_id: str
@@ -1437,7 +1437,7 @@ def record_advisory(
     affected_ranges: Iterable[Any] = (),
     published: str = "",
     url: str = "",
-) -> Advisory:
+) -> ProductAdvisory:
     """Record an advisory; vendor is the primary source (G-0613)."""
     for label, value in (("advisory_id", advisory_id), ("product", product), ("source", source)):
         if not isinstance(value, str) or not value.strip():
@@ -1447,7 +1447,7 @@ def record_advisory(
     normalized_status = str(status).strip().lower()
     if normalized_status not in ADVISORY_STATUSES:
         raise VulnContextError("unsupported advisory status")
-    return Advisory(
+    return ProductAdvisory(
         advisory_id.strip(), product.strip(), _normalize_cve(cve), normalized_status,
         source.strip(), source_type,
         tuple(str(value).strip() for value in fixed_versions),
@@ -1495,14 +1495,14 @@ def _advisory_precedence(advisory: Advisory) -> tuple[int, str, str, str]:
 
 
 def resolve_fix_status(
-    advisories: Iterable[Advisory], cve: Any, product: str
+    advisories: Iterable[ProductAdvisory], cve: Any, product: str
 ) -> dict[str, Any]:
     """Use the most recent vendor advisory as the fix-status source (G-0613)."""
     identifier = _normalize_cve(cve)
     target = _normalize_product(product)
     matches = [
         advisory for advisory in advisories
-        if isinstance(advisory, Advisory)
+        if isinstance(advisory, ProductAdvisory)
         and advisory.cve == identifier
         and _normalize_product(advisory.product) == target
     ]
@@ -1542,12 +1542,12 @@ class AdvisoryConflict:
         }
 
 
-def detect_advisory_conflicts(advisories: Iterable[Advisory]) -> list[AdvisoryConflict]:
+def detect_advisory_conflicts(advisories: Iterable[ProductAdvisory]) -> list[AdvisoryConflict]:
     """Report contradictory security advisories between sources (G-0614)."""
-    groups: dict[tuple[str, str], list[Advisory]] = {}
+    groups: dict[tuple[str, str], list[ProductAdvisory]] = {}
     for advisory in advisories:
-        if not isinstance(advisory, Advisory):
-            raise VulnContextError("detect_advisory_conflicts expects Advisory objects")
+        if not isinstance(advisory, ProductAdvisory):
+            raise VulnContextError("detect_advisory_conflicts expects ProductAdvisory objects")
         key = (advisory.cve, _normalize_product(advisory.product))
         groups.setdefault(key, []).append(advisory)
     conflicts: list[AdvisoryConflict] = []
@@ -1710,7 +1710,7 @@ def build_eol_calendar(
 
 def compare_inventory_to_advisories(
     inventory: Iterable[Any],
-    advisories: Iterable[Advisory],
+    advisories: Iterable[ProductAdvisory],
     *,
     vex_statements: Iterable[VEXStatement] = (),
     eol_records: Iterable[EOLRecord] = (),
@@ -1719,8 +1719,8 @@ def compare_inventory_to_advisories(
     """Join inventory, advisories, VEX and EOL data offline (G-0617)."""
     advisory_list = list(advisories)
     for item in advisory_list:
-        if not isinstance(item, Advisory):
-            raise VulnContextError("compare_inventory_to_advisories expects Advisory objects")
+        if not isinstance(item, ProductAdvisory):
+            raise VulnContextError("compare_inventory_to_advisories expects ProductAdvisory objects")
     conflicts = detect_advisory_conflicts(advisory_list)
     conflict_map: dict[tuple[str, str], list[AdvisoryConflict]] = {}
     for conflict in conflicts:

@@ -233,13 +233,62 @@ def _digest(*parts: Any) -> str:
     return hashlib.sha256(payload).hexdigest()[:16]
 
 def _registry_path(registry: Any = None) -> Path:
-    raw = os.fspath(registry) if isinstance(registry, (str, os.PathLike)) else None
-    if raw is None or not raw.strip():
+    if registry is not None and not isinstance(registry, (str, os.PathLike)):
+        raise DetectionLifecycleError("registry must be a path or None")
+    raw = os.fspath(registry) if registry is not None else ""
+    if not raw.strip():
         raw = os.fspath(DEFAULT_REGISTRY)
     path = Path(os.path.abspath(os.path.expanduser(raw)))
     if path.is_symlink():
         raise DetectionLifecycleError("registry must not be a symbolic link")
     return path
+
+def _validate_registry_entries(payload: dict[str, Any]) -> None:
+    """Reject corrupted persisted entries before they reach a raw ``KeyError``.
+
+    The registry is local data and may have been edited by hand or truncated by
+    an interrupted write.  Every reader is entitled to a
+    :class:`DetectionLifecycleError`, never a ``KeyError``/``AttributeError``
+    raised from deep inside an unrelated operation.
+    """
+    for key in ("datasets", "false_positives", "approvals", "states"):
+        bucket = payload.get(key)
+        if not isinstance(bucket, dict):
+            raise DetectionLifecycleError(f"invalid registry field: {key}")
+        for name, record in bucket.items():
+            label = f"{key}[{_text(name)!r}]"
+            if not isinstance(record, dict):
+                raise DetectionLifecycleError(f"invalid registry entry: {label}")
+    for name, record in payload["states"].items():
+        state = _text(record.get("state"))
+        if state not in LIFECYCLE_STATES:
+            raise DetectionLifecycleError(
+                f"invalid registry entry: states[{_text(name)!r}].state"
+            )
+    for name, record in payload["approvals"].items():
+        for field in ("rule_id", "reviewer", "revision", "approved_at"):
+            if not _text(record.get(field)):
+                raise DetectionLifecycleError(
+                    f"invalid registry entry: approvals[{_text(name)!r}].{field}"
+                )
+    for key in ("alerts", "suppressions"):
+        for index, record in enumerate(payload[key]):
+            label = f"{key}[{index}]"
+            if not isinstance(record, dict):
+                raise DetectionLifecycleError(f"invalid registry entry: {label}")
+    for index, record in enumerate(payload["alerts"]):
+        for field in ("alert_id", "rule_id", "timestamp"):
+            if not _text(record.get(field)):
+                raise DetectionLifecycleError(
+                    f"invalid registry entry: alerts[{index}].{field}"
+                )
+    for index, record in enumerate(payload["suppressions"]):
+        for field in ("suppression_id", "rule_id"):
+            if not _text(record.get(field)):
+                raise DetectionLifecycleError(
+                    f"invalid registry entry: suppressions[{index}].{field}"
+                )
+
 
 def _read_records(registry: Any = None) -> dict[str, Any]:
     path = _registry_path(registry)
@@ -261,11 +310,15 @@ def _read_records(registry: Any = None) -> dict[str, Any]:
         current = payload.setdefault(key, json.loads(json.dumps(default)))
         if not isinstance(current, type(default)):
             raise DetectionLifecycleError(f"invalid registry field: {key}")
+    _validate_registry_entries(payload)
     payload["version"] = 1
     return payload
 
 def _write_records(payload: dict[str, Any], registry: Any = None) -> str:
     path = _registry_path(registry)
+    text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    if len(text.encode("utf-8")) > MAX_REGISTRY_BYTES:
+        raise DetectionLifecycleError("registry is too large")
     temporary = ""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -273,8 +326,7 @@ def _write_records(payload: dict[str, Any], registry: Any = None) -> str:
             dir=str(path.parent), prefix=".detections-", suffix=".tmp"
         )
         with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True, ensure_ascii=False)
-            handle.write("\n")
+            handle.write(text)
         os.replace(temporary, path)
     except OSError as exc:
         raise DetectionLifecycleError(f"could not write registry: {exc}") from exc
@@ -388,9 +440,13 @@ def _eval_clause(clause: dict[str, Any], event: dict[str, Any]) -> bool:
         return any(item is None for item in expected)
     modifiers = [str(item) for item in clause.get("modifiers", [])]
     if "all" in modifiers:
+        # Sigma ``|all`` constrains the *field values*: every value present in
+        # the event must match at least one of the expected patterns.  The old
+        # implementation reversed the quantifiers and matched a subset of the
+        # patterns against a subset of the values.
         return bool(expected) and all(
-            any(_match_scalar(value, item, modifiers) for value in values)
-            for item in expected
+            any(_match_scalar(value, item, modifiers) for item in expected)
+            for value in values
         )
     return any(
         any(_match_scalar(value, item, modifiers) for value in values)
@@ -1289,6 +1345,40 @@ def diff_conversion(
         ),
     }
 
+def _eval_rendered_clause(clause: dict[str, Any], event: dict[str, Any]) -> bool:
+    """Evaluate one clause as it was actually rendered by ``convert_rule``.
+
+    ``convert_rule`` stores the backend field in ``field`` and the rule field in
+    ``original_field``; fixtures are written in rule-space fields, so the lookup
+    must use the original name.  A clause whose rendering was dropped (no
+    ``expression``) is absent from the emitted query and contributes no match.
+    """
+    expression = clause.get("expression")
+    if not isinstance(expression, str) or not expression:
+        return False
+    field = _text(clause.get("original_field")) or _text(clause.get("field"))
+    probe = {
+        "field": field,
+        "modifiers": [str(item).lower() for item in clause.get("modifiers", [])],
+        "values": clause.get("values", []),
+    }
+    return _eval_clause(probe, event)
+
+
+def _eval_rendered_selection(
+    groups: list[dict[str, Any]], event: dict[str, Any]
+) -> bool:
+    """Evaluate the rendered alternatives of one selection against a fixture."""
+    return any(
+        bool(group)
+        and all(
+            isinstance(clause, dict) and _eval_rendered_clause(clause, event)
+            for clause in group
+        )
+        for group in groups
+    )
+
+
 def validate_conversion(
     rule: Any, conversion: Any, events: Any
 ) -> dict[str, Any]:
@@ -1315,7 +1405,7 @@ def validate_conversion(
             groups = predicate.get("groups")
             if not isinstance(groups, list):
                 groups = []
-            selection_results[name] = _eval_selection(groups, event)
+            selection_results[name] = _eval_rendered_selection(groups, event)
         converted_match = _eval_ast(ast, selection_results)
         same = rule_match == converted_match
         equivalent += int(same)
@@ -2333,7 +2423,7 @@ def release_notes(previous: Any, current: Any, *, version: Any = None) -> dict[s
         "limitations": [LIMITATIONS["declarative"]],
     }
 
-def verify_package(package: Any, *, base_dir: Any = None) -> dict[str, Any]:
+def verify_detection_package(package: Any, *, base_dir: Any = None) -> dict[str, Any]:
     """G-0879: valida integridade declarada e, se houver base local, hashes reais.
 
     ``package`` pode conter ``manifest``, ``rules`` e ``files``
@@ -2342,6 +2432,14 @@ def verify_package(package: Any, *, base_dir: Any = None) -> dict[str, Any]:
     coerência entre manifesto e regras são verificadas.
     """
     data = _dict(package, "package")
+    # ``export_package`` returns an envelope with the real package under
+    # ``export``.  Accept that composition directly: reporting ``files=[]``
+    # and ``integrity=True`` for it would certify a package without checking
+    # any of its declared hashes or manifest digests.
+    if "export" in data and isinstance(data["export"], dict) and not any(
+        key in data for key in ("manifest", "files", "rules", "tests")
+    ):
+        data = _dict(data["export"], "export")
     manifest = data.get("manifest") if isinstance(data.get("manifest"), dict) else {}
     declared_files = data.get("files", manifest.get("files", {}))
     if declared_files is None:
@@ -2421,6 +2519,7 @@ def verify_package(package: Any, *, base_dir: Any = None) -> dict[str, Any]:
             LIMITATIONS["no_network"],
         ],
     }
+verify_package = verify_detection_package  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 
 
@@ -3341,7 +3440,7 @@ def update_checklist(
         isinstance(manifest, dict) and bool(manifest.get("rules_digest")),
         "manifesto com rules_digest é obrigatório",
     )
-    integrity = verify_package(package)
+    integrity = verify_detection_package(package)
     add(
         "manifest_integrity",
         integrity["integrity"],
@@ -3947,7 +4046,7 @@ __all__ = [
     'compare_suppressions',
     'build_content_package',
     'release_notes',
-    'verify_package',
+    'verify_detection_package', 'verify_package',
     'import_yara_rules',
     'validate_yara_rules',
     'sigma_coverage_report',
@@ -3969,7 +4068,6 @@ __all__ = [
     'find_duplicate_rules',
     'synthetic_log_examples',
     'sigma_compatibility',
-    'export_package__w3_18b',
 ]
 
 

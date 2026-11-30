@@ -75,7 +75,7 @@ __all__ = [
     "OriginalEvidenceWriteError",
     "PackageVerification",
     "RetentionItem",
-    "RetentionPolicy",
+    "AcquisitionRetentionPolicy", "RetentionPolicy",
     "RetentionReview",
     "StoragePlan",
     "StoreStats",
@@ -112,7 +112,7 @@ __all__ = [
     "sample_throughput",
     "verifier_script",
     "verify_export_receipt",
-    "verify_package",
+    "verify_acquisition_package", "verify_package",
 ]
 
 MAX_BYTES = (1 << 63) - 1
@@ -863,7 +863,7 @@ def compare_image_blocks(
 
 
 @dataclass(frozen=True)
-class RetentionPolicy:
+class AcquisitionRetentionPolicy:
     """Configurable retention windows for each evidence role (G-0040)."""
 
     case_id: str
@@ -906,6 +906,7 @@ class RetentionPolicy:
         if kind not in mapping:
             raise AcquisitionPlanningError(f"unknown evidence role: {kind}")
         return mapping[kind]
+RetentionPolicy = AcquisitionRetentionPolicy  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 
 @dataclass(frozen=True)
@@ -958,7 +959,7 @@ class RetentionReview:
 
 
 def review_retention(
-    policy: RetentionPolicy,
+    policy: AcquisitionRetentionPolicy,
     acquired_at: str,
     as_of: str,
     *,
@@ -969,8 +970,8 @@ def review_retention(
     This is a review, not a deletion: a due item only becomes eligible for an
     explicit authorisation (G-0041). No file is removed by this function.
     """
-    if not isinstance(policy, RetentionPolicy):
-        raise AcquisitionPlanningError("policy must be a RetentionPolicy")
+    if not isinstance(policy, AcquisitionRetentionPolicy):
+        raise AcquisitionPlanningError("policy must be an AcquisitionRetentionPolicy")
     start = _as_datetime(acquired_at, "acquired_at")
     if policy.basis == "last_verified":
         if last_verified is None:
@@ -1045,7 +1046,7 @@ class DestructionAuthorization:
 
 
 def authorize_destruction(
-    policy: RetentionPolicy,
+    policy: AcquisitionRetentionPolicy,
     review: RetentionReview,
     *,
     target: str,
@@ -2061,7 +2062,7 @@ def build_package_manifest(
     }
 
 
-def verify_package(
+def verify_acquisition_package(
     directory: Any,
     *,
     manifest_name: str = PACKAGE_MANIFEST_NAME,
@@ -2175,6 +2176,7 @@ def verify_package(
         tuple(issues),
         digest_of_manifest,
     )
+verify_package = verify_acquisition_package  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 
 VERIFIER_SCRIPT = '''#!/usr/bin/env python3

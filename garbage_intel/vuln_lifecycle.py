@@ -473,13 +473,14 @@ def record_fix_evidence(
 
 
 @dataclass(frozen=True)
-class DependencyNode(_Record):
+class VulnDependencyNode(_Record):
     """A node of the asset/component/CVE/advisory/fix map (G-0620)."""
 
     kind: str
     key: str
     label: str
     attributes: dict[str, Any] = field(default_factory=dict)
+DependencyNode = VulnDependencyNode  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 @dataclass(frozen=True)
 class DependencyEdge(_Record):
@@ -493,10 +494,10 @@ class DependencyEdge(_Record):
 class DependencyMap(_Record):
     """Graph of dependency nodes and edges (G-0620)."""
 
-    nodes: tuple[DependencyNode, ...]
+    nodes: tuple[VulnDependencyNode, ...]
     edges: tuple[DependencyEdge, ...]
 
-    def node_index(self) -> dict[tuple[str, str], DependencyNode]:
+    def node_index(self) -> dict[tuple[str, str], VulnDependencyNode]:
         return {(node.kind, node.key): node for node in self.nodes}
 
     def neighbors(self, node: tuple[str, str]) -> tuple[tuple[str, str], ...]:
@@ -546,7 +547,7 @@ def build_dependency_map(
     field names; see :func:`_field`. Embedded ``components`` on an asset and
     ``cves``/``advisories`` on a component are followed as well.
     """
-    nodes: dict[tuple[str, str], DependencyNode] = {}
+    nodes: dict[tuple[str, str], VulnDependencyNode] = {}
     edge_keys: set[tuple[tuple[str, str], tuple[str, str], str]] = set()
 
     def add_node(node_kind: str, value: Any, label: Any = "", **attributes: Any) -> tuple[str, str] | None:
@@ -555,7 +556,7 @@ def build_dependency_map(
             return None
         node = (node_kind, key_text)
         if node not in nodes:
-            nodes[node] = DependencyNode(
+            nodes[node] = VulnDependencyNode(
                 kind=node_kind, key=key_text, label=_text(label or value),
                 attributes=copy.deepcopy(dict(attributes)),
             )
@@ -564,7 +565,7 @@ def build_dependency_map(
             for name, item in attributes.items():
                 if item and not merged.get(name):
                     merged[name] = item
-            nodes[node] = DependencyNode(
+            nodes[node] = VulnDependencyNode(
                 kind=node_kind, key=key_text, label=nodes[node].label,
                 attributes=copy.deepcopy(merged),
             )
@@ -1641,7 +1642,7 @@ def _asset_variants(value: Any) -> set[str]:
     variants.add(re.sub(r":\d+$", "", unqualified.rstrip("/")))
     return {item for item in variants if item}
 
-def coverage_report(
+def vuln_coverage_report(
     inventory: Any,
     *,
     scanned: Any,
@@ -1692,10 +1693,11 @@ def coverage_report(
         "ratio": round(covered / total, 4) if total else 0.0,
         "gaps": tuple(gaps),
     }
+coverage_report = vuln_coverage_report  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 def coverage_gaps(inventory: Any, **kwargs: Any) -> tuple[CoverageGap, ...]:
     """Only the assets without scanner coverage (and optionally stale ones) (G-0632)."""
-    return coverage_report(inventory, **kwargs)["gaps"]
+    return vuln_coverage_report(inventory, **kwargs)["gaps"]
 
 
 
@@ -2457,7 +2459,7 @@ class AffectedPackage:
         }
 
 @dataclass(frozen=True)
-class Advisory:
+class NormalizedAdvisory:
     """A normalised advisory with its *native* identifier always preserved."""
 
     source: str
@@ -2496,7 +2498,7 @@ def _aliases(data: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]
                 cves.append(canonical)
     return tuple(aliases), tuple(cves)
 
-def parse_ghsa(raw: Any) -> Advisory:
+def parse_ghsa(raw: Any) -> NormalizedAdvisory:
     """Interpret a GHSA advisory and link any CVEs supplied in ``aliases``.
 
     Accepts a mapping with ``ghsa_id``/``id``, optional ``aliases`` (CVEs are
@@ -2521,7 +2523,7 @@ def parse_ghsa(raw: Any) -> Advisory:
         AffectedPackage(**validate_affected_range(item))
         for item in _sequence(data.get("affected", []), "affected")
     )
-    return Advisory(
+    return NormalizedAdvisory(
         source="ghsa",
         source_id=ghsa_id.upper(),
         cves=cves,
@@ -2530,7 +2532,7 @@ def parse_ghsa(raw: Any) -> Advisory:
         affected=affected,
     )
 
-def import_osv(raw: Any) -> Advisory:
+def import_osv(raw: Any) -> NormalizedAdvisory:
     """Import an OSV record, validating package identifiers and ranges.
 
     OSV's own ``id`` (``GHSA-*``, ``PYSEC-*``, ``RUSTSEC-*``, ...) is kept as
@@ -2546,7 +2548,7 @@ def import_osv(raw: Any) -> Advisory:
         AffectedPackage(**validate_affected_range(item))
         for item in _sequence(data.get("affected", []), "affected")
     )
-    return Advisory(
+    return NormalizedAdvisory(
         source="osv",
         source_id=osv_id,
         cves=cves,
@@ -2555,12 +2557,12 @@ def import_osv(raw: Any) -> Advisory:
         affected=affected,
     )
 
-def native_identifier(advisory: Advisory | Mapping[str, Any]) -> str:
+def native_identifier(advisory: NormalizedAdvisory | Mapping[str, Any]) -> str:
     """Return the CVE if informed, else the source's own identifier (G-0637).
 
-    Accepts an :class:`Advisory` or a plain mapping; never fabricates an ID.
+    Accepts an :class:`NormalizedAdvisory` or a plain mapping; never fabricates an ID.
     """
-    if isinstance(advisory, Advisory):
+    if isinstance(advisory, NormalizedAdvisory):
         return advisory.cves[0] if advisory.cves else advisory.source_id
     data = _mapping(advisory, "advisory")
     cves = data.get("cves") or []
@@ -3328,7 +3330,7 @@ __all__ = [
     'classify_fix',
     'detect_backports',
     'record_fix_evidence',
-    'DependencyNode',
+    'VulnDependencyNode', 'DependencyNode',
     'DependencyEdge',
     'DependencyMap',
     'build_dependency_map',
@@ -3365,7 +3367,7 @@ __all__ = [
     'ScanComparison',
     'compare_scans',
     'CoverageGap',
-    'coverage_report',
+    'vuln_coverage_report', 'coverage_report',
     'coverage_gaps',
     'ScannerRun',
     'ImportLedger',
@@ -3395,7 +3397,7 @@ __all__ = [
     'is_affected_version',
     'version_status',
     'AffectedPackage',
-    'Advisory',
+    'NormalizedAdvisory',
     'parse_ghsa',
     'import_osv',
     'validate_affected_range',
