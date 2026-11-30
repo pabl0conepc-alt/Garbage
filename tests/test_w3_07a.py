@@ -299,6 +299,28 @@ backtrace:
         self.assertEqual(tomb_result["frames"], ["libc.so"])
         self.assertIn("SIGSEGV", tomb_result["reason"])
 
+    def test_crash_fingerprint_from_text_is_used_for_grouping(self):
+        # Regression: a duplicate module-level regex name used to shadow the
+        # crash fingerprint pattern, so text reports were always "unknown".
+        report = (
+            "Cmd line: com.example.app\n"
+            "Reason: Input dispatching timed out\n"
+            "Build fingerprint: 'Google/Pixel/pixel:14/ABC/123:user/release-keys'\n"
+            "versionName=1.2.3\n"
+        )
+        parsed = parse_android_crash_report(report)
+        fingerprint = "Google/Pixel/pixel:14/ABC/123:user/release-keys"
+        self.assertEqual(parsed["fingerprint"], fingerprint)
+        later_version = report.replace("versionName=1.2.3", "versionName=2.0")
+        grouped = group_crashes([report, report, later_version])
+        self.assertEqual(grouped["report_count"], 3)
+        self.assertEqual(grouped["group_count"], 2)
+        self.assertEqual(grouped["groups"][0]["fingerprint"], fingerprint)
+        self.assertEqual(grouped["groups"][0]["app_version"], "1.2.3")
+        self.assertEqual(grouped["groups"][0]["count"], 2)
+        other_build = group_crashes([report, report.replace("ABC/123", "DEF/456")])
+        self.assertEqual(other_build["group_count"], 2)
+
     def test_group_crashes_by_fingerprint_and_version(self):
         reports = [
             {"kind": "anr", "fingerprint": "build-A", "app_version": "1.0", "reason": "timeout"},
@@ -521,6 +543,26 @@ class SysdiagnoseAndIosTests(unittest.TestCase):
         result = check_manifest_db(root)
         self.assertEqual(result["integrity"], "failed")
         self.assertTrue(any("Files" in issue for issue in result["issues"]))
+
+    def test_malformed_manifest_db_degrades_without_raw_sqlite_error(self):
+        # A Manifest.db without the Files table must not leak a raw
+        # sqlite3.OperationalError through G-0322, G-0323 or G-0325.
+        root = self.root / "broken-manifest"
+        root.mkdir(parents=True)
+        connection = sqlite3.connect(root / "Manifest.db")
+        connection.execute("CREATE TABLE Domains (domain TEXT)")
+        connection.commit()
+        connection.close()
+        inspected = inspect_local_ios_backup(root)
+        self.assertEqual(inspected["files"], 0)
+        self.assertTrue(any("Files" in warning for warning in inspected["warnings"]))
+        self.assertEqual(find_encrypted_backup_items(root)["encrypted_count"], 0)
+        catalog = catalog_backup_domains(root)
+        self.assertEqual(catalog["domain_count"], 0)
+        self.assertEqual(catalog["total_files"], 0)
+        self.assertEqual(
+            check_manifest_db(root)["integrity"], "failed"
+        )  # G-0324 keeps reporting the structural failure
 
     def test_invalid_paths_raise_validation_error(self):
         with self.assertRaises(ValidationError):
