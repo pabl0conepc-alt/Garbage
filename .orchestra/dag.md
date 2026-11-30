@@ -1,6 +1,6 @@
 ---
 total_tasks: 11
-completed: 7
+completed: 11
 failed: 0
 running
 ---
@@ -15,10 +15,10 @@ running
 | T005 | Git compare, detect changes and correlate | Garbage | T002, T003 | done |
 | T006 | Git validate and verify integrity | Garbage | T002, T003 | done |
 | T007 | Git explain, export, report and track | Garbage | T004, T005, T006 | done |
-| T008 | Read-only Git API wiring | Garbage | T004, T005, T006, T007 | pending |
-| T009 | Git UI wiring | Garbage | T008 | pending |
-| T010 | Git integration and negative matrix | Garbage | T004, T005, T006, T007, T008 | pending |
-| T011 | Git docs and status bookkeeping | Garbage | T001, T002, T003, T004, T005, T006, T007, T008, T009, T010 | pending |
+| T008 | Read-only Git API wiring | Garbage | T004, T005, T006, T007 | done |
+| T009 | Git UI wiring | Garbage | T008 | done |
+| T010 | Git integration and negative matrix | Garbage | T004, T005, T006, T007, T008 | done |
+| T011 | Git docs and status bookkeeping | Garbage | T001, T002, T003, T004, T005, T006, T007, T008, T009, T010 | done |
 
 ## Waves
 - Wave 1: T001

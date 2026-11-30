@@ -71,3 +71,8 @@
 - [01:49] T004 — done. P04 implemented inventory/classify/index verbs, 21 tests passing
 - [01:52] T002 — done. P02 implemented Git loose object/pack index/delta reader, 37 tests passing
 - [01:52] ETAPA 002 wave 2 — dispatched P08-P11; core 7 modules verified with 193 passing tests.
+- [01:59] T010 — done. P10 integration and negative matrix, 9 tests passing
+- [01:59] T011 — done. P11 docs/status bookkeeping, 24 Git rows closed
+- [02:00] T009 — done. P09 Git UI wiring, node-check and web surface tests passing
+- [02:02] T008 — done. P08 read-only Git API, 14 tests passing after integration fixes
+- [02:03] ETAPA 002 Fase A complete — 11/11 tasks, 216 Git tests OK.

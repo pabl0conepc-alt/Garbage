@@ -43,9 +43,9 @@
     "agent-39-classification.md"
   ],
   "counts": {
-    "existing": 174,
-    "partial": 367,
-    "planned": 148,
+    "existing": 198,
+    "partial": 356,
+    "planned": 135,
     "rejected": 0,
     "needs_research": 43
   },
@@ -23068,9 +23068,9 @@
         890,
         891
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/local_app_artifacts.py:531` (`parse_git_log`, G-0287; `old_oid`/`new_oid`/`operation`/`timestamp`), `:560` (operation counts); `docs/W3_06C.md:12`, `docs/W10_GAP_06C.md:23`; `tests/test_w3_06c.py:151,231`; `garbage_intel/monitoring.py:146,262` (generic saved-query watcher)",
-      "notes": "Tracks operations and OIDs from an operator-supplied Git log with UTC timestamps and author discarded; no live repository watcher and no branch/tag/diff tracking.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_reporting.py:873` (`track_git`); `tests/test_git_reporting.py:226` (`test_detects_added_removed_and_changed`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Offline tracking of analyst-supplied snapshots by stable id with reason codes and provenance; no live repository watcher, scheduler, webhook or network, and no people data or attribution. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -23159,9 +23159,9 @@
         404,
         405
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/local_app_artifacts.py:497-523` (`_GIT_OPERATIONS`, `_git_operation`: commit/merge/branch/tag/rebase…); `garbage_intel/supply_chain.py:2145` (`list_action_refs`), `:2168` (`find_mutable_action_refs`), `:2188` (`analyze_workflow_permissions`); `garbage_intel/code_iac_audit.py:1543` (`terraform_modules`, git origin); `docs/W3_14B.md:35-36`, `docs/W3_06C.md:12`; `tests/test_w3_06c.py`, `tests/test_w3_14b.py`",
-      "notes": "Tested classification of reflog operations and CI `uses:` refs/permissions; no classifier that labels commit/branch/tag/diff records with reason codes and provenance.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_inventory.py:758` (`classify_git`); `tests/test_git_inventory.py:240` (`test_classify_accepts_an_inventory_report`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Deterministic categories with reason codes over supplied records; author/committer lines are never parsed, so no people data or attribution. ETAPA 002 Git closure (P04/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -23250,9 +23250,9 @@
         242,
         243
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/supply_chain.py:2268` (`compare_pinned_action_sha`), `:2710` (`diff_lockfiles`), `:341` (`compare_sboms`), `:3383` (`compare_boms`); `garbage_intel/iac_code_audit.py:733` (`compare_findings`), `:785` (`compare_helm_releases`); `docs/W3_14B.md:36,38`, `docs/W3_15A.md:42`; `tests/test_w3_14b.py:89`, `tests/test_w3_15a.py`",
-      "notes": "Compares SHAs, lockfiles, SBOMs and findings; no side-by-side comparison of two commits/branches/tags with added/removed findings.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_compare.py:430` (`compare_git_sources`); `tests/test_git_compare.py:105` (`test_reports_added_removed_and_changed_objects`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Two supplied Git sources are compared with stable keys for added/removed/changed objects, refs and packs; offline, bounded and deterministic. ETAPA 002 Git closure (P05/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -23341,9 +23341,9 @@
         323,
         324
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/vuln_lifecycle.py:536` (`build_dependency_map`); `garbage_intel/supply_chain.py:1812` (`compare_build_release`), `:1141` (`associate_vex`), `:1321` (`import_slsa_provenance`); `garbage_intel/modules/correlation.py:20` (`correlate_indicators`); `docs/W3_13B.md`; `tests/test_w3_13b.py`",
-      "notes": "Generic artifact/provenance correlation primitives are tested; no commit↔branch↔tag↔diff correlation flow with per-field provenance. Correlation is of technical artifacts, not people.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_compare.py:630` (`correlate_git_records`); `tests/test_git_compare.py:280` (`test_links_refs_to_objects_and_commits_with_provenance`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Structural links between objects, refs and commits with per-field provenance; author/committer data is never parsed, so no people data or guessed identities. ETAPA 002 Git closure (P05/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -23432,9 +23432,9 @@
         485,
         486
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/iac_code_audit.py:1996` (`parse_git_diff`, G-0750), `:2072` (`findings_in_diff`), `:1936` (`security_pr_view`, G-0749), `:660` (`detect_moved_duplicates`); `docs/W3_15B.md:42-43`, `docs/W4_WIRE_04.md:172`; `tests/test_w3_15b.py:420,448,454`",
-      "notes": "Tested unified-diff parsing (hunks, old/new lines) and findings-in-diff contextualization; covers diffs only, consumes supplied text rather than a live repo, and has no commit/branch/tag change detection.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_compare.py:517` (`detect_git_changes`); `tests/test_git_compare.py:222` (`test_flat_before_after_verdicts_with_reasons`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Before/after verdicts with reason codes over supplied snapshots; identities are never guessed and no live repository is read. ETAPA 002 Git closure (P05/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -23523,9 +23523,9 @@
         566,
         567
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/local_app_artifacts.py:534,517` (operation labels); `garbage_intel/ai_agent.py:180`, `garbage_intel/assistant.py` (generic LLM side panel, `README.md:47`); `garbage_intel/cloud_posture.py:4011` (`_explain_change`, audit events only); no match after searching `garbage_intel/**`, `web/**`, `docs/**` for a git-history explainer",
-      "notes": "Operation labels and a generic AI assistant exist; no reason-coded explanation of commits/branches/tags/diffs tied to source fields.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_reporting.py:332` (`explain_git`); `tests/test_git_reporting.py:31` (`test_statements_carry_reason_codes_and_provenance`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Descriptive statements with reason codes and field-level provenance; no causal language, people fields or attribution. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -23614,9 +23614,9 @@
         647,
         648
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/reporting.py:234,390,659,856` (CSV/HTML/Markdown/JSON case renderers); `garbage_intel/api.py:556` (git inspect-copy returns JSON); `garbage_intel/reverse_export.py:343`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a git-history exporter",
-      "notes": "Generic serializers only; no export flow for commit/branch/tag/diff records in the nine backlog formats.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_reporting.py:554` (`export_git`); `tests/test_git_reporting.py:98` (`test_all_formats_supported`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Bounded JSON/JSON Lines/CSV/Markdown/HTML export with escaping and formula-safe CSV; people fields omitted and ordering deterministic. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -23705,9 +23705,9 @@
         728,
         729
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/iac_code_audit.py:1936` (`security_pr_view`), `:2072` (`findings_in_diff`); `garbage_intel/reporting.py:390,659`; `garbage_intel/report_sections.py:46`; `docs/W3_15B.md:42`; `tests/test_w3_15b.py:420`",
-      "notes": "A tested PR/diff change report exists; no report section or API route that reports commits/branches/tags. Not a duplicate of #12 (report vs export).",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_reporting.py:699` (`git_report_sections`); `tests/test_git_reporting.py:177` (`test_sections_are_validated_and_ordered`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Validated sections with a method statement generated only from supplied data; no claim of work that was not performed. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -23796,9 +23796,9 @@
         809,
         810
       ],
-      "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json` (ids 0730-0810); no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for a commit/branch/tag/diff index; closest `garbage_intel/supply_chain.py:3560` (`build_component_index`, components only) and `garbage_intel/db.py:1110-1113` (FTS5 over cases/entities/sources/evidence, not git)",
-      "notes": "Documented plan only; needs an OID/ref-keyed, bounded, provenance-preserving index. Not a duplicate of #15.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_inventory.py:840` (`index_git / query_git_index (:921)`); `tests/test_git_inventory.py:256` (`test_index_is_serializable_and_queryable`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Serializable, queryable, OID/ref-keyed index built in memory; no SQL, no db.py import and no schema change. ETAPA 002 Git closure (P04/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -23887,9 +23887,9 @@
         80,
         81
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/local_app_artifacts.py:531` (records with `old_oid`/`new_oid`/`operation`/`timestamp`/`line`), `:560` (summary); `garbage_intel/supply_chain.py:2295` (`catalog_ci_workflows`, G-0676; repo→revision→file with SHA-256 digest); `garbage_intel/iac_code_audit.py:1996` (diff hunks); `docs/W3_06C.md:12`, `docs/W3_14B.md:33`; `tests/test_w3_06c.py:151`, `tests/test_w3_14b.py:40`",
-      "notes": "Inventories Git log operations and CI workflow revisions with provenance (line/path/digest); no general commit/branch/tag inventory in the nine backlog formats. Not a duplicate of #14 (inventory vs index).",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_inventory.py:518` (`inventory_git`); `tests/test_git_inventory.py:73` (`test_catalog_is_stable_deduplicated_and_sorted`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Stable, deduplicated catalog of supplied objects, refs and packs with per-field provenance; no live repository read. ETAPA 002 Git closure (P04/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -23978,9 +23978,9 @@
         161,
         162
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/validation.py` (generic case-input validation); `garbage_intel/supply_chain.py:2145,2268` (ref/SHA validation); `garbage_intel/iac_code_audit.py:871` (`validate_baseline`); no match after searching `garbage_intel/**`, `tests/**` for a commit/branch/tag/diff record validator",
-      "notes": "Only adjacent ref/SHA and generic validators exist; no schema/per-record validation of git-history data. Not a duplicate of #17 (structural validity vs integrity verdict).",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_integrity.py:478` (`validate_git`); `tests/test_git_integrity.py:148` (`test_accepts_well_formed_source`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Per-record schema validation with stable reason codes; malformed data is reported, not raised. Structural validity only, not a trust verdict. ETAPA 002 Git closure (P06/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -24069,9 +24069,9 @@
         971,
         972
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/supply_chain.py:2756` (`find_git_dependencies_without_immutable_ref`, G-0682), `:2268` (`compare_pinned_action_sha`, G-0679), `:718` (`verify_component_hashes`), `:1371` (`verify_provenance_subject`); `docs/W3_14B.md:36,39`; `tests/test_w3_14b.py:89,149`",
-      "notes": "Verifies immutable ref pinning (SHA) in dependencies/CI workflows, not commit object/ref integrity (e.g. fsck/GPG); generic evidence custody is a different object.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_integrity.py:505` (`verify_git_integrity`); `tests/test_git_integrity.py:273` (`test_matching_object_ids_and_declared_hashes`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Recomputes digests of supplied bytes and checks declared hashes; tamper evidence only, not a signature, external trust anchor, identity or attribution. ETAPA 002 Git closure (P06/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
     },
@@ -27436,9 +27436,9 @@
         1862,
         1863
       ],
-      "status": "planned",
-      "evidence": "No implementation: searched `garbage_intel/**/*.py` for `git fsck",
-      "notes": "git_fsck",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_reporting.py:873` (`track_git`); `tests/test_git_reporting.py:269` (`test_issue_changes_are_tracked`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Offline tracking of supplied object/ref/pack snapshots and recorded issues; no scheduler, webhook, network or live fsck. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-16-classification.md",
       "proposal_count": 81
     },
@@ -27527,9 +27527,9 @@
         1376,
         1377
       ],
-      "status": "planned",
-      "evidence": "Same search as #16: no classifier of git objects (blob/tree/commit/tag), refs or pack files. `parse_git_log` (`garbage_intel/local_app_artifacts.py:531`) classifies only log *operations*; `garbage_intel/static_triage.py:95` mentions packs only as heuristic markers in malware triage, not git pack parsing.",
-      "notes": "No code; backlog-only plan.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_inventory.py:758` (`classify_git`); `tests/test_git_inventory.py:210` (`test_categories_and_reason_codes_are_deterministic`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Classifies object types (blob/tree/commit/tag), refs and pack entries with deterministic reason codes; no people fields. ETAPA 002 Git closure (P04/P11).",
       "source": "agent-16-classification.md",
       "proposal_count": 81
     },
@@ -27618,9 +27618,9 @@
         1214,
         1215
       ],
-      "status": "planned",
-      "evidence": "Same search as #16: no git objects/refs/packs comparison function. `garbage_intel/iac_code_audit.py:1996` `parse_git_diff` compares text diffs, not git objects; `garbage_intel/k8s_audit.py:1545` `compare_helm_charts` is unrelated.",
-      "notes": "No code; backlog-only plan.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_compare.py:430` (`compare_git_sources`); `tests/test_git_compare.py:138` (`test_compares_packs_by_stable_key`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Object/ref/pack snapshots compared by stable keys with added/removed/changed results; offline and bounded. ETAPA 002 Git closure (P05/P11).",
       "source": "agent-16-classification.md",
       "proposal_count": 81
     },
@@ -27709,9 +27709,9 @@
         1295,
         1296
       ],
-      "status": "planned",
-      "evidence": "Same search as #16: no correlation of git objects with refs/packs. `garbage_intel/modules/correlation.py:20` `correlate_indicators` is IOC correlation; `garbage_intel/windows_artifacts.py:302` `correlate_boot_events` is host artifacts; neither applies to git internals.",
-      "notes": "No code; backlog-only plan.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_compare.py:630` (`correlate_git_records`); `tests/test_git_compare.py:314` (`test_links_commit_to_tree_and_parents`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Links objects to refs, commits, trees and tags with per-field provenance; no author/committer data and no guessed people. ETAPA 002 Git closure (P05/P11).",
       "source": "agent-16-classification.md",
       "proposal_count": 81
     },
@@ -27800,9 +27800,9 @@
         1457,
         1458
       ],
-      "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:37429`; `proposal #1417`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for git object/ref/pack change detection",
-      "notes": "No fsck-based before/after diff. Closest code: `garbage_intel/local_app_artifacts.py:531` (`parse_git_log`, G-0287 reflog operations) — different domain.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_compare.py:517` (`detect_git_changes`); `tests/test_git_compare.py:251` (`test_verdict_totals_use_full_data_even_when_output_is_capped`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Before/after verdicts on supplied object/ref/pack snapshots with bounded output and full totals; no live repository. ETAPA 002 Git closure (P05/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -27891,9 +27891,9 @@
         1538,
         1539
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:37552`; `proposal #1498`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for git object/ref/pack explanation",
-      "notes": "No object/ref/pack explainer or reason codes. `parse_git_log` explains reflog operations only.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_reporting.py:332` (`explain_git`); `tests/test_git_reporting.py:61` (`test_malformed_entries_become_issues_with_reason_codes`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Explains recorded object/ref/pack state with reason codes and provenance; malformed input becomes an issue and no cause is inferred. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -27982,9 +27982,9 @@
         1619,
         1620
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:37675`; `proposal #1579`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a git object/ref/pack export",
-      "notes": "`garbage_intel/reporting.py:234,390,659,856` exports generic case data, but there is no git object inventory to serialize.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_reporting.py:554` (`export_git`); `tests/test_git_reporting.py:141` (`test_people_fields_omitted`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Object/ref/pack records exported to five bounded formats with escaping; author/committer and other people fields are omitted. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -28073,9 +28073,9 @@
         1700,
         1701
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:37798`; `proposal #1660`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a git integrity report",
-      "notes": "No report section/route for git fsck results.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_reporting.py:699` (`git_report_sections`); `tests/test_git_reporting.py:191` (`test_method_statement_is_generated_from_supplied_data`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Report sections cover objects/refs/packs/integrity/changes with a generated method statement; no fabricated provenance. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -28164,9 +28164,9 @@
         1781,
         1782
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:37921`; `proposal #1741`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a git object/ref index",
-      "notes": "FTS5 global search (`README.md:49`) and `garbage_intel/parser_cache.py` are generic; no git-specific keys or records.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_inventory.py:840` (`index_git / query_git_index (:921)`); `tests/test_git_inventory.py:282` (`test_index_links_objects_to_ref_targets`); `docs/GIT_REPOSITORY.md`",
+      "notes": "In-memory OID/ref/pack index with query support; no SQL, no schema change and no live repository scan. ETAPA 002 Git closure (P04/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -28255,9 +28255,9 @@
         1052,
         1053
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38044`; `proposal #1012`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for a git object/ref/pack inventory",
-      "notes": "No importer for loose/packed objects, refs or packfiles; no provenance-per-field records.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_inventory.py:518` (`inventory_git`); `tests/test_git_inventory.py:141` (`test_pack_index_objects_are_linked_to_loose_objects`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Inventories loose objects, pack-index entries, refs and packed refs from a supplied source, each field with provenance. ETAPA 002 Git closure (P04/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -28346,9 +28346,9 @@
         1133,
         1134
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38167`; `proposal #1093`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for git object/ref/pack validation",
-      "notes": "`garbage_intel/validation.py` validates generic case input only. `garbage_intel/supply_chain.py:2145` `list_action_refs` validates GitHub Actions refs — different domain.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_integrity.py:478` (`validate_git`); `tests/test_git_integrity.py:170` (`test_reports_per_record_schema_errors_with_stable_codes`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Per-record schema and field validation of object/ref data with stable reason codes; no signature or trust claim. ETAPA 002 Git closure (P06/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -28437,9 +28437,9 @@
         1943,
         1944
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38290`; `proposal #1903`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for git fsck integrity verification",
-      "notes": "Near-duplicate of #7 in tooling (both cite `git fsck`), but \"validate\" and \"verify integrity\" imply different outputs; kept separate. Generic hash-chained custody (`README.md:21`) does not cover git objects.",
+      "status": "existing",
+      "evidence": "`garbage_intel/git_integrity.py:505` (`verify_git_integrity`); `tests/test_git_integrity.py:289` (`test_tampered_object_reports_first_mismatch`); `docs/GIT_REPOSITORY.md`",
+      "notes": "Recomputes object digests and checks declared hashes, reporting first mismatch; tamper evidence only, with no signature verification, attribution or people data. ETAPA 002 Git closure (P06/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },

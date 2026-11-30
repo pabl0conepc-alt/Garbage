@@ -1,7 +1,7 @@
 ---
 id: "T011"
 title: "Git docs and status bookkeeping"
-status: running
+status: done
 depends_on: "["T001", "T002", "T003", "T004", "T005", "T006", "T007", "T008", "T009", "T010"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -30,6 +30,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] python3 -m json.tool docs/implementation/FEATURE_STATUS.json >/dev/null and git diff --check both clean
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P11 docs/status bookkeeping, 24 Git rows closed
+files_changed: docs/GIT_REPOSITORY.md, README.md, docs/implementation/MASTER_ROADMAP.md, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage02-p11.md

@@ -1,7 +1,7 @@
 ---
 id: "T010"
 title: "Git integration and negative matrix"
-status: running
+status: done
 depends_on: "["T004", "T005", "T006", "T007", "T008"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -29,6 +29,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] all files written only under tempfile.TemporaryDirectory; python3 -m unittest tests.test_git_integration -v passes
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P10 integration and negative matrix, 9 tests passing
+files_changed: tests/test_git_integration.py, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage02-p10.md

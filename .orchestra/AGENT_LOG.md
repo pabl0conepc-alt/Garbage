@@ -61,3 +61,7 @@
 | 002 | A | 05 | T005 | done — P05 implemented compare/detect_changes/correlate verbs, 30 tests passing; cross-module check 191 tes |
 | 002 | A | 04 | T004 | done — P04 implemented inventory/classify/index verbs, 21 tests passing |
 | 002 | A | 02 | T002 | done — P02 implemented Git loose object/pack index/delta reader, 37 tests passing |
+| 002 | A | 10 | T010 | done — P10 integration and negative matrix, 9 tests passing |
+| 002 | A | 11 | T011 | done — P11 docs/status bookkeeping, 24 Git rows closed |
+| 002 | A | 09 | T009 | done — P09 Git UI wiring, node-check and web surface tests passing |
+| 002 | A | 08 | T008 | done — P08 read-only Git API, 14 tests passing after integration fixes |

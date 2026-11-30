@@ -68,6 +68,7 @@ G.NAV = [
       { view: "evidence", label: "Gerenciador de evidências", tab: "Evidências", icon: "evidence", module: "evidence" },
       { view: "sources", label: "Gerenciador de fontes", tab: "Fontes", icon: "sources", module: "source-manager" },
       { view: "files", label: "Análise de arquivos", tab: "Arquivos", icon: "files", module: "file-intelligence" },
+      { view: "git", label: "Git e histórico", tab: "Git", icon: "files", module: "file-intelligence" },
     ],
   },
   {

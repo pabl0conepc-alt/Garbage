@@ -1,7 +1,7 @@
 ---
 id: "T009"
 title: "Git UI wiring"
-status: running
+status: done
 depends_on: "["T008"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -29,6 +29,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] no eval, no people or username fields, exactly one script tag and one additive G.NAV item
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P09 Git UI wiring, node-check and web surface tests passing
+files_changed: web/views-git.js, web/index.html, web/app.js, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage02-p09.md

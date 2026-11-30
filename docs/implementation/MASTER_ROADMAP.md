@@ -3,15 +3,16 @@
 - Generated: 2026-11-30T04:40:08+00:00
 - Backlog: 59,292 proposals = 732 distinct capabilities x 81 surface variants.
 - Stage 01: audited by 39 agents, verified by 10 debug agents, reviewed by 5 reviewers.
+- Stage 02 (ETAPA 002): Git domain closed offline — 24 capabilities moved to `existing`; evidence and function/test matrix in [docs/GIT_REPOSITORY.md](../GIT_REPOSITORY.md).
 - Debug corrections applied: 20; R3 downgrades applied: 7
 
 ## Status
 
 | Status | Capabilities | Backlog proposals covered |
 |---|---:|---:|
-| existing | 174 | 14094 |
-| partial | 367 | 29727 |
-| planned | 148 | 11988 |
+| existing | 198 | 16038 |
+| partial | 356 | 28836 |
+| planned | 135 | 10935 |
 | rejected | 0 | 0 |
 | needs_research | 43 | 3483 |
 
@@ -236,20 +237,6 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
 - [partial] Gestão de vulnerabilidades — indexar achados e exceções
 - [partial] Gestão de vulnerabilidades — verificar integridade achados e exceções
 
-### Git e histórico (12 open capabilities)
-- [partial] Git e histórico — acompanhar commits, branches, tags e diffs
-- [partial] Git e histórico — classificar commits, branches, tags e diffs
-- [partial] Git e histórico — comparar commits, branches, tags e diffs
-- [partial] Git e histórico — correlacionar commits, branches, tags e diffs
-- [partial] Git e histórico — detectar alterações commits, branches, tags e diffs
-- [partial] Git e histórico — explicar commits, branches, tags e diffs
-- [partial] Git e histórico — exportar commits, branches, tags e diffs
-- [partial] Git e histórico — gerar relatório commits, branches, tags e diffs
-- [planned] Git e histórico — indexar commits, branches, tags e diffs
-- [partial] Git e histórico — inventariar commits, branches, tags e diffs
-- [partial] Git e histórico — validar commits, branches, tags e diffs
-- [partial] Git e histórico — verificar integridade commits, branches, tags e diffs
-
 ### IAM organizacional (8 open capabilities)
 - [partial] IAM organizacional — correlacionar roles e permissões
 - [partial] IAM organizacional — explicar roles e permissões
@@ -278,20 +265,6 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
 - [partial] IaC — exportar Terraform e Kubernetes YAML
 - [partial] IaC — indexar Terraform e Kubernetes YAML
 - [partial] IaC — verificar integridade Terraform e Kubernetes YAML
-
-### Integridade Git (12 open capabilities)
-- [planned] Integridade Git — acompanhar objetos, refs e packs
-- [planned] Integridade Git — classificar objetos, refs e packs
-- [planned] Integridade Git — comparar objetos, refs e packs
-- [planned] Integridade Git — correlacionar objetos, refs e packs
-- [planned] Integridade Git — detectar alterações objetos, refs e packs
-- [planned] Integridade Git — explicar objetos, refs e packs
-- [planned] Integridade Git — exportar objetos, refs e packs
-- [planned] Integridade Git — gerar relatório objetos, refs e packs
-- [planned] Integridade Git — indexar objetos, refs e packs
-- [planned] Integridade Git — inventariar objetos, refs e packs
-- [planned] Integridade Git — validar objetos, refs e packs
-- [planned] Integridade Git — verificar integridade objetos, refs e packs
 
 ### Inventário de serviços (12 open capabilities)
 - [planned] Inventário de serviços — acompanhar resultados de descoberta
@@ -698,3 +671,11 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
 - [planned] Áudio — inventariar streams e espectrogramas
 - [planned] Áudio — validar streams e espectrogramas
 - [planned] Áudio — verificar integridade streams e espectrogramas
+
+## Closed domains (ETAPA 002)
+
+- **Git e histórico (12)** and **Integridade Git (12)** — all 24 capabilities
+  are now `existing` in `FEATURE_STATUS.json` and have been removed from the
+  open-capability queue above. Each row cites a real offline function and a
+  real test; see the matrix in [docs/GIT_REPOSITORY.md](../GIT_REPOSITORY.md).
+  No live Git operation, attribution or people data is claimed.

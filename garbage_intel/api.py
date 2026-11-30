@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import hashlib
 import json
 import re
@@ -83,6 +84,24 @@ from .intel import (
     run_query,
 )
 from . import ai_agent, compare, deletion_audit, geoint, preservation, schema_audit
+# Git surface (ETAPA 002/T008): additive, read-only and offline. These modules
+# only inspect data supplied in the request; no path is opened and nothing is
+# written to the workspace database.
+from .git_compare import compare_git_sources, correlate_git_records, detect_git_changes
+from .git_integrity import validate_git, verify_git_integrity
+from .git_inventory import (
+    classify_git,
+    index_git,
+    inventory_git,
+    query_git_index,
+)
+from .git_model import ValidationError as GitValidationError
+from .git_reporting import (
+    explain_git,
+    export_git,
+    git_report_sections,
+    track_git,
+)
 from .parser_cache import CacheKey, ParserCache
 from .modules.cisa_kev import CisaKevError, list_cached, refresh_cisa_kev
 from .modules.file_intel import (
@@ -206,6 +225,9 @@ _STATIC_FILES = {
     "views-actors.js": "text/javascript; charset=utf-8",
     "views-monitors.js": "text/javascript; charset=utf-8",
     "views-sniper.js": "text/javascript; charset=utf-8",
+    # ETAPA 002/T009: Git screen, served only after the module guard passes in
+    # the client. The route surface itself is read-only.
+    "views-git.js": "text/javascript; charset=utf-8",
     "board.js": "text/javascript; charset=utf-8",
     "graph.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
@@ -342,6 +364,146 @@ def _report_filename(investigation_name: str, suffix: str) -> str:
         or "investigation"
     )
     return f"{slug}-report.{suffix}"
+
+
+# --- Git read-only HTTP surface (ETAPA 002/T008) ---------------------------
+# The Git verbs are pure functions over analyst-supplied data. Nothing here
+# opens a filesystem path, writes to the database, schedules work or contacts
+# the network. Byte payloads cross the JSON boundary as strict base64 text and
+# are decoded into bytes only in memory, where the shared Git limits apply.
+
+_GIT_MODULE_ID = "file-intelligence"
+_GIT_SOURCE_FIELDS = frozenset({"objects", "refs", "packed_refs", "packs"})
+_GIT_COMPARE_MODES = frozenset({"diff", "changes", "correlate"})
+_GIT_EXPORT_FORMATS = frozenset({"json", "jsonl", "csv", "markdown", "html"})
+_GIT_INDEX_QUERY_FIELDS = frozenset({"key", "oid", "ref", "category", "source"})
+_GIT_ALGORITHMS = frozenset({"sha1", "sha256"})
+_GIT_MAX_KEY_CHARS = 240
+_GIT_MAX_TEXT_CHARS = 4096
+_GIT_MAX_PACKED_REFS_CHARS = MAX_BODY_BYTES
+_GIT_MAX_NOTES = 100
+_GIT_MAX_SNAPSHOTS = 50
+
+
+def _git_endpoint(handler):
+    """Keep the API's standard VALIDATION_ERROR code on the Git surface.
+
+    Core Git modules raise their own ``ValidationError`` (code
+    ``GIT_VALIDATION_ERROR``). At the HTTP boundary all malformed requests use
+    the same code as every other route; size failures still travel as
+    ``PAYLOAD_TOO_LARGE`` and disabled modules as ``MODULE_DISABLED``.
+    """
+
+    @functools.wraps(handler)
+    def wrapped(self, match, query, payload):
+        try:
+            return handler(self, match, query, payload)
+        except GitValidationError as error:
+            raise ValidationError(
+                str(error), field=error.field, detail=error.detail
+            ) from error
+
+    return wrapped
+
+
+def _git_int(
+    payload: dict[str, object], key: str, default: int, low: int, high: int
+) -> int:
+    value = payload.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    if not low <= value <= high:
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    return value
+
+
+def _git_bool(payload: dict[str, object], key: str, default: bool = False) -> bool:
+    value = payload.get(key, default)
+    if not isinstance(value, bool):
+        raise ValidationError(f"{key} must be a boolean")
+    return value
+
+
+def _git_text(value: object, label: str, limit: int = _GIT_MAX_TEXT_CHARS) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{label} must be a string")
+    if not value:
+        raise ValidationError(f"{label} must not be empty")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must be at most {limit} characters")
+    return value
+
+
+def _git_bytes_map(value: object, label: str) -> dict[str, bytes]:
+    """Decode a strict-base64 object/pack map without touching the filesystem."""
+    if not isinstance(value, dict):
+        raise ValidationError(f"{label} must be a JSON object")
+    decoded: dict[str, bytes] = {}
+    for key, item in value.items():
+        name = _git_text(key, f"{label} key")
+        raw = _git_text(item, f"{label}[{name}]", MAX_BODY_BYTES)
+        try:
+            decoded[name] = base64.b64decode(raw, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValidationError(f"{label}[{name}] must be strict base64") from exc
+    return decoded
+
+
+def _git_source(value: object, label: str = "source") -> dict[str, object]:
+    """Validate one in-memory Git source carried by an HTTP request.
+
+    ``root`` is deliberately not accepted: HTTP callers cannot ask the server
+    to open a path, even though the offline core accepts paths from local
+    callers. Every field is checked here before the bounded core coercion.
+    """
+    if not isinstance(value, dict):
+        raise ValidationError(f"{label} must be a JSON object")
+    _reject_unknown_fields(value, _GIT_SOURCE_FIELDS, f"{label} fields")
+
+    refs = value.get("refs", {})
+    if not isinstance(refs, dict):
+        raise ValidationError(f"{label}.refs must be a JSON object")
+    clean_refs: dict[str, str] = {}
+    for name, target in refs.items():
+        clean_refs[_git_text(name, f"{label}.refs key")] = _git_text(
+            target, f"{label}.refs[{name}]"
+        )
+
+    packed_refs = value.get("packed_refs")
+    if packed_refs is not None:
+        packed_refs = _git_text(
+            packed_refs, f"{label}.packed_refs", _GIT_MAX_PACKED_REFS_CHARS
+        )
+
+    return {
+        "objects": _git_bytes_map(value.get("objects", {}), f"{label}.objects"),
+        "refs": clean_refs,
+        "packed_refs": packed_refs,
+        "packs": _git_bytes_map(value.get("packs", {}), f"{label}.packs"),
+    }
+
+
+def _git_choice(value: object, label: str, allowed: frozenset[str]) -> str:
+    if not isinstance(value, str) or value not in allowed:
+        raise ValidationError(
+            f"{label} must be one of: {', '.join(sorted(allowed))}"
+        )
+    return value
+
+
+def _git_string_list(value: object, label: str, limit: int) -> list[str]:
+    if not isinstance(value, list):
+        raise ValidationError(f"{label} must be a list of strings")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must contain at most {limit} items")
+    return [_git_text(item, f"{label}[{index}]") for index, item in enumerate(value)]
+
+
+def _git_one_of(payload: dict[str, object], names: tuple[str, ...]) -> str:
+    present = [name for name in names if name in payload]
+    if len(present) != 1:
+        raise ValidationError(f"exactly one of {', '.join(names)} is required")
+    return present[0]
 
 
 # --- W3 consolidated HTTP surface -----------------------------------------
@@ -3100,6 +3262,202 @@ class RequestHandler(BaseHTTPRequestHandler):
         )
 
 
+    # --- Git read-only routes (ETAPA 002/T008) -------------------------------
+    # Cada rota começa pelo mesmo guarda de módulo usado pelo resto da API e
+    # só devolve o resultado das funções puras dos módulos Git. Nenhuma rota
+    # escreve no banco, abre caminhos, agenda trabalho ou acessa a rede.
+
+    @_git_endpoint
+    def api_git_inventory(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(payload, {"source", "classify"}, "git inventory fields")
+        report = inventory_git(_git_source(payload.get("source")))
+        if _git_bool(payload, "classify"):
+            result = dict(report)
+            result["classification"] = classify_git(report)
+        else:
+            result = report
+        self._json(200, result)
+
+    @_git_endpoint
+    def api_git_validate(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(payload, {"source"}, "git validate fields")
+        self._json(200, validate_git(_git_source(payload.get("source"))).as_dict())
+
+    @_git_endpoint
+    def api_git_compare(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"before", "after", "mode", "max_entries"}, "git compare fields"
+        )
+        mode = _git_choice(payload.get("mode", "diff"), "mode", _GIT_COMPARE_MODES)
+        limit = _git_int(payload, "max_entries", 1000, 1, 1000)
+        before = _git_source(payload.get("before"), "before")
+        if mode == "correlate":
+            if "after" in payload:
+                raise ValidationError("after is not allowed when mode is correlate")
+            result = correlate_git_records(before, max_links=limit)
+        else:
+            after = _git_source(payload.get("after"), "after")
+            verb = compare_git_sources if mode == "diff" else detect_git_changes
+            result = verb(before, after, max_entries=limit)
+        self._json(200, result.as_dict())
+
+    @_git_endpoint
+    def api_git_integrity(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"source", "declared_hashes", "algorithm"}, "git integrity fields"
+        )
+        declared = payload.get("declared_hashes")
+        if declared is not None:
+            if not isinstance(declared, dict) or len(declared) > 2000:
+                raise ValidationError("declared_hashes must be a JSON object of at most 2000 entries")
+            declared = {
+                _git_text(key, "declared_hashes key", 64): _git_text(
+                    value, f"declared_hashes[{key}]", 128
+                )
+                for key, value in declared.items()
+            }
+        algorithm = payload.get("algorithm")
+        if algorithm is not None:
+            algorithm = _git_choice(algorithm, "algorithm", _GIT_ALGORITHMS)
+        result = verify_git_integrity(
+            _git_source(payload.get("source")), declared, algorithm=algorithm
+        )
+        self._json(200, result.as_dict())
+
+    @_git_endpoint
+    def api_git_explain(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"source", "max_statements"}, "git explain fields"
+        )
+        limit = _git_int(payload, "max_statements", 200, 1, 200)
+        self._json(
+            200,
+            explain_git(_git_source(payload.get("source")), max_statements=limit),
+        )
+
+    @_git_endpoint
+    def api_git_export(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"source", "records", "format", "columns", "max_rows", "max_columns"},
+            "git export fields",
+        )
+        field = _git_one_of(payload, ("source", "records"))
+        if field == "source":
+            records: object = _git_source(payload["source"])
+        else:
+            records = payload["records"]
+            if not isinstance(records, (list, dict)) or len(records) > 500:
+                raise ValidationError("records must be a JSON object or a list of at most 500 objects")
+            if isinstance(records, list) and not all(
+                isinstance(item, dict) for item in records
+            ):
+                raise ValidationError("records must contain JSON objects")
+        fmt = _git_choice(payload.get("format", "json"), "format", _GIT_EXPORT_FORMATS)
+        columns = payload.get("columns")
+        if columns is not None:
+            columns = _git_string_list(columns, "columns", 64)
+        self._json(
+            200,
+            export_git(
+                records,
+                format=fmt,
+                columns=columns,
+                max_rows=_git_int(payload, "max_rows", 500, 1, 500),
+                max_columns=_git_int(payload, "max_columns", 64, 1, 64),
+            ),
+        )
+
+    @_git_endpoint
+    def api_git_report(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"source", "sections", "max_items"}, "git report fields"
+        )
+        sections = payload.get("sections")
+        if sections is not None:
+            sections = _git_string_list(sections, "sections", 8)
+        self._json(
+            200,
+            git_report_sections(
+                sections,
+                snapshot=_git_source(payload.get("source")),
+                max_items=_git_int(payload, "max_items", 100, 1, 100),
+            ),
+        )
+
+    @_git_endpoint
+    def api_git_index(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(payload, {"source", "query"}, "git index fields")
+        report = index_git(_git_source(payload.get("source")))
+        filters = payload.get("query")
+        if filters is None:
+            result: object = report
+        else:
+            if not isinstance(filters, dict):
+                raise ValidationError("query must be a JSON object")
+            _reject_unknown_fields(filters, _GIT_INDEX_QUERY_FIELDS, "git index query fields")
+            result = dict(report)
+            result["query"] = query_git_index(
+                report,
+                **{
+                    name: _git_text(value, f"query.{name}")
+                    for name, value in filters.items()
+                },
+            )
+        self._json(200, result)
+
+    @_git_endpoint
+    def api_git_track(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"snapshots", "max_changes", "notes"}, "git track fields"
+        )
+        snapshots = payload.get("snapshots")
+        if not isinstance(snapshots, list) or not 1 <= len(snapshots) <= _GIT_MAX_SNAPSHOTS:
+            raise ValidationError(
+                f"snapshots must be a list of 1 to {_GIT_MAX_SNAPSHOTS} sources"
+            )
+        notes = payload.get("notes")
+        if notes is not None:
+            notes = _git_string_list(notes, "notes", _GIT_MAX_NOTES)
+        self._json(
+            200,
+            track_git(
+                [
+                    _git_source(item, f"snapshots[{index}]")
+                    for index, item in enumerate(snapshots)
+                ],
+                max_changes=_git_int(payload, "max_changes", 500, 1, 500),
+                notes=notes,
+            ),
+        )
+
     # 107 aliases estáticos; nenhum handler é escolhido por nome do cliente.
     def _w3_route_handler(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
@@ -3806,6 +4164,18 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
         "api_print_report",
         MAX_BODY_BYTES,
     ),
+    # Git read-only surface (ETAPA 002/T008). All verbs are POST because the
+    # analyst-supplied snapshot travels in the JSON body; none of them mutate
+    # workspace state and all keep the ordinary 1 MiB body cap.
+    ("POST", re.compile(r"^/api/git/inventory$"), "api_git_inventory", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/validate$"), "api_git_validate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/compare$"), "api_git_compare", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/integrity$"), "api_git_integrity", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/explain$"), "api_git_explain", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/export$"), "api_git_export", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/report$"), "api_git_report", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/index$"), "api_git_index", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/track$"), "api_git_track", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/w3/acquisition/catalog$"), "api_w3_acquisition_catalog", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/preflight$"), "api_w3_acquisition_preflight", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/inspect$"), "api_w3_acquisition_inspect", MAX_BODY_BYTES),
