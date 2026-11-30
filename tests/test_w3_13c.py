@@ -279,5 +279,55 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(report["passed"], report["total"])
 
 
+class TestGapClosures(unittest.TestCase):
+    """Regressions for the W10 audit of G-0635..G-0650."""
+
+    def test_osv_ghsa_identifier_0636(self):
+        advisory = vl.import_osv({"id": "GHSA-h45f-rjvw-2wc2",
+                                  "affected": [
+                                      {"package": {"ecosystem": "PyPI", "name": "example"}}]})
+        self.assertEqual(advisory.source_id, "GHSA-h45f-rjvw-2wc2")
+        self.assertEqual(vl.native_identifier(advisory), "GHSA-h45f-rjvw-2wc2")
+        with self.assertRaises(ValidationError):
+            vl.import_osv({"id": "not-an-id", "affected": []})
+
+    def test_native_identifier_alias_in_mapping_0637(self):
+        self.assertEqual(
+            vl.native_identifier({"id": "PYSEC-2024-42",
+                                  "aliases": ["GHSA-abcd-efgh-ijkl", "cve-2024-4242"]}),
+            "CVE-2024-4242",
+        )
+
+    def test_baseline_os_qualified_keys_0645(self):
+        current = [
+            {"package": "openssl", "os": "linux", "status": "installed", "version": "3.0"},
+            {"package": "openssl", "os": "windows", "status": "pending", "version": "3.0"},
+        ]
+        groups = {"servers": ["openssl"]}
+        linux = vl.compare_patch_baseline(
+            current, {"openssl|linux": "installed"}, groups)[0]
+        self.assertEqual(linux.compliant, ("openssl",))
+        windows = vl.compare_patch_baseline(
+            current, {"openssl|windows": "installed"}, groups)[0]
+        self.assertEqual(windows.drifted, ("openssl",))
+        # Unqualified keys keep the legacy bare-name lookup (last OS wins).
+        by_name = vl.compare_patch_baseline(
+            current, {"openssl": "installed"}, groups)[0]
+        self.assertEqual(by_name.drifted, ("openssl",))
+
+    def test_export_requires_products_0649(self):
+        with self.assertRaises(ValidationError):
+            vl.export_vex([{"vulnerability": "CVE-2024-1", "status": "affected",
+                            "products": []}])
+        with self.assertRaises(ValidationError):
+            vl.export_cdx_vdr([{"vulnerability": "CVE-2024-1", "status": "affected",
+                                "products": []}])
+        with self.assertRaises(ValidationError):
+            vl.validate_schema([], {"type": "array", "minItems": 1})
+        doc = vl.export_vex([{"vulnerability": "CVE-2024-1", "status": "affected",
+                              "products": ["pkg:pypi/example@1.0"]}])
+        self.assertEqual(len(doc["statement"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
