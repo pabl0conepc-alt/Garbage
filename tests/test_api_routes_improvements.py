@@ -60,11 +60,21 @@ class ApiRoutesImprovementTests(unittest.TestCase):
             parsed = raw
         return status, parsed, response_headers
 
-    def test_route_catalogue_stays_at_190_routes(self):
+    def test_route_catalogue_stays_at_297_routes(self):
         routes = api.ROUTES
-        self.assertEqual(len(routes), 190)
+        # 190 rotas anteriores + 107 rotas canônicas W3 (W4_WIRE_07 §3).
+        self.assertEqual(len(routes), 297)
         signatures = [(method, pattern.pattern) for method, pattern, _, _ in routes]
         self.assertEqual(len(signatures), len(set(signatures)))
+        w3 = [route for route in routes if route[1].pattern.startswith("^/api/w3/")]
+        self.assertEqual(len(w3), 107)
+        self.assertEqual(len({route[2] for route in w3}), 107)
+        self.assertEqual(
+            sum(1 for route in w3 if route[0] == "GET"), 26
+        )
+        self.assertEqual(
+            sum(1 for route in w3 if route[0] == "POST"), 81
+        )
         for method, pattern, handler_name, limit in routes:
             self.assertIn(method, {"GET", "POST", "PATCH", "PUT", "DELETE"})
             self.assertTrue(hasattr(api.RequestHandler, handler_name), handler_name)
@@ -74,6 +84,42 @@ class ApiRoutesImprovementTests(unittest.TestCase):
             self.assertIsNone(
                 re.search(r"pessoa|people|person", pattern.pattern)
             )
+
+    def test_w3_routes_require_the_settings_guard(self):
+        with patch.object(api.RequestHandler, "_module") as guard:
+            status, _, _ = self.request("GET", "/api/w3/unix/catalog")
+            self.assertEqual(status, 200)
+        guard.assert_called_once_with("settings")
+
+    def test_w3_routes_use_one_envelope_and_static_whitelist(self):
+        status, catalog, _ = self.request("GET", "/api/w3/acquisition/catalog")
+        self.assertEqual(status, 200)
+        self.assertEqual(catalog["area"], "acquisition")
+        self.assertEqual(catalog["area_code"], "01")
+        self.assertIn("ops", catalog["result"])
+        self.assertGreater(len(catalog["result"]["ops"]), 0)
+        status, result, _ = self.request("GET", "/api/w3/acquisition/catalog?section=invalid")
+        self.assertEqual((status, result["code"]), (400, "VALIDATION_ERROR"))
+
+        status, result, _ = self.request(
+            "POST",
+            "/api/w3/acquisition/preflight",
+            {"op": "01:preflight:preflight_image", "args": {"actual_bytes": 10, "declared_bytes": 12}},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["op"], "01:preflight:preflight_image")
+        self.assertEqual(result["result"]["difference_bytes"], 2)
+        for field in ("area", "area_code", "op", "result", "notes", "truncated", "limits"):
+            self.assertIn(field, result)
+        for forbidden in (
+            {"op": "not:whitelisted", "args": {}},
+            {"op": "01:preflight:preflight_image", "args": {"path": "/etc/passwd"}},
+            {"op": "01:preflight:preflight_image", "args": {"authorized": True}},
+            {"op": "01:preflight:preflight_image", "args": {"sql": "SELECT 1"}},
+        ):
+            with self.subTest(body=forbidden):
+                status, result, _ = self.request("POST", "/api/w3/acquisition/preflight", forbidden)
+                self.assertEqual((status, result["code"]), (400, "VALIDATION_ERROR"))
 
     def test_static_file_registry_is_complete_and_served(self):
         on_disk = {path.name for path in WEB_ASSETS.iterdir() if path.is_file()}
