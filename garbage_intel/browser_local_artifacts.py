@@ -99,7 +99,9 @@ _CR_PERMISSION_TYPES = {
     "notifications": "notifications",
 }
 _CR_SETTINGS = {0: "default", 1: "allow", 2: "block", 3: "ask", 4: "session_only"}
-_FF_CAPABILITIES = {1: "allow", 2: "block"}
+# moz_perms.capability: 1=ALLOW, 2=DENY, 3=PROMPT. PROMPT is a granted
+# "ask" decision and must not be reported as an unknown capability (G-0264).
+_FF_CAPABILITIES = {1: "allow", 2: "block", 3: "ask"}
 
 _CHROMIUM_TRANSITIONS = {
     0: "link", 1: "typed", 2: "auto_bookmark", 3: "auto_subframe",
@@ -1064,15 +1066,20 @@ def extension_manifest_divergence(profiles: Any) -> dict[str, Any]:
         if not path.is_dir():
             continue
         local: list[str] = []
+        # G-0262: keep one manifest per (extension id, installed version).
+        # Chromium stores them under Extensions/<id>/<version>/manifest.json;
+        # picking the first directory would compare the installed version with
+        # an unrelated older manifest and fabricate a divergence.
         manifests: dict[str, dict[str, Any]] = {}
         ext_root = path / "Extensions"
         if ext_root.is_dir():
             for rel, candidate in _walk_files(ext_root, {"manifest.json"}, max_depth=3):
                 parts = Path(rel).parts
-                if parts and manifests.get(parts[0]) is None:
-                    parsed = _manifest_from_path(candidate, local)
-                    if parsed is not None:
-                        manifests[parts[0]] = parsed
+                if len(parts) < 2:
+                    continue
+                parsed = _manifest_from_path(candidate, local)
+                if parsed is not None:
+                    manifests.setdefault(parts[0], {})[parts[1]] = parsed
         ff_root = path / "extensions"
         if ff_root.is_dir():
             for candidate in sorted(ff_root.iterdir()):
@@ -1085,21 +1092,29 @@ def extension_manifest_divergence(profiles: Any) -> dict[str, Any]:
                     continue
                 parsed = _manifest_from_path(candidate, local)
                 if parsed is not None:
-                    manifests[ext_id] = parsed
+                    manifests.setdefault(ext_id, {})[""] = parsed
             for candidate in sorted(ff_root.glob("*/manifest.json")):
                 ext_id = candidate.parent.name
                 if ext_id in manifests:
                     continue
                 parsed = _manifest_from_path(candidate, local)
                 if parsed is not None:
-                    manifests[ext_id] = parsed
+                    manifests.setdefault(ext_id, {})[""] = parsed
         for message in local:
             _warn(warnings, f"{label}: {message}")
 
         comparisons: list[dict[str, Any]] = []
         for record in by_profile.get(label, []):
             ext_id = record["id"]
-            manifest = manifests.get(ext_id)
+            installed_version = _text(record.get("version"))
+            candidates = manifests.get(ext_id, {})
+            manifest = candidates.get(installed_version)
+            if manifest is None and len(candidates) == 1:
+                # A single manifest has no version ambiguity; use it even if
+                # its directory name differs from the recorded version.
+                manifest = next(iter(candidates.values()))
+            elif manifest is None and candidates:
+                _warn(warnings, f"{label}: no local manifest matches installed version for {ext_id}")
             if manifest is None:
                 comparisons.append({
                     "id": ext_id,
@@ -1108,7 +1123,6 @@ def extension_manifest_divergence(profiles: Any) -> dict[str, Any]:
                 })
                 continue
             manifest_version = _text(manifest.get("version") or "")
-            installed_version = _text(record.get("version"))
             fields = {
                 "version": (installed_version, manifest_version),
                 "permissions": (
@@ -1797,20 +1811,22 @@ def secure_dns(profiles: Any) -> dict[str, Any]:
         reports.append({"profile": label, **config})
     reports.sort(key=lambda item: item["profile"])
     groups: dict[str, list[str]] = defaultdict(list)
+    signatures: dict[str, dict[str, Any]] = {}
     for report in reports:
-        signature = json.dumps({
+        data = {
             "mode": report["mode"],
             "templates": report["templates"],
             "bootstrap": report["bootstrap"],
             "firefox_trr_mode": report.get("firefox_trr_mode"),
-        }, sort_keys=True, default=str)
-        groups[signature].append(report["profile"])
-    configurations = [
-        {
-            "mode": json.loads(signature)["mode"],
-            "templates": json.loads(signature)["templates"],
-            "profiles": sorted(names),
         }
+        signature = json.dumps(data, sort_keys=True, default=str)
+        signatures[signature] = data
+        groups[signature].append(report["profile"])
+    # Emit every field used in the signature: otherwise profiles differing only
+    # by bootstrap or TRR mode would be flagged divergent while the reported
+    # configurations looked identical (G-0266).
+    configurations = [
+        {**signatures[signature], "profiles": sorted(names)}
         for signature, names in sorted(groups.items())
     ]
     return {
