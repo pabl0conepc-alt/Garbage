@@ -393,6 +393,30 @@ def _redact(value: Any, *, redacted: list[str]) -> Any:
     return value
 
 
+def _redact_inline_credentials(text: str) -> tuple[str, list[str]]:
+    """Redact every ``CredentialKey: value`` pair found on one text line.
+
+    ``fdesetup`` exports sometimes place several ``key: value`` pairs on the
+    same line. Looking only at the first colon leaves a later recovery key or
+    password untouched, so all credential-like keys are located first and
+    their values replaced without discarding non-secret fields.
+    """
+    pairs = list(re.finditer(r"([^\s:]+)\s*:\s*", text))
+    redacted: list[str] = []
+    cleaned = text
+    for index in reversed(range(len(pairs))):
+        match = pairs[index]
+        key = match.group(1)
+        if not _SECRET_RE.search(key) or key.lower().endswith(_NON_SECRET_SUFFIXES):
+            continue
+        stop = pairs[index + 1].start() if index + 1 < len(pairs) else len(cleaned)
+        value = cleaned[match.end() : stop]
+        trailing = value[len(value.rstrip()) :]
+        cleaned = cleaned[: match.end()] + "<redacted>" + trailing + cleaned[stop:]
+        redacted.append(key)
+    return cleaned, list(reversed(redacted))
+
+
 def _normalize_value(value: Any, *, depth: int = 0) -> Any:
     if depth > 32:
         return "<max-depth>"
@@ -505,6 +529,30 @@ def correlate_fsevents(
 # G-0216: generic plist reader with original value preservation
 
 
+def _xml_scalar_values(raw: bytes):
+    """Yield ``(position, key, tag, text)`` for every XML plist scalar.
+
+    ``<true/>`` and ``<false/>`` are self-closing: they have no end tag. A
+    single pattern expecting ``</tag>`` for every scalar can span from one
+    boolean key to a later value and silently corrupt the key name. Keeping
+    the two shapes separate also preserves document order for duplicate-key
+    detection.
+    """
+    key = rb"<key>\s*([^<]*?)\s*</key>"
+    scalar = re.compile(
+        key + rb"\s*<(string|integer|real|date)>(.*?)</\2>",
+        re.S | re.I,
+    )
+    boolean = re.compile(key + rb"\s*<(true|false)\s*/>", re.I)
+    found = []
+    for match in scalar.finditer(raw):
+        found.append((match.start(), match.group(1), match.group(2), match.group(3)))
+    for match in boolean.finditer(raw):
+        found.append((match.start(), match.group(1), match.group(2), match.group(2)))
+    for position, name, tag, text in sorted(found, key=lambda item: item[0]):
+        yield position, name, tag, text
+
+
 def parse_plist_document(
     data: Any,
     *,
@@ -533,15 +581,10 @@ def parse_plist_document(
     if not isinstance(loaded, Mapping):
         _warn(result, "plist root is not a dictionary")
     if fmt == "xml":
-        pattern = re.compile(
-            rb"<key>\s*(.*?)\s*</key>\s*"
-            rb"<(string|integer|real|date|true\s*/|false\s*/)>(.*?)</\2>",
-            re.S | re.I,
-        )
         seen: set[str] = set()
-        for match in pattern.finditer(raw):
-            key = html.unescape(match.group(1).decode("utf-8", errors="replace"))
-            tag = match.group(2).decode("ascii", errors="replace").lower().strip("/ ")
+        for _position, name, tag, text in _xml_scalar_values(raw):
+            key = html.unescape(name.decode("utf-8", errors="replace"))
+            kind = tag.decode("ascii", errors="replace").lower().strip("/ ")
             if key in seen:
                 _warn(result, f"duplicate key in XML plist: {key}")
                 continue
@@ -550,10 +593,8 @@ def parse_plist_document(
                 break
             seen.add(key)
             result["raw_values"][key] = {
-                "type": tag,
-                "text": html.unescape(
-                    match.group(3).decode("utf-8", errors="replace").strip()
-                ),
+                "type": kind,
+                "text": html.unescape(text.decode("utf-8", errors="replace").strip()),
             }
     else:
         _warn(result, "binary plists do not carry original scalar text")
@@ -968,6 +1009,17 @@ _LAUNCH_COMPARE_FIELDS = (
 )
 
 
+def _redact_text_tree(value: Any) -> Any:
+    """Copy caller-supplied data, redacting home directories and e-mails."""
+    if isinstance(value, str):
+        return _safe_text(value)
+    if isinstance(value, Mapping):
+        return {str(key): _redact_text_tree(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_text_tree(item) for item in value]
+    return value
+
+
 def _launch_map(value: Any) -> tuple[dict[str, dict[str, Any]], list[str]]:
     warnings: list[str] = []
     if isinstance(value, (str, Path)):
@@ -987,7 +1039,7 @@ def _launch_map(value: Any) -> tuple[dict[str, dict[str, Any]], list[str]]:
         if not label:
             warnings.append("launch item without a label ignored")
             continue
-        mapping[label] = dict(item)
+        mapping[label] = _redact_text_tree(dict(item))
     return mapping, warnings
 
 
@@ -1613,13 +1665,8 @@ def read_filevault_status(source: Any) -> dict[str, Any]:
         line = record.get("__line__")
         if line is not None:
             cleaned = _safe_text(line) or ""
-            if ":" in cleaned:
-                key, value = cleaned.split(":", 1)
-                if _SECRET_RE.search(key) and not key.strip().lower().endswith(
-                    _NON_SECRET_SUFFIXES
-                ):
-                    result["redacted_fields"].append(key.strip())
-                    cleaned = f"{key}: <redacted>"
+            cleaned, redacted = _redact_inline_credentials(cleaned)
+            result["redacted_fields"].extend(redacted)
             result["reported"].append(cleaned)
             lowered = cleaned.lower()
             if "is on" in lowered or "filevault is on" in lowered:
