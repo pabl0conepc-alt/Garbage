@@ -328,10 +328,11 @@ python3 -m unittest tests.test_sbom -v   # any single module, e.g. test_pcap_off
 python3 tools/build_world_map.py <land.geojson> <borders.geojson> web/world.json
 ```
 
-Current result (2026-11-29): **1517 tests run, OK (5 skipped)** — 1512 executed
-and passed. The remaining skips depend on optional native/platform tooling. The active tests include an end-to-end run of a
-whole case over HTTP and a contract check between the web interface and the API
-routes.
+Current result (2026-11-29): **3193 tests run, OK (5 skipped)** — 3188 executed
+and passed. The remaining 5 skips are the PowerShell launcher cases;
+`pwsh`/`powershell` is not installed on this host. The active tests include an
+end-to-end run of a whole case over HTTP and a contract check between the web
+interface and the API routes.
 `tools/a11y_audit.js` audits every screen in a real browser for names, labels,
 contrast, ids and headings. See [TESTING.md](docs/TESTING.md) for the list of
 skipped tests and for what is and is not verified.
