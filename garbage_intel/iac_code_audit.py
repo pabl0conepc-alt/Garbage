@@ -99,7 +99,7 @@ _SECRET_PATTERNS = (
         "credential_assignment",
         re.compile(
             r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|"
-            r"secret[_-]?key|auth[_-]?token|access[_-]?token)\b\s*[:=]\s*"
+            r"secret[_-]?key|auth[_-]?token|access[_-]?token|token)\b\s*[:=]\s*"
             r"[\"']?([^\s\"',;}{]{4,200})"
         ),
     ),
@@ -183,6 +183,13 @@ def _text(value: Any, limit: int = MAX_LINE_CHARS) -> str:
     return clean[:limit]
 
 
+def _port_text(value: Any) -> str:
+    """Render a numeric or string port/target as bounded text (G-0735)."""
+    if value is None or isinstance(value, bool):
+        return ""
+    return _text(str(value), 100)
+
+
 def _positive_int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         return None
@@ -241,7 +248,8 @@ def mask_secret(value: Any) -> str:
     if len(value) <= 6:
         return REDACTED
     stars = "*" * min(8, max(4, len(value) - 4))
-    return f"{value[:2]}{stars}{value[-2:]}"
+    masked = f"{value[:2]}{stars}{value[-2:]}"
+    return REDACTED if masked == value else masked
 
 
 def redact_text(text: Any) -> str:
@@ -774,17 +782,23 @@ def compare_helm_releases(release_a: Any, release_b: Any) -> dict[str, Any]:
         indexed: dict[str, dict[str, Any]] = {}
         for number, doc in enumerate(docs):
             item = _as_dict(doc, f"release {label} manifest[{number}]")
+            metadata = item.get("metadata")
+            metadata = metadata if isinstance(metadata, dict) else {}
+            name = _text(item.get("name") or metadata.get("name"), 200)
+            namespace = _text(item.get("namespace") or metadata.get("namespace"), 200)
             identity = "/".join(
-                _text(item.get(field), 200)
-                for field in ("apiVersion", "kind", "namespace", "name")
+                (_text(item.get("apiVersion"), 200),
+                 _text(item.get("kind"), 200),
+                 namespace,
+                 name)
             )
             identity = identity.strip("/") or f"anonymous[{number}]"
             indexed[identity] = {
                 "release": label,
                 "api_version": _text(item.get("apiVersion"), 100),
                 "kind": _text(item.get("kind"), 100),
-                "namespace": _text(item.get("namespace"), 200),
-                "name": _text(item.get("name"), 200),
+                "namespace": namespace,
+                "name": name,
                 "sha256": _digest(_content_key(item)),
             }
         return indexed
@@ -827,21 +841,22 @@ def analyze_rego(text: Any) -> dict[str, Any]:
     imports = re.findall(r"^\s*import\s+([\w.]+)", source, re.MULTILINE)
     rules: list[dict[str, Any]] = []
     warnings: list[str] = []
-    for match in re.finditer(r"^\s*([a-zA-Z_][\w]*)\s*(?:\{|\(=|=)", source, re.MULTILINE):
-        line = source.count("\n", 0, match.start()) + 1
-        name = match.group(1)
-        if name in ("package", "import", "else", "default"):
-            continue
-        tail = source[match.start():].splitlines()[0]
-        rules.append(
-            {
-                "name": name,
-                "line": line,
-                "kind": "permissive" if name == "allow" else "rule",
-                "head": _text(tail, 200),
-                "body_lines": 0,
-            }
-        )
+    depth = 0
+    for line_number, raw in enumerate(source.splitlines(), 1):
+        code = raw.split("#", 1)[0].strip()
+        if depth == 0:
+            match = re.match(r"^([a-zA-Z_][\w]*)\s*(?:\{|\(=|=)", code)
+            if match and match.group(1) not in ("package", "import", "else", "default"):
+                rules.append(
+                    {
+                        "name": match.group(1),
+                        "line": line_number,
+                        "kind": "permissive" if match.group(1) == "allow" else "rule",
+                        "head": _text(code, 200),
+                        "body_lines": 0,
+                    }
+                )
+        depth = max(0, depth + code.count("{") - code.count("}"))
     if package_match is None:
         warnings.append("missing package declaration")
     if not rules:
@@ -941,7 +956,7 @@ def _dockerfile_instructions(text: str) -> list[dict[str, Any]]:
             instructions.append(
                 {
                     "keyword": match.group(1).upper(),
-                    "arguments": match.group(2).strip(),
+                    "arguments": redact_text(match.group(2).strip()),
                     "line": start,
                 }
             )
@@ -1005,6 +1020,17 @@ def analyze_dockerfile_policies(text: Any) -> dict[str, Any]:
     }
 
 
+def _wide_chmod_mode(arguments: str) -> bool:
+    """True only for chmod modes granting group/other write or special bits (G-0733)."""
+    match = re.search(r"(?i)\bchmod\s+(?:-\w+\s+)*(\S+)", arguments)
+    if not match:
+        return False
+    mode = match.group(1)
+    if re.fullmatch(r"[0-7]{3,4}", mode):
+        return bool(int(mode, 8) & 0o7022)
+    return bool(re.search(r"[ago]{1,3}\+w", mode))
+
+
 def detect_dockerfile_privilege(text: Any) -> dict[str, Any]:
     """Detect Dockerfile instructions that change user, capabilities or permissions (G-0733)."""
     instructions = _dockerfile_instructions(_text(text, MAX_TEXT_CHARS))
@@ -1032,7 +1058,7 @@ def detect_dockerfile_privilege(text: Any) -> dict[str, Any]:
                      "detail": _text(match.group(1), 100),
                      "recommendation": "drop unnecessary capabilities and document exceptions"}
                 )
-        if re.search(r"(?i)\bchmod\s+(?:0?777|4755|[0-7]*[1-7][0-7]{2})\b", arguments):
+        if _wide_chmod_mode(arguments):
             findings.append(
                 {"line": line, "instruction": keyword + " " + arguments, "kind": "wide_permissions",
                  "severity": "high", "recommendation": "restrict mode and ownership"}
@@ -1113,8 +1139,8 @@ def analyze_compose(document: Any) -> dict[str, Any]:
             volumes = [volumes]
         for number, port in enumerate(ports):
             if isinstance(port, dict):
-                target = port.get("target")
-                host = port.get("published")
+                target = _port_text(port.get("target"))
+                host = _port_text(port.get("published"))
                 host_ip = _text(port.get("host_ip"), 100)
                 protocol = _text(port.get("protocol") or "tcp", 20)
             elif isinstance(port, (str, int)):
@@ -1545,6 +1571,10 @@ def detect_external_endpoints(
                 except ValueError:
                     continue
                 host = split.hostname or ""
+                try:
+                    port = split.port
+                except ValueError:
+                    port = None
                 local = (
                     host in ("localhost", "127.0.0.1", "::1")
                     or host.endswith(local_suffixes)
@@ -1557,7 +1587,7 @@ def detect_external_endpoints(
                         "line": number,
                         "scheme": split.scheme.lower(),
                         "host": _text(host, 200),
-                        "port": split.port,
+                        "port": port,
                         "url": redact_text(raw)[:300],
                         "local": local,
                         "external": not local,
