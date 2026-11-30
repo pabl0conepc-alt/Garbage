@@ -515,7 +515,8 @@ def _process_nodes(value: object) -> dict[str, dict[str, Any]]:
         if raw is None:
             node["parent_reason"] = "missing_parent_reference"
             continue
-        if raw == node["key"] or (node["pid"] and raw == f"pid:{node['pid']}"):
+        if (raw == node["key"] or raw == node["pid"]
+                or (node["pid"] and raw == f"pid:{node['pid']}")):
             node["parent_reason"] = "self_parent"
             continue
         if raw in nodes:
@@ -804,6 +805,48 @@ def authentication_sequence(events: object, *, max_steps: int = 200) -> dict[str
     }
 
 
+def _cycle_nodes(children: dict[str, list[str]], nodes: dict[str, dict[str, Any]]) -> set[str]:
+    """Find nodes lying on a declared parent-child cycle (iterative DFS).
+
+    Only a back edge into the current DFS path counts: a node merely
+    downstream of a cycle is not itself part of one.  The traversal is
+    iterative so a long declared chain cannot hit the recursion limit.
+    """
+    white, gray, black = 0, 1, 2
+    color = {key: white for key in nodes}
+    parent: dict[str, str] = {}
+    found: set[str] = set()
+    for start in sorted(nodes, key=lambda key: nodes[key]["index"]):
+        if color[start] != white:
+            continue
+        color[start] = gray
+        stack = [(start, iter(sorted(children.get(start, []),
+                                     key=lambda key: nodes[key]["index"])))]
+        while stack:
+            key, pending = stack[-1]
+            descended = False
+            for child in pending:
+                if color[child] == gray:
+                    found.add(child)
+                    node = key
+                    walked: set[str] = set()
+                    while node != child and node not in walked:
+                        walked.add(node)
+                        found.add(node)
+                        node = parent[node]
+                elif color[child] == white:
+                    color[child] = gray
+                    parent[child] = key
+                    stack.append((child, iter(sorted(children.get(child, []),
+                                                     key=lambda k: nodes[k]["index"]))))
+                    descended = True
+                    break
+            if not descended:
+                color[key] = black
+                stack.pop()
+    return found
+
+
 def build_execution_chain(events: object) -> dict[str, Any]:
     """G-0923: build process chains from explicit parent-child declarations."""
     nodes = _process_nodes(events)
@@ -833,9 +876,9 @@ def build_execution_chain(events: object) -> dict[str, Any]:
                 links.append(edge)
                 children[key].append(target)
 
+    cycles = sorted(_cycle_nodes(children, nodes))
     roots = [key for key, node in nodes.items() if not node["parent"]]
     chains = []
-    cycles = []
     seen: set[str] = set()
     for root in sorted(roots, key=lambda key: (nodes[key]["index"])):
         chain: list[str] = []
@@ -845,7 +888,6 @@ def build_execution_chain(events: object) -> dict[str, Any]:
             if depth > 100 or len(chain) >= _MAX_ITEMS:
                 break
             if key in chain:
-                cycles.append(key)
                 continue
             chain.append(key)
             seen.add(key)
@@ -1301,6 +1343,7 @@ def annotate_event(
             "annotated_at": _text(annotated_at, 80) or None,
             "event_provenance": event.get("provenance"),
         },
+        "totals": {"events": 1, "annotations": 1},
         "notes": ["The evidence reference is an opaque declaration; no file is opened or verified."],
     }
 
@@ -1333,7 +1376,7 @@ def review_timezone_divergence(events: object, *, source: object = None) -> dict
             else:
                 unresolved.append({"source": name, "event_id": _event_id(event, index),
                                    "declared_timezone": label})
-        if len(values) < 2:
+        if not values:
             continue
         resolved = sorted(set(offsets.values()))
         timestamp_offsets = {
