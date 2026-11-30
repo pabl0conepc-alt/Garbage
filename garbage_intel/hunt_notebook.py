@@ -1,5 +1,8 @@
 """Local hunting notebook: hypothesis, queries, dataset and conclusion.
 
+G-0901 caderno, G-0902 replay sobre os mesmos bytes e G-0903 hash/tamanho
+dos logs: a API pública de cada ID cita o identificador correspondente.
+
 The notebook records *what* was asked and *which bytes* were available when it
 was asked. It never evaluates a query: ``statement`` is inert text handed to a
 callable supplied by the operator by :func:`replay_query`. That callable may
@@ -62,7 +65,7 @@ def _digest(files: Sequence["HuntFile"]) -> str:
 
 @dataclass(frozen=True)
 class HuntFile:
-    """One local log included in the dataset: path, SHA-256 and byte size."""
+    """G-0903: one local log in the dataset: path, SHA-256 and byte size."""
 
     path: str
     sha256: str
@@ -99,7 +102,7 @@ class HuntQuery:
 
 @dataclass(frozen=True)
 class HuntReplay:
-    """Outcome of one re-execution requested by the operator."""
+    """G-0902: outcome of one re-execution requested by the operator."""
 
     query_id: str
     executed_at: str
@@ -112,7 +115,7 @@ class HuntReplay:
 
 @dataclass
 class HuntSession:
-    """A notebook: hypothesis, dataset, queries, replays and conclusion."""
+    """G-0901: hypothesis, dataset, queries, replays and conclusion."""
 
     session_id: str
     title: str
@@ -193,7 +196,7 @@ def _replay_from_dict(item: dict[str, Any]) -> HuntReplay:
 
 
 def hash_file(path: str | Path) -> HuntFile:
-    """Hash and measure one local file without keeping its bytes in memory."""
+    """G-0903: hash and measure one local file without keeping its bytes."""
     value = str(path)
     sha = hashlib.sha256()
     size = 0
@@ -227,7 +230,7 @@ def new_session(
     session_id: str | None = None,
     created_at: str | None = None,
 ) -> HuntSession:
-    """Start a notebook. Paths in ``dataset`` are hashed immediately."""
+    """G-0901: start a notebook. Paths in ``dataset`` are hashed immediately."""
     return HuntSession(
         session_id=session_id or secrets.token_hex(8),
         title=_text(title, "title", limit=MAX_TITLE, required=True),
@@ -239,7 +242,7 @@ def new_session(
 
 
 def add_dataset_file(session: HuntSession, path: str | Path) -> HuntFile:
-    """Add one local log to the dataset, recording its hash and size."""
+    """G-0903: add one local log to the dataset, recording hash and size."""
     item = hash_file(path)
     session.dataset.append(item)
     return item
@@ -253,7 +256,7 @@ def add_query(
     query_id: str | None = None,
     created_at: str | None = None,
 ) -> HuntQuery:
-    """Record inert query text against a snapshot of the current dataset."""
+    """G-0901: record inert query text against a dataset snapshot."""
     query = HuntQuery(
         query_id=query_id or secrets.token_hex(6),
         statement=statement,
@@ -266,7 +269,7 @@ def add_query(
 
 
 def dataset_manifest(session: HuntSession) -> dict[str, Any]:
-    """Hashes, byte sizes and the digest frozen into every recorded query."""
+    """G-0903: hashes, sizes and the digest frozen into recorded queries."""
     files = [
         {"path": item.path, "sha256": item.sha256, "size": item.size}
         for item in session.dataset
@@ -281,7 +284,7 @@ def dataset_manifest(session: HuntSession) -> dict[str, Any]:
 
 
 def replay_query(session: HuntSession, query_id: str, executor: Executor) -> HuntReplay:
-    """Re-run a recorded query with a local callable, never with the text itself.
+    """G-0902: re-run a recorded query with a local callable, never the text.
 
     ``executor(query, dataset)`` receives the immutable :class:`HuntQuery` and
     the current list of :class:`HuntFile`. Its return value must be
