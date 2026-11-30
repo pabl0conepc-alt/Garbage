@@ -1,4 +1,4 @@
-"""Declared incident records and a local, editable IR checklist (catalogue area 20).
+"""G-0951..G-0953: declared incident records and a local IR checklist (area 20).
 
 This is a data model only. It never contacts a system, runs a command, changes
 a case or starts a response: the incident records what the operator declared
@@ -133,13 +133,18 @@ def _normalize_step(value: object) -> dict[str, Any]:
 
 @dataclass
 class Incident(JsonRecordMixin):
-    """A declared incident. All text is operator-supplied; nothing is inferred.
+    """G-0951/G-0952: a declared incident. All text comes from the operator.
+
+    ``category``, ``scope`` and ``impact`` (G-0951) are declarations, not
+    measurements. ``classification`` (G-0952) separates a confirmed incident
+    from a suspected one and from a simulated exercise. ``timeline`` holds
+    JSON-friendly entries, ``evidence_refs`` holds local references and
+    ``checklist`` is built on demand. A declared incident. All text is operator-supplied; nothing is inferred.
 
     ``category``, ``scope`` and ``impact`` are declarations, not measurements.
     ``classification`` separates a confirmed incident from a suspected one and
     from a simulated exercise. ``timeline`` holds JSON-friendly entries and
-    ``evidence_refs`` holds local references; ``checklist`` is built on demand.
-    """
+    ``evidence_refs`` holds local references; ``checklist`` is built on demand."""
 
     id: str
     title: str
@@ -218,12 +223,15 @@ class Incident(JsonRecordMixin):
 
 
 def build_checklist(incident: Incident) -> dict[str, list[dict[str, Any]]]:
-    """Return the incident's live checklist, materialising missing steps.
+    """G-0953: return the incident's live checklist, materialising missing steps.
 
     Calling it repeatedly is safe: existing ``done`` flags and operator notes
     are kept, and templates are deep-copied so two incidents never share
-    mutable state. Extra steps added by the operator are kept as well.
-    """
+    mutable state. Extra steps added by the operator are kept as well. Return the incident's live checklist, materialising missing steps.
+
+    Calling it repeatedly is safe: existing ``done`` flags and operator notes
+    are kept, and templates are deep-copied so two incidents never share
+    mutable state. Extra steps added by the operator are kept as well."""
     if not isinstance(incident, Incident):
         raise ValidationError("incident must be an Incident")
     checklist = incident.checklist
@@ -266,12 +274,15 @@ def update_step(
     done: bool,
     note: object = _KEEP,
 ) -> dict[str, Any]:
-    """Mark a checklist step done/not done and write an operator note.
+    """G-0953: mark a checklist step done/not done and write an operator note.
 
     ``note`` is optional: omitting it (or passing ``None``) keeps the existing
     note. An explicit string replaces it, and ``""`` clears it. The returned
-    step is the same object stored in ``incident.checklist``.
-    """
+    step is the same object stored in ``incident.checklist``. Mark a checklist step done/not done and write an operator note.
+
+    ``note`` is optional: omitting it (or passing ``None``) keeps the existing
+    note. An explicit string replaces it, and ``""`` clears it. The returned
+    step is the same object stored in ``incident.checklist``."""
     if phase not in IR_PHASES:
         raise ValidationError(
             f"phase must be one of: {', '.join(IR_PHASES)}"
