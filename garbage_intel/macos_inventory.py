@@ -198,6 +198,9 @@ _SECRET_HINTS = (
     "password", "passphrase", "passwd", "secret", "preshared", "sharedkey",
     "privatekey", "apikey", "secretkey", "encryptionkey", "token", "credential",
     "authorization", "cookie", "sessionkey", "pincode", "otp",
+    # Dotted and suffixed names (com.example.key, authkey, caCert) also carry
+    # secret material; matching the token alone would silently return it.
+    "key", "cert",
 )
 _SECRET_EXACT = frozenset(
     {
@@ -852,6 +855,9 @@ def parse_wifi_diagnostic(source: Any, *, max_items: int = MAX_ITEMS) -> dict[st
         if not line:
             label = _text(_first(record, "label", "key", "field"))
             value = _first(record, "value", "data")
+            if label and label.casefold() in {"bssid", "mac address", "bssid_masked"}:
+                report["bssid_masked"] = _mask_mac(value)
+                continue
             for field, aliases in _WIFI_KEYS.items():
                 if label and label.casefold() == field:
                     report[field] = _mask_identity(_text(value))
@@ -861,7 +867,12 @@ def parse_wifi_diagnostic(source: Any, *, max_items: int = MAX_ITEMS) -> dict[st
             in_known = True
             continue
         if in_known and line.startswith(("-", "*")):
-            networks.append({"ssid": _mask_identity(line.lstrip("-* ").strip()), "source": "known-networks"})
+            networks.append(
+                {
+                    "ssid": _mask_mac(_mask_identity(line.lstrip("-* ").strip())),
+                    "source": "known-networks",
+                }
+            )
             continue
         if ":" not in line:
             continue
@@ -1027,13 +1038,15 @@ TCC_AUTH_LABELS: dict[int, str] = {
 }
 
 
-def _tcc_auth(value: Any) -> tuple[int | None, str]:
+def _tcc_auth(value: Any) -> tuple[int | str | None, str]:
     numeric = _int(value)
     if isinstance(value, str):
         token = value.strip().casefold()
         for name, number in (("denied", 0), ("unknown", 1), ("allowed", 2), ("limited", 3)):
             if token == name:
-                return number, name
+                # Keep the textual value exactly as exported; the label is the
+                # normalized view, not a replacement for the recorded value.
+                return value.strip(), name
     if numeric in TCC_AUTH_LABELS:
         return numeric, TCC_AUTH_LABELS[numeric]
     return numeric, _text(value) or "unknown"
@@ -1178,9 +1191,10 @@ def parse_login_items(source: Any, *, max_items: int = MAX_ITEMS) -> dict[str, A
             ).casefold().replace(" ", "_")
             label = _text(_first(record, "label", "name", "identifier"))
             path = _first(record, "program", "programArguments", "executable", "path")
-            enabled = _bool(_first(record, "enabled", "disabled", "isEnabled"))
-            if "disabled" in record and isinstance(record.get("disabled"), bool):
-                enabled = not record["disabled"]
+            enabled = _bool(_first(record, "enabled", "isEnabled"))
+            disabled = _bool(_first(record, "disabled", "isDisabled"))
+            if enabled is None and disabled is not None:
+                enabled = not disabled
             run_at_load = _bool(_first(record, "runAtLoad", "run_at_load"))
         if isinstance(path, (list, tuple)):
             path = path[0] if path else None
@@ -1769,6 +1783,33 @@ _USER_KEY_RE = re.compile(
     r"|fullname|full_name|firstname|lastname|givenname|familyname|principalname"
     r"|userprincipalname|owner|manager|userid|user_id)"
 )
+_DEVICE_KEY_RE = re.compile(
+    r"(?i)(deviceid|device_id|udid|serialnumber|serial_number|\bserial\b|\bid\b)"
+)
+
+
+def _clean_mdm_fields(value: Any, removed: set[str]) -> Any:
+    """Deep-copy MDM fields, dropping identity data at any nesting depth.
+
+    User, secret and device-identifier keys are never emitted verbatim: the
+    first two are discarded (and recorded in *removed*), the last are masked
+    so correlation by suffix remains possible without exposing a full id.
+    """
+    if isinstance(value, Mapping):
+        cleaned: dict[str, Any] = {}
+        for key, item in value.items():
+            name = str(key)
+            if _USER_KEY_RE.search(name) or _is_secret_key(key):
+                removed.add(name)
+                continue
+            if _DEVICE_KEY_RE.search(name):
+                cleaned[name] = _mask_serial(_text(item))
+                continue
+            cleaned[name] = _clean_mdm_fields(item, removed)
+        return cleaned
+    if isinstance(value, (list, tuple)):
+        return [_clean_mdm_fields(item, removed) for item in value]
+    return value
 
 
 def parse_mdm_inventory(source: Any, *, max_items: int = MAX_ITEMS) -> dict[str, Any]:
@@ -1798,14 +1839,9 @@ def parse_mdm_inventory(source: Any, *, max_items: int = MAX_ITEMS) -> dict[str,
             else:
                 _warn(result, "unrecognized MDM line")
                 continue
-        fields: dict[str, Any] = {}
-        for key, value in record.items():
-            if _USER_KEY_RE.search(str(key)) or _is_secret_key(key):
-                redacted_fields.add(str(key))
-                continue
-            fields[str(key)] = redact_secrets(value)
-        device_id = _text(_first(fields, "deviceId", "device_id", "udid", "id"))
-        serial = _text(_first(fields, "serialNumber", "serial_number", "serial"))
+        device_id = _text(_first(record, "deviceId", "device_id", "udid", "id"))
+        serial = _text(_first(record, "serialNumber", "serial_number", "serial"))
+        fields = _clean_mdm_fields(record, redacted_fields)
         devices.append(
             {
                 "device_id": _mask_serial(device_id),
@@ -2206,13 +2242,15 @@ def parser_compatibility_report(
     for version in selected_versions:
         if version not in KNOWN_MACOS_VERSIONS:
             _warn(result, f"undeclared macOS version {version!r}")
+    # Undeclared versions are reported as warnings but never enter the matrix.
+    declared_versions = [version for version in selected_versions if version in KNOWN_MACOS_VERSIONS]
     matrix: list[dict[str, Any]] = []
     for parser in selected_parsers:
         if parser not in PARSER_SUPPORT:
             _warn(result, f"undeclared parser {parser!r}")
             continue
         cells: dict[str, dict[str, str]] = {}
-        for version in selected_versions:
+        for version in declared_versions:
             status = PARSER_SUPPORT[parser].get(version, "unknown")
             cells[version] = {
                 "status": status,
@@ -2230,7 +2268,7 @@ def parser_compatibility_report(
             summary[cell["status"]] = summary.get(cell["status"], 0) + 1
     result.update(
         {
-            "versions": selected_versions,
+            "versions": declared_versions,
             "parsers": [row["parser"] for row in matrix],
             "matrix": matrix,
             "summary": dict(sorted(summary.items())),
