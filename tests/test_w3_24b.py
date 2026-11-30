@@ -399,28 +399,34 @@ class IsolatedParserTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def test_result_is_json_and_data_crosses_the_boundary(self):
-        result = rc.isolated_parse(self.module, "summarize", b"hello", allow_execution=True)
-        self.assertTrue(result["ok"], result["error"])
-        self.assertEqual(result["value"], {"length": 5, "head": "6865"})
-        self.assertEqual(result["engine"], "isolated-subprocess")
-        self.assertFalse(result["timed_out"])
+    def test_execution_is_never_available(self):
+        # R02-N5: allow_execution=True used to spawn a real child process.
+        # Now every path refuses, with and without the opt-in.
+        with mock.patch("subprocess.run",
+                        side_effect=AssertionError("subprocess must not start")) as run:
+            refusal = rc.isolated_parse(self.module, "summarize", b"hello",
+                                        allow_execution=True)
+        run.assert_not_called()
+        self.assertFalse(refusal["ok"])
+        self.assertIsNone(refusal["value"])
+        self.assertEqual(refusal["engine"], "disabled")
+        self.assertFalse(refusal["timed_out"])
+        self.assertEqual(refusal["stdout_bytes"], 0)
+        self.assertEqual(refusal["stderr_bytes"], 0)
+        self.assertIsNone(refusal["memory_limit_mb"])
 
-    def test_errors_and_network_are_contained(self):
-        failure = rc.isolated_parse(self.module, "explode", b"x", allow_execution=True)
-        self.assertFalse(failure["ok"])
-        self.assertIn("controlled failure", failure["error"])
-        blocked = rc.isolated_parse(self.module, "network", b"x", allow_execution=True)
-        self.assertFalse(blocked["ok"])
-        self.assertIn("PermissionError", blocked["error"])
-        timeout = rc.isolated_parse(self.module, "slow", b"x", timeout_seconds=1,
-                                    allow_execution=True)
-        self.assertFalse(timeout["ok"])
-        self.assertTrue(timeout["timed_out"])
+    def test_errors_and_network_are_never_reached(self):
+        for function in ("summarize", "explode", "network", "slow"):
+            with self.subTest(function=function):
+                result = rc.isolated_parse(self.module, function, b"x",
+                                           timeout_seconds=1, allow_execution=True)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["engine"], "disabled")
+                self.assertFalse(result["timed_out"])
 
     def test_execution_requires_explicit_approval(self):
-        with mock.patch.object(rc.subprocess, "run",
-                               side_effect=AssertionError("subprocess must not start")) as run:
+        with mock.patch("subprocess.run",
+                        side_effect=AssertionError("subprocess must not start")) as run:
             refusal = rc.isolated_parse(self.module, "summarize", b"hello")
         run.assert_not_called()
         self.assertFalse(refusal["ok"])

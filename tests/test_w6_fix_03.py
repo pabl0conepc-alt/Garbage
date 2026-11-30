@@ -41,7 +41,8 @@ class TestW40502MacroVectorTable(unittest.TestCase):
         self.assertEqual(vc._CVSS40_EQ1_TABLE[("N", "N", "N")], 0)
 
     def test_modified_sequential_impact_defaults_to_base(self):
-        vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:S/SA:N"
+        # Safety (S) belongs to MSI/MSA (FIRST sec. 4.2.1), never to base SI/SA.
+        vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:N/MSI:S"
         self.assertEqual(vc._cvss40_macrovector(vc.parse_cvss(vector).metrics), "000000")
 
 

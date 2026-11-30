@@ -556,6 +556,15 @@ _CVSS40_LEVELS = {
 # highest-severity vectors in _CVSS40_MAX_COMPOSED describe only maximal
 # members of a level, not the full set of members.
 def _eq1_level(av: str, pr: str, ui: str) -> int:
+    """FIRST v4.0 Table 24 constraints, not just the three sample vectors.
+
+    Level 1 is ``(AV:N or PR:N or UI:N) and not (AV:N and PR:N and UI:N)
+    and not AV:P`` -- so AV:L/PR:N/UI:N belongs to level 1.  The three vectors
+    in the right-hand column of Table 24 are only the *highest severity
+    vectors* of the class, not its complete membership.  Treating them as the
+    full set (as W4-AUDIT_05/W5_VERIFY_05 did) is a misreading; R02-N4 is
+    resolved in favour of the spec and this function stays unchanged.
+    """
     if av == "N" and pr == "N" and ui == "N":
         return 0
     if av != "P" and (av == "N" or pr == "N" or ui == "N"):
@@ -885,22 +894,31 @@ def parse_cvss(value: Any) -> CVSSVector:
         for key in _CVSS40_BASE:
             if metrics[key] not in _CVSS40_BASE[key]:
                 raise VulnContextError(f"invalid value for {key}: {metrics[key]}")
-        for key in ("VC", "VI", "VA", "SC"):
+        for key in ("VC", "VI", "VA", "SC", "SI", "SA"):
+            # FIRST v4.0 sec. 3.2 / Tables 9 and 11: the *base* subsequent
+            # system impact metrics accept only H/L/N.  Safety (S) is not a
+            # base value; it exists only as MSI:S/MSA:S (sec. 4.2.1) and as
+            # the supplemental metric S:P/S:N (Table 16).  Accepting SI:S or
+            # SA:S here would invent a non-standard base vector (R02-N6).
             if metrics[key] not in _CVSS40_IMPACT:
-                raise VulnContextError(f"invalid value for {key}: {metrics[key]}")
-        for key in ("SI", "SA"):
-            # Subsystem integrity/availability also accept S ("safety").
-            if metrics[key] not in _CVSS40_VALUES[key]:
                 raise VulnContextError(f"invalid value for {key}: {metrics[key]}")
         for key, values in _CVSS40_VALUES.items():
             if key in metrics and metrics[key] not in values:
                 raise VulnContextError(f"invalid value for {key}: {metrics[key]}")
         score = _cvss40_score(metrics)
-    contextual = {"E", "CR", "IR", "AR"} & metrics.keys()
-    modified = {key for key in metrics if key.startswith("M")} - {"MA"}
-    nomenclature = "CVSS-B"
-    if contextual or modified:
-        nomenclature = "CVSS-BTE"
+    # FIRST nomenclature: "X" means Not Defined, i.e. the metric was not
+    # supplied and the worst-case default is used.  An absent (X) Threat or
+    # Environmental metric does not change the score and must not relabel a
+    # base score as CVSS-BTE (R02-N1).  Only explicitly supplied metrics count.
+    contextual = {
+        key for key in ("E", "CR", "IR", "AR")
+        if metrics.get(key, "X") != "X"
+    }
+    modified = {
+        key for key in metrics
+        if key.startswith("M") and metrics[key] != "X" and key != "MA"
+    }
+    nomenclature = "CVSS-BTE" if contextual or modified else "CVSS-B"
     return CVSSVector(version, text, metrics, score, severity_from_score(score), nomenclature)
 
 
@@ -1456,10 +1474,28 @@ def _product_identity(value: Any) -> str:
     return _normalize_product(text)
 
 
+def _advisory_precedence(advisory: Advisory) -> tuple[int, str, str, str]:
+    """Deterministic precedence for advisories about the same CVE/product.
+
+    FIRST publishes CVSS, not vendor remediation policy, so the specification
+    cannot arbitrate this choice (R02-N3).  The advisory model already carries
+    ``published``: a dated advisory supersedes an undated one, and the newest
+    date wins.  Ties (including all-undated sets) fall back to advisory_id and
+    source, which makes the result independent of input order.
+    """
+    published = advisory.published.strip()
+    return (
+        1 if published else 0,
+        published,
+        advisory.advisory_id,
+        advisory.source,
+    )
+
+
 def resolve_fix_status(
     advisories: Iterable[Advisory], cve: Any, product: str
 ) -> dict[str, Any]:
-    """Use a vendor advisory as the primary source of fix status (G-0613)."""
+    """Use the most recent vendor advisory as the fix-status source (G-0613)."""
     identifier = _normalize_cve(cve)
     target = _normalize_product(product)
     matches = [
@@ -1474,7 +1510,7 @@ def resolve_fix_status(
             "source": "", "source_type": "", "primary": False,
         }
     vendors = [item for item in matches if item.source_type == "vendor"]
-    chosen = (vendors or matches)[0]
+    chosen = max(vendors or matches, key=_advisory_precedence)
     return {
         "cve": identifier,
         "product": product,

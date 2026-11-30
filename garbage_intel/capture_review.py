@@ -1417,8 +1417,12 @@ def _export_destination(destination: object) -> Path:
     """Validate an optional on-disk destination for metadata exports.
 
     Exports never target the evidence store or a symlink: the caller may pick
-    any ordinary local directory, but a path under ``evidence/`` is refused
-    explicitly instead of overwriting case evidence (W4-WIRE-10 A4).
+    any ordinary local path, but a path *named* ``evidence`` or a path under an
+    ``evidence/`` directory is refused explicitly instead of overwriting case
+    evidence (W4-WIRE-10 A4, R02-N2).  The resolved path itself must be checked:
+    looking only at ``resolved.parent.parts`` lets ``<dir>/evidence`` through
+    (it fails later with ``IsADirectoryError``) and also accepts a regular file
+    named ``evidence``.
     """
     if not isinstance(destination, (str, Path)):
         raise ValidationError("destination deve ser um caminho local")
@@ -1426,8 +1430,8 @@ def _export_destination(destination: object) -> Path:
     if path.is_symlink():
         raise ValidationError("destination não pode ser um link simbólico")
     resolved = path.resolve()
-    if any(part.lower() == "evidence" for part in resolved.parent.parts):
-        raise ValidationError("destination não pode estar sob um diretório evidence/")
+    if any(part.lower() == "evidence" for part in resolved.parts):
+        raise ValidationError("destination não pode ser evidence/ nem estar sob um diretório evidence/")
     return path
 
 
