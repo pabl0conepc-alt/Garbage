@@ -132,13 +132,24 @@ _ALGORITHMS = frozenset(("sha1", "sha256", "sha384", "sha512"))
 # ---------------------------------------------------------------------------
 
 
-def _object(value: Any, allowed: frozenset[str], label: str) -> dict[str, Any]:
+def _object(
+    value: Any,
+    allowed: frozenset[str],
+    label: str,
+    *,
+    required: Iterable[str] = (),
+) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValidationError(f"{label} must be an object")
     unknown = set(value) - allowed
     if unknown:
         raise ValidationError(
             f"{label} has unknown field(s): {', '.join(sorted(map(str, unknown)))}"
+        )
+    missing = sorted(set(required) - set(value))
+    if missing:
+        raise ValidationError(
+            f"{label} is missing required field(s): {', '.join(missing)}"
         )
     return value
 
@@ -277,6 +288,7 @@ class BlockSpan:
                 value,
                 frozenset({"start_byte", "length_bytes", "state", "sha256"}),
                 "BlockSpan",
+                required=("start_byte", "length_bytes", "state"),
             )
         )
 
@@ -323,7 +335,12 @@ class BlockMap:
     @classmethod
     def from_dict(cls, value: Any) -> "BlockMap":
         return cls(
-            **_object(value, frozenset({"total_bytes", "block_size", "spans"}), "BlockMap")
+            **_object(
+                value,
+                frozenset({"total_bytes", "block_size", "spans"}),
+                "BlockMap",
+                required=("total_bytes", "block_size", "spans"),
+            )
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -920,14 +937,16 @@ def verify_detached_signature(
     except ValidationError:
         declared = ""
         issues.append("the record's manifest_sha256 is not a SHA-256 digest")
+    if not declared:
+        issues.append("the record does not declare a manifest SHA-256 digest")
+    elif declared != digest:
+        issues.append("manifest digest does not match the supplied bytes")
     if algorithm == "HMAC-SHA256":
         try:
             signature = _digest(data.get("signature"), "signature")
         except ValidationError:
             signature = ""
             issues.append("the record's HMAC tag is not a SHA-256 digest")
-        if declared and declared != digest:
-            issues.append("manifest digest does not match the supplied bytes")
         if key is None:
             signature_valid = None
             issues.append("operator key is required to verify an HMAC tag")
@@ -946,19 +965,24 @@ def verify_detached_signature(
         )
     core_problem = bool(issues)
     chain = _describe_chain(data.get("certificate_chain"))
+    valid = signature_valid is True and declared == digest and not core_problem
+    if valid:
+        status = "verified"
+    elif not declared:
+        status = "manifest_digest_missing"
+    elif signature_valid is None and algorithm == "HMAC-SHA256" and declared == digest:
+        status = "key_missing"
+    else:
+        status = "unverified_offline"
     return {
-        "valid": signature_valid is True and declared == digest and not core_problem,
+        "valid": valid,
         "signature_valid": signature_valid,
         "algorithm": algorithm,
         "manifest_sha256": digest,
         "manifest_declared_sha256": declared,
         "chain": chain,
         "issues": issues + chain["issues"],
-        "status": (
-            "verified" if signature_valid is True else
-            "key_missing" if signature_valid is None and algorithm == "HMAC-SHA256" else
-            "unverified_offline"
-        ),
+        "status": status,
     }
 
 
@@ -1017,7 +1041,12 @@ class TransferItem:
     @classmethod
     def from_dict(cls, value: Any) -> "TransferItem":
         return cls(
-            **_object(value, frozenset({"reference", "sha256", "size_bytes"}), "TransferItem")
+            **_object(
+                value,
+                frozenset({"reference", "sha256", "size_bytes"}),
+                "TransferItem",
+                required=("reference", "sha256"),
+            )
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -1081,6 +1110,10 @@ class TransferReceipt:
                     }
                 ),
                 "TransferReceipt",
+                required=(
+                    "receipt_id", "case_reference", "source_custodian",
+                    "destination_custodian", "handed_over_at", "items",
+                ),
             )
         )
 
@@ -1163,6 +1196,7 @@ class Seal:
                     }
                 ),
                 "Seal",
+                required=("seal_number", "location", "condition", "observed_at"),
             )
         )
 
@@ -1212,7 +1246,14 @@ class InspectionCheck:
 
     @classmethod
     def from_dict(cls, value: Any) -> "InspectionCheck":
-        return cls(**_object(value, frozenset({"name", "result", "notes"}), "InspectionCheck"))
+        return cls(
+            **_object(
+                value,
+                frozenset({"name", "result", "notes"}),
+                "InspectionCheck",
+                required=("name", "result"),
+            )
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {"name": self.name, "result": self.result, "notes": self.notes}
@@ -1254,6 +1295,7 @@ class EnvelopeInspection:
                 value,
                 frozenset({"phase", "envelope_id", "inspected_at", "checks", "inspected_by", "notes"}),
                 "EnvelopeInspection",
+                required=("phase", "envelope_id", "inspected_at", "checks"),
             )
         )
 
@@ -1331,6 +1373,7 @@ class PhotoRecord:
                     }
                 ),
                 "PhotoRecord",
+                required=("photo_id", "reference", "sha256", "size_bytes", "captured_at"),
             )
         )
 
@@ -1416,20 +1459,51 @@ def build_media_checklist() -> dict[str, Any]:
 
 
 def update_media_checklist(checklist: Any, updates: Any) -> dict[str, Any]:
-    """Return a new checklist with validated statuses and notes (G-0032)."""
+    """Return a new checklist with validated statuses and notes (G-0032).
+
+    Every item is validated and copied explicitly rather than through a JSON
+    round trip: non-serialisable values and non-object items are rejected with
+    ``ValidationError`` instead of escaping as ``TypeError``/``AttributeError``.
+    The input mapping is never mutated.
+    """
     if not isinstance(checklist, Mapping):
         raise ValidationError("checklist must be a mapping")
     items = checklist.get("items")
     if not isinstance(items, list):
         raise ValidationError("checklist items must be a list")
+    if len(items) > MAX_ITEMS:
+        raise ValidationError(f"checklist exceeds {MAX_ITEMS} items")
     if not isinstance(updates, Mapping):
         raise ValidationError("updates must be a mapping")
-    known = {item.get("id") for item in items if isinstance(item, dict)}
+
+    clean_items: list[dict[str, Any]] = []
+    known: set[str] = set()
+    for index, item in enumerate(items, 1):
+        if not isinstance(item, Mapping):
+            raise ValidationError(f"checklist item {index} must be an object")
+        identifier = _text(item.get("id"), f"checklist item {index} id", max_length=100)
+        if identifier in known:
+            raise ValidationError(f"duplicate checklist item id: {identifier}")
+        known.add(identifier)
+        clean = dict(item)
+        clean["id"] = identifier
+        clean["label"] = _text(
+            item.get("label", ""), f"checklist item {identifier} label",
+            required=False, max_length=MAX_TEXT,
+        )
+        clean["status"] = choice(item.get("status", "pending"), CHECKLIST_STATUSES, "status")
+        clean["notes"] = _text(
+            item.get("notes", ""), f"checklist item {identifier} notes",
+            required=False, max_length=MAX_LONG_TEXT,
+        )
+        clean_items.append(clean)
+
     if set(updates) - known:
         raise ValidationError(f"unknown checklist item(s): {sorted(set(updates) - known)}")
-    result = json.loads(json.dumps(checklist))
-    for item in result["items"]:
-        if item.get("id") not in updates:
+    result = dict(checklist)
+    result["items"] = clean_items
+    for item in clean_items:
+        if item["id"] not in updates:
             continue
         change = updates[item["id"]]
         if isinstance(change, str):
@@ -1437,7 +1511,10 @@ def update_media_checklist(checklist: Any, updates: Any) -> dict[str, Any]:
         if not isinstance(change, Mapping):
             raise ValidationError(f"update for {item['id']} must be a mapping or status string")
         item["status"] = choice(change.get("status", item["status"]), CHECKLIST_STATUSES, "status")
-        item["notes"] = _text(change.get("notes", item.get("notes", "")), "notes", required=False, max_length=MAX_LONG_TEXT)
+        item["notes"] = _text(
+            change.get("notes", item["notes"]), "notes",
+            required=False, max_length=MAX_LONG_TEXT,
+        )
     return result
 
 
@@ -1485,7 +1562,12 @@ class Adapter:
     @classmethod
     def from_dict(cls, value: Any) -> "Adapter":
         return cls(
-            **_object(value, frozenset({"identifier", "kind", "used_for", "notes"}), "Adapter")
+            **_object(
+                value,
+                frozenset({"identifier", "kind", "used_for", "notes"}),
+                "Adapter",
+                required=("identifier", "kind"),
+            )
         )
 
     def to_dict(self) -> dict[str, Any]:
