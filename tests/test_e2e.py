@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 
 from garbage_intel import intel
-from garbage_intel.api import _STATIC_FILES, ROUTES, create_server
+from garbage_intel.api import RequestHandler, _STATIC_FILES, ROUTES, create_server
 from garbage_intel.db import DEFAULT_MODULES
 from garbage_intel.intel import Connector, Finding, register_connector, unregister_connector
 from garbage_intel.store import initialize
@@ -166,6 +166,20 @@ class FrontendContractTests(unittest.TestCase):
         cls.index = (WEB / "index.html").read_text(encoding="utf-8")
         cls.scripts = {path.name: path.read_text(encoding="utf-8") for path in WEB.glob("*.js")}
         cls.app = cls.scripts["app.js"]
+
+    def test_route_catalogue_includes_all_107_w3_routes(self):
+        # Gate rígido do consolidado W5/W7: 190 rotas anteriores + 107 W3.
+        self.assertEqual(len(ROUTES), 297)
+        w3 = [route for route in ROUTES if route[1].pattern.startswith("^/api/w3/")]
+        self.assertEqual(len(w3), 107)
+        self.assertEqual(len({route[2] for route in w3}), 107)
+        self.assertEqual(sum(1 for route in w3 if route[0] == "GET"), 26)
+        self.assertEqual(sum(1 for route in w3 if route[0] == "POST"), 81)
+        # Nenhuma rota expõe pessoas, caminhos ou execução por nome livre.
+        for method, pattern, handler, limit in w3:
+            self.assertNotRegex(pattern.pattern, r"pessoa|people|person|path|exec")
+            self.assertTrue(hasattr(RequestHandler, handler), handler)
+            self.assertGreater(limit, 0)
 
     def test_every_script_is_served_and_exists(self):
         referenced = re.findall(r'<script[^>]+src="/([^"]+)"', self.index)
