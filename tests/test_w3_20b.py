@@ -197,6 +197,19 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(cyclic["blocked"], ["a", "b"])
         self.assertTrue(cyclic["cyclic"])
 
+    def test_g0980_undeclared_dependency_blocks_recovery(self):
+        # A dependency with no declared service can never become ready; its
+        # dependent must stay blocked instead of entering the recovery order.
+        result = build_recovery_order(
+            [
+                {"service": "app", "depends_on": ["db", "MISSING"], "criticality": 5},
+                {"service": "db", "criticality": 4},
+            ]
+        )
+        self.assertEqual(result["order"], ["db"])
+        self.assertEqual(result["blocked"], ["app"])
+        self.assertTrue(result["cyclic"])
+
     def test_g0981_closure_criteria_recorded_at_start(self):
         item = workspace()
         criteria = set_closure_criteria(
@@ -276,6 +289,21 @@ class RetrospectiveTests(unittest.TestCase):
         set_hypothesis_status(item, "h1", "discarded")
         self.assertEqual(item.hypotheses[0].status, "discarded")
         self.assertEqual(item.confirmed_root_cause, "Falha de disco")
+
+    def test_g0984_root_cause_requires_matching_validated_hypothesis(self):
+        # A retrospective plus an evidence ref is not enough: without a
+        # matching hypothesis the "confirmed" cause would be an inference.
+        item = workspace()
+        record_retrospective(item, technical_cause="causa técnica")
+        with self.assertRaises(ValidationError):
+            confirm_root_cause(item, "Causa sem hipótese", "note://x")
+        add_hypothesis(item, "h1", "Causa observada")
+        with self.assertRaises(ValidationError):
+            confirm_root_cause(item, "Causa observada", "note://x")
+        set_hypothesis_status(item, "h1", "validated")
+        confirm_root_cause(item, "Causa observada", "note://x")
+        self.assertEqual(item.confirmed_root_cause, "Causa observada")
+        self.assertEqual(item.root_cause_evidence_ref, "note://x")
 
     def test_g0985_lessons_linked_to_future_tasks(self):
         item = workspace()
@@ -627,6 +655,16 @@ class WorkspaceTests(unittest.TestCase):
         first = opsmod.normalize_playbook_step({"title": "Registrar nota"})
         second = opsmod.normalize_playbook_step({"title": "Registrar nota"})
         self.assertEqual(first["id"], second["id"])
+
+    def test_public_model_names_are_disambiguated(self):
+        # Canonical, module-specific names replace the generic ones that
+        # collided with other W3 modules; the old names must not linger.
+        self.assertTrue(hasattr(opsmod, "ApprovedStatement"))
+        self.assertTrue(hasattr(opsmod, "ServiceDependency"))
+        self.assertFalse(hasattr(opsmod, "Statement"))
+        self.assertFalse(hasattr(opsmod, "Dependency"))
+        for name in ("ApprovedStatement", "ServiceDependency"):
+            self.assertIn(name, opsmod.__all__)
 
     def test_module_is_offline_and_action_free(self):
         source = Path(opsmod.__file__).read_text(encoding="utf-8")

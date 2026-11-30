@@ -759,6 +759,8 @@ class ExportPolicy:
               ) -> tuple[Any, list[dict[str, Any]]]:
         """Return ``(filtered_copy, decisions)``; never mutate ``data``."""
         decisions: list[dict[str, Any]] = []
+        # Internal marker: a whole subtree was denied by a rule on its path.
+        drop = object()
 
         def leaf(value: Any, path: str, name: str, decision: FieldDecision) -> Any:
             entry = decision.as_dict()
@@ -795,31 +797,36 @@ class ExportPolicy:
                 result = mask_device_identifiers(result)
             return result
 
-        def transform(node: Any, path: str) -> Any:
+        def transform(node: Any, path: str, name: str = "") -> Any:
+            # G-1001: a rule may address a container (object or array) by its
+            # exact path or bare field name.  Skipping the decision for
+            # containers let a deny/mask rule be bypassed by wrapping the data
+            # in one more level, so children were emitted unfiltered.
+            decision = self.decision(path) if path else None
+            if decision is not None and decision.action == "deny":
+                leaf(node, path, name, decision)  # audit the refusal
+                return drop
+            if (decision is not None and decision.action != "allow"
+                    and isinstance(node, (Mapping, list, tuple))):
+                return leaf(node, path, name or path, decision)
             if isinstance(node, Mapping):
                 output: dict[str, Any] = {}
                 for key, value in node.items():
-                    name = str(key)
-                    child = f"{path}.{name}" if path else name
-                    if isinstance(value, (Mapping, list, tuple)):
-                        output[key] = transform(value, child)
-                    else:
-                        decision = self.decision(child)
-                        if decision.action == "deny":
-                            decisions.append({**decision.as_dict(), "field": child})
-                            continue
-                        output[key] = leaf(value, child, name, decision)
+                    child_name = str(key)
+                    child = f"{path}.{child_name}" if path else child_name
+                    result = transform(value, child, child_name)
+                    if result is not drop:
+                        output[key] = result
                 return output
             if isinstance(node, (list, tuple)):
                 output_list: list[Any] = []
                 for index, value in enumerate(node):
                     child = f"{path}[{index}]"
-                    if isinstance(value, (Mapping, list, tuple)):
-                        output_list.append(transform(value, child))
-                    else:
-                        output_list.append(leaf(value, child, path, self.decision(child)))
+                    result = transform(value, child, name)
+                    output_list.append(REMOVED_MASK if result is drop else result)
                 return output_list
-            return leaf(node, path or "value", "", self.decision(path or "value"))
+            return leaf(node, path or "value", name,
+                        decision if decision is not None else self.decision(path or "value"))
 
         return transform(data, ""), decisions
 
@@ -1014,12 +1021,26 @@ class ReviewRegistry:
 
     def assert_export_allowed(self, package: Any, *, case_id: object = "",
                               report: Mapping[str, Any] | None = None) -> None:
-        """Raise :class:`ReviewRequiredError` if a sensitive export is unsigned."""
-        review = dict(report) if report is not None else personal_data_report(
-            package, case_id=case_id)
-        if not review.get("review_required", False):
+        """Raise :class:`ReviewRequiredError` if a sensitive export is unsigned.
+
+        G-1007: a caller-supplied report is advisory only.  Its fingerprint
+        must match the package at hand, and neither it nor its
+        ``review_required`` flag may silence a review that the package itself
+        requires.  Otherwise a stale or hand-written report would bypass the
+        approval gate.
+        """
+        computed = personal_data_report(package, case_id=case_id)
+        if report is not None:
+            supplied = str(report.get("fingerprint") or "")
+            if supplied and supplied != computed["fingerprint"]:
+                raise ReviewRequiredError("relatório não corresponde ao pacote apresentado")
+            needs_review = (bool(computed["review_required"])
+                            or bool(report.get("review_required", False)))
+        else:
+            needs_review = bool(computed["review_required"])
+        if not needs_review:
             return
-        fingerprint = str(review.get("fingerprint") or package_fingerprint(package))
+        fingerprint = computed["fingerprint"]
         case = _text(case_id, "case_id", limit=MAX_ID_CHARS, required=False)
         with self._lock:
             allowed = any(record.fingerprint == fingerprint and record.case_id == case
@@ -1169,6 +1190,9 @@ class ConnectorControl:
         self.labels = labels or LabelRegistry(self.classifications)
         self._switches: dict[tuple[str, str], bool] = {}
         self._off: set[str] = set()
+        # G-1014: a connector explicitly re-enabled after disable_all() is an
+        # exception to that wildcard switch.  Per-connector enable wins.
+        self._on: dict[str, set[str]] = {}
         self._lock = threading.RLock()
 
     def disable(self, investigation_id: object, connector_id: object = "*") -> None:
@@ -1176,21 +1200,28 @@ class ConnectorControl:
         connector = _connector_id(connector_id)
         with self._lock:
             self._switches[(case, connector)] = False
+            if connector != "*":
+                self._on.get(case, set()).discard(connector)
 
     def enable(self, investigation_id: object, connector_id: object = "*") -> None:
         case = _identifier(investigation_id, "investigation_id")
         connector = _connector_id(connector_id)
         with self._lock:
             self._switches[(case, connector)] = True
+            if connector != "*" and case in self._off:
+                self._on.setdefault(case, set()).add(connector)
 
     def disable_all(self, investigation_id: object) -> None:
+        case = _identifier(investigation_id, "investigation_id")
         with self._lock:
-            self._off.add(_identifier(investigation_id, "investigation_id"))
+            self._off.add(case)
+            self._on.pop(case, None)
 
     def enable_all(self, investigation_id: object) -> None:
         case = _identifier(investigation_id, "investigation_id")
         with self._lock:
             self._off.discard(case)
+            self._on.pop(case, None)
             for key in [key for key in self._switches if key[0] == case]:
                 del self._switches[key]
 
@@ -1198,7 +1229,7 @@ class ConnectorControl:
         case = _identifier(investigation_id, "investigation_id")
         connector = _connector_id(connector_id)
         with self._lock:
-            if case in self._off:
+            if case in self._off and connector not in self._on.get(case, ()):
                 return False
             if (case, connector) in self._switches:
                 return self._switches[(case, connector)]
@@ -1233,6 +1264,10 @@ class ConnectorControl:
         with self._lock:
             return {
                 "disabled_investigations": sorted(self._off),
+                "re_enabled_connectors": {
+                    case: sorted(connectors) for case, connectors in sorted(self._on.items())
+                    if connectors
+                },
                 "switches": [
                     {"investigation_id": case, "connector_id": connector, "enabled": enabled}
                     for (case, connector), enabled in sorted(self._switches.items())
@@ -1963,6 +1998,8 @@ def prune_expired_cache(
     ``entries`` maps an opaque cache key to a small mapping containing at least
     ``data_type`` and ``created_at`` and optionally ``purpose``. The function
     never mutates the mapping; the caller decides how to delete the keys.
+    When ``limit`` truncates the returned keys, ``truncated`` is set and
+    ``expired_digest`` still covers every expired entry, not just the subset.
     """
     policy = policy or CacheExpiryPolicy()
     limit = _positive_int(limit, "limit", minimum=1, maximum=100_000)
@@ -1971,7 +2008,6 @@ def prune_expired_cache(
     moment = now or _now()
     kept: list[str] = []
     expired: dict[str, Mapping[str, Any]] = {}
-    truncated = False
     for key, entry in entries.items():
         label = _text__w3_21b(key, "cache key", limit=200)
         if not isinstance(entry, Mapping) or "data_type" not in entry or "created_at" not in entry:
@@ -1979,16 +2015,14 @@ def prune_expired_cache(
         if policy.is_expired(
             entry["created_at"], entry["data_type"], entry.get("purpose"), now=moment
         ):
-            if len(expired) < limit:
-                expired[label] = entry
-            else:
-                truncated = True
+            expired[label] = entry
         else:
             kept.append(label)
+    truncated = len(expired) > limit
     return CachePruneResult(
         evaluated=len(entries),
         kept=tuple(sorted(kept)),
-        expired=tuple(sorted(expired)),
+        expired=tuple(sorted(expired)[:limit]),
         expired_digest=_digest(expired),
         truncated=truncated,
         generated_at=_stamp(moment),
@@ -2212,7 +2246,11 @@ def retention_summary(
     *,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Counts by kind plus overdue/critical totals (G-1023/G-1024)."""
+    """Counts by kind plus overdue/critical totals (G-1023/G-1024).
+
+    The totals cover every record; they are not capped by the ``limit`` of
+    :func:`retention_alerts`, which only bounds the returned alert list.
+    """
     policy = policy or DataRetentionPolicy()
     moment = now or _now()
     records = list(records)
@@ -2227,11 +2265,13 @@ def retention_summary(
         record = _retention_record(raw)
         result["kinds"][record.kind] += 1
         result["total"] += 1
-        if moment >= policy.deadline_for(record.kind, record.created_at):
-            result["overdue"] += 1
-    result["critical"] = sum(
-        1 for alert in retention_alerts(records, policy, now=moment) if alert.severity == "critical"
-    )
+        deadline = policy.deadline_for(record.kind, record.created_at)
+        if moment < deadline:
+            continue
+        result["overdue"] += 1
+        days = max(0, int((moment - deadline).total_seconds() // 86_400))
+        if days >= max(1, policy.days_for(record.kind)):
+            result["critical"] += 1
     return result
 
 
@@ -2389,7 +2429,7 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str], str | None], ...] = (
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), None),
     (
         "vendor_token",
-        re.compile(r"\b(?:sk|ghp|gho|glpat|xoxb|xoxp)-[A-Za-z0-9_-]{16,}\b"),
+        re.compile(r"\b(?:sk|ghp|gho|glpat|xoxb|xoxp)[-_][A-Za-z0-9_-]{16,}\b"),
         None,
     ),
     (
@@ -2898,7 +2938,11 @@ class LocalKeyVault:
     # -- credential operations ---------------------------------------------
 
     def set_key(self, provider: object, value: object, *, note: object = "") -> CredentialMetadata:
-        """Store or replace a key. The returned metadata never includes it."""
+        """Store or replace a key. The returned metadata never includes it.
+
+        Replacing a value keeps the creation date and the rotation history
+        (G-1033); use :meth:`rotate_key` to record an assisted rotation.
+        """
         target = _provider_id(provider)
         secret = _secret_value(value)
         safe_note = _text__w3_21b(note, "note", limit=240, required=False)
@@ -2915,9 +2959,9 @@ class LocalKeyVault:
                 "created_at": previous.get("created_at", stamp),
                 "updated_at": stamp,
                 "fingerprint": hashlib.sha256(secret.encode("utf-8")).hexdigest()[:16],
-                "rotation_count": 0,
-                "rotated_at": None,
-                "previous_fingerprint": None,
+                "rotation_count": int(previous.get("rotation_count", 0)),
+                "rotated_at": previous.get("rotated_at"),
+                "previous_fingerprint": previous.get("previous_fingerprint"),
                 "note": safe_note,
             }
             self._save(data)
@@ -3021,7 +3065,60 @@ class LocalKeyVault:
                 digest=_digest(proof),
             )
 
-__all__ = ["DataRetentionPolicy", "RetentionPolicy",
+__all__ = [
+    'DataRetentionPolicy',
+    'RetentionPolicy',
+    'ACTIONS',
+    'CATALOGUE_IDS',
+    'CaseTokenizer',
+    'ClassificationCategory',
+    'ClassificationLabel',
+    'ClassificationRegistry',
+    'ConnectorControl',
+    'ConnectorDisabledError',
+    'DEVICE_ID_MASK',
+    'DomainAllowlist',
+    'DomainNotAllowedError',
+    'ExportPolicy',
+    'FieldDecision',
+    'FieldRule',
+    'GovernanceEngine',
+    'GovernanceError',
+    'ImpactAssessment',
+    'ImpactLedger',
+    'INTERNAL_IP_MASK',
+    'LabelRegistry',
+    'PersonalDataFinding',
+    'PreviewField',
+    'PrivacyPolicyLedger',
+    'PrivacyPolicySnapshot',
+    'ProcessingPurpose',
+    'PurposeLedger',
+    'REMOVED_MASK',
+    'RestrictedDataError',
+    'ReviewRecord',
+    'ReviewRegistry',
+    'ReviewRequiredError',
+    'SECRET_MASK',
+    'TOKEN_PREFIX',
+    'VALUE_MASK',
+    'apply_report_classification',
+    'assess_connector_impact',
+    'build_payload_preview',
+    'classify_item',
+    'derive_classification',
+    'detect_category',
+    'is_device_field',
+    'is_secret_field',
+    'mask_device_identifiers',
+    'mask_internal_ips',
+    'mask_internal_ips_in',
+    'mask_sensitive_text',
+    'normalize_host',
+    'package_fingerprint',
+    'personal_data_report',
+    'pseudonymize',
+    'scan_personal_data',
     'CacheExpiryPolicy',
     'CachePruneResult',
     'CleanupReport',
@@ -3031,6 +3128,7 @@ __all__ = ["DataRetentionPolicy", "RetentionPolicy",
     'InventoryReport',
     'InventorySection',
     'LocalKeyVault',
+    'RetentionPolicy',
     'RotationResult',
     'SecretFinding',
     'VaultAuthError',

@@ -382,8 +382,9 @@ def export_hunt_records(
         "note": _text(note, "note"),
         "raw_payload_filtered": True,
     }
-    # MAX_RESULT_BYTES also bounds *exports*: the documented 1 MiB cap used to
-    # apply only to parser/replay results, so a 2+ MiB export was emitted.
+    # The documented 1 MiB cap applies to every serialized result, not only to
+    # parser/replay output. MAX_RESULT_BYTES also bounds *exports*: without this
+    # check a large non-identifier field produced an unreadable 2+ MiB export.
     size = len(
         json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     )
@@ -858,8 +859,9 @@ class VersionedQuery:
         if not isinstance(payload, dict) or payload.get("version") != VERSION:
             raise WorkbenchError("unsupported query history version")
         raw_versions = payload.get("versions")
-        if not isinstance(raw_versions, list) or not raw_versions:
-            raise WorkbenchError("query history must contain at least one version")
+        if not isinstance(raw_versions, list):
+            raise WorkbenchError("query history versions must be a list")
+        # W10-GAP-19C: an empty history is a legitimate just-created store.
         versions: list[QueryVersion] = []
         for index, item in enumerate(raw_versions, 1):
             if not isinstance(item, dict):
@@ -1011,8 +1013,9 @@ def replay_on_fixture(
         else (recorded.fixture_digest or fixture.sha256)
     )
     if expected_digest is None and not recorded.fixture_digest:
-        # The version is immutable, but the store is not: persist the digest
-        # the first replay actually saw so it cannot be recalculated later.
+        # The version object is immutable, but the store is not: pin the bytes
+        # actually seen on the first replay so a later, different fixture can
+        # never be accepted by recalculating the expectation from itself.
         pinned = QueryVersion(
             recorded.query_id,
             recorded.version,
@@ -1279,8 +1282,9 @@ class HuntIndex:
         if not isinstance(payload, dict) or payload.get("version") != VERSION:
             raise WorkbenchError("unsupported hunt index version")
         raw_entries = payload.get("entries")
-        if not isinstance(raw_entries, list) or not raw_entries:
-            raise WorkbenchError("hunt index must contain at least one entry")
+        if not isinstance(raw_entries, list):
+            raise WorkbenchError("hunt index entries must be a list")
+        # W10-GAP-19C: an empty index is a legitimate persisted state.
         entries: list[HuntIndexEntry] = []
         for index, item in enumerate(raw_entries):
             if not isinstance(item, dict):
@@ -1343,9 +1347,11 @@ def index_from_templates() -> HuntIndex:
     return index
 
 
+HuntEvent = WorkbenchEvent  # compat alias for the pre-disambiguation name
+
 __all__ = [
     "VERSION", "WEEKDAYS", "HOURS", "DEFAULT_HIDDEN_FIELDS", "WorkbenchError",
-    "WorkbenchEvent", "HeatCell", "Heatmap", "build_heatmap",
+    "WorkbenchEvent", "HuntEvent", "HeatCell", "Heatmap", "build_heatmap",
     "DayComparison", "DayComparisonReport", "compare_equivalent_days",
     "ExportPolicy", "apply_export_policy", "export_hunt_records",
     "AggregateRow", "AggregateExport", "aggregate_export",

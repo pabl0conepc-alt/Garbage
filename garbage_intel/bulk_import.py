@@ -191,7 +191,7 @@ def iter_jsonl(
     skip_blank_lines: bool = True,
     start_offset: int = 0,
 ) -> Iterator[Any]:
-    """Stream one decoded JSON value per line from a local JSONL file.
+    """Stream one decoded JSON value per line from a local JSONL file (G-1051).
 
     Line numbers in errors are counted from ``start_offset``. The final line
     is accepted even without a trailing newline; ``IncrementalReader`` is
@@ -367,7 +367,7 @@ def read_parquet_metadata(
     *,
     max_footer_bytes: int = DEFAULT_MAX_FOOTER_BYTES,
 ) -> dict[str, Any]:
-    """Read only the Parquet footer and return its minimal metadata.
+    """Read only the Parquet footer and return its minimal metadata (G-1052).
 
     The file is checked for the leading and trailing ``PAR1`` magic. The
     footer is the Thrift-compact ``FileMetaData`` structure, whose length is
@@ -470,7 +470,7 @@ def read_parquet_metadata(
 
 @dataclass
 class ReaderState:
-    """Local checkpoint for one tracked file."""
+    """Local checkpoint for one tracked file (G-1053)."""
 
     uuid: str
     identity: list[int]
@@ -482,7 +482,7 @@ class ReaderState:
 
 
 class IncrementalReader:
-    """Return only the records appended since the previous read.
+    """Return only the records appended since the previous read (G-1053).
 
     The checkpoint is a local JSON file (or memory only when ``state_path``
     is omitted). It stores a per-file UUID, device/inode identity, byte

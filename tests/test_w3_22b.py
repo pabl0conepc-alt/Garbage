@@ -493,5 +493,87 @@ class ParserContractTests(unittest.TestCase):
         self.assertIn("# demo v1.2", combined)
 
 
+class GapClosureTests(unittest.TestCase):
+    """Regression tests for the gaps closed in w10-w3-22b."""
+
+    def test_cte_writes_are_rejected_by_sql_console(self):
+        for sql in (
+            "WITH x AS (SELECT 1) INSERT INTO events VALUES (1)",
+            "WITH x AS (SELECT 1) UPDATE events SET id = 1",
+            "WITH x AS (SELECT 1) DELETE FROM events",
+            "WITH x AS (SELECT 1) REPLACE INTO events VALUES (1)",
+        ):
+            with self.subTest(sql=sql):
+                self.assertFalse(dw.classify_sql(sql).allowed)
+                self.assertIn("mutation_blocked", dw.classify_sql(sql).reasons)
+        self.assertTrue(dw.classify_sql("WITH x AS (SELECT 1) SELECT * FROM x").allowed)
+        self.assertTrue(dw.classify_sql("SELECT update_time FROM events WHERE kind = 'insert'").allowed)
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "copy.sqlite3"
+            connection = sqlite3.connect(database)
+            connection.execute("CREATE TABLE events (id INTEGER)")
+            connection.commit()
+            connection.close()
+            registry = dw.DatasetRegistry(allow_root=directory)
+            registry.register("events", database)
+            store = dw.SavedQueryStore(registry)
+            with self.assertRaises(ValueError):
+                store.save("cte", "WITH x AS (SELECT 1) INSERT INTO events VALUES (1)", "events")
+
+    def test_naive_record_timestamps_honour_explicit_timezone(self):
+        naive = [{"t": "2024-01-02T12:00:00"}]  # 15:00Z when read as -03:00
+        window = {"start": "2024-01-02T14:00:00Z", "end": "2024-01-02T16:00:00Z"}
+        shifted = dw.filter_by_time(naive, "t", tz="-03:00", **window)
+        self.assertEqual(shifted["kept_count"], 1)
+        aware = [{"t": "2024-01-02T12:00:00-03:00"}]
+        self.assertEqual(dw.filter_by_time(aware, "t", tz="-03:00", **window)["kept_count"], 1)
+        utc = dw.filter_by_time(
+            naive, "t", tz="UTC",
+            start="2024-01-02T11:00:00Z", end="2024-01-02T13:00:00Z",
+        )
+        self.assertEqual(utc["kept_count"], 1)
+
+    def test_inequality_on_multivalued_field_is_negated_equality(self):
+        records = [{"tags": [1, 2]}, {"tags": [3]}]
+        self.assertEqual(
+            [item["index"] for item in dw.run_event_query(records, "tags != 1")["matches"]],
+            [1],
+        )
+        self.assertEqual(
+            [item["index"] for item in dw.run_event_query(records, "tags = 1")["matches"]],
+            [0],
+        )
+
+    def test_quality_missing_counts_records_not_values(self):
+        records = [{"a": [{"v": 1}, {"v": 2}, {"v": 3}]}, {"b": 1}]
+        report = dw.dataset_quality(records, fields=["a.v", "b"])
+        field = next(item for item in report["fields"] if item["field"] == "a.v")
+        self.assertEqual(field["present"], 1)
+        self.assertEqual(field["value_count"], 3)
+        self.assertEqual(field["missing"], 1)
+        self.assertGreaterEqual(field["missing"], 0)
+
+    def test_resumed_batches_keep_unique_numbers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "progress.json"
+            runner = dw.BatchRunner(path, parser_name="demo", batch_size=2)
+            runner.run([1, 2, 3, 4], lambda chunk: chunk)
+            runner.run([1, 2, 3, 4, 5, 6], lambda chunk: chunk)
+            batches = json.loads(path.read_text(encoding="utf-8"))["batches"]
+            self.assertEqual([batch["batch"] for batch in batches], [0, 1, 2])
+            self.assertEqual([batch["start"] for batch in batches], [0, 2, 4])
+
+    def test_regex_uses_flags_and_fails_closed_on_unsupported_syntax(self):
+        self.assertTrue(dw.regex_search("a\nb", "^b", flags="m")["matched"])
+        self.assertFalse(dw.regex_search("a\nb", "^b")["matched"])
+        unsupported = dw.regex_search("ab", "ab", flags="x")
+        self.assertTrue(unsupported["limited"])
+        self.assertEqual(unsupported["reason"], "unsupported_flag")
+        backref = dw.regex_search("11", r"(\d)\1")
+        self.assertTrue(backref["limited"])
+        self.assertEqual(backref["reason"], "pattern_limit")
+        self.assertTrue(dw.regex_search("CVE-2024-1234", r"CVE-\d{4}-\d+")["matched"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -317,7 +317,7 @@ def _read_jsonl(path: Path, *, limit: int | None = None) -> Iterator[dict[str, A
 
 
 def canonical_json(value: Any) -> str:
-    """Return a deterministic JSON text for a JSON-compatible value."""
+    """Return a deterministic JSON text for a JSON-compatible value. (G-1075)"""
     try:
         return json.dumps(
             value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
@@ -327,18 +327,19 @@ def canonical_json(value: Any) -> str:
 
 
 def canonical_hash(value: Any) -> str:
-    """SHA-256 of :func:`canonical_json`; never mutates or stores the input."""
+    """SHA-256 of :func:`canonical_json`; never mutates or stores the input. (G-1075)"""
     return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
 
 
 def stable_batch_id(manifest: Mapping[str, Any]) -> str:
-    """Stable ingest-batch identifier derived only from a source manifest."""
+    """Stable ingest-batch identifier derived only from a source manifest. (G-1066)"""
     if not isinstance(manifest, Mapping) or not manifest:
         raise IngestError("manifest must be a non-empty mapping")
     return canonical_hash(dict(manifest))
 
 
 def parse_semver(value: Any, label: str = "version") -> tuple[int, int, int]:
+    """Parse a strict MAJOR.MINOR.PATCH version used by schemas/mappings (G-1056)."""
     text = _text(value, label, 64)
     match = _SEMVER.fullmatch(text)
     if match is None:
@@ -356,7 +357,7 @@ def _semver_sort(value: str) -> tuple[int, int, int]:
 
 @dataclass(frozen=True)
 class Violation:
-    """One validation failure with a JSON path and a stable reason code."""
+    """One validation failure with a JSON path and a stable reason code. (G-1057)"""
 
     path: str
     code: str
@@ -385,7 +386,7 @@ def _json_kind(value: Any) -> str:
 
 
 def validate_schema_document(schema: Any, *, _depth: int = 0) -> None:
-    """Reject unsupported or malformed JSON Schema documents early."""
+    """Reject unsupported or malformed JSON Schema documents early. (G-1056)"""
     if _depth > MAX_SCHEMA_DEPTH:
         raise SchemaError("schema document is nested too deeply")
     if not isinstance(schema, dict):
@@ -615,7 +616,7 @@ def _validate_node(
 def validate_json_schema(
     value: Any, schema: Mapping[str, Any], *, max_violations: int = DEFAULT_MAX_VIOLATIONS
 ) -> list[Violation]:
-    """Validate ``value`` against a bounded JSON Schema subset.
+    """Validate ``value`` against a bounded JSON Schema subset. (G-1057)
 
     Supported keywords: type, required, properties, items, additionalProperties,
     enum, const, numeric bounds, string bounds, pattern, format (date,
@@ -638,7 +639,7 @@ def validate_json_schema(
 
 @dataclass(frozen=True)
 class SchemaDefinition:
-    """An input schema identified by name and semantic version."""
+    """An input schema identified by name and semantic version. (G-1056)"""
 
     name: str
     version: str
@@ -698,7 +699,7 @@ class SchemaDefinition:
 
 
 class SchemaCatalog:
-    """Local, JSON-backed catalogue of versioned input schemas."""
+    """Local, JSON-backed catalogue of versioned input schemas. (G-1056)"""
 
     def __init__(self, state_path: str | Path | None = None) -> None:
         self.state_path = _path(state_path, "state_path") if state_path is not None else None
@@ -802,7 +803,7 @@ class SchemaCatalog:
 
 @dataclass(frozen=True)
 class EncodingInfo:
-    """Encoding chosen for one source, with the reason and confidence."""
+    """Encoding chosen for one source, with the reason and confidence. (G-1054)"""
 
     encoding: str
     source: str
@@ -882,7 +883,7 @@ def decode_bytes(raw: bytes, info: EncodingInfo) -> tuple[str, int, bytes | None
 
 @dataclass(frozen=True)
 class DecodedLine:
-    """One physical source line, decoded, with its byte-level location."""
+    """One physical source line, decoded, with its byte-level location. (G-1055)"""
 
     number: int
     offset: int
@@ -958,7 +959,7 @@ def iter_decoded_lines(
     max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
     line_number_base: int = 0,
 ) -> Iterator[DecodedLine]:
-    """Stream decoded physical lines without decoding the whole file at once.
+    """Stream decoded physical lines without decoding the whole file at once. (G-1055)
 
     Line splitting uses the *encoded* newline token, so UTF-16/UTF-32 files
     without a BOM stay aligned. The read buffer is bounded by the byte budget.
@@ -1016,7 +1017,7 @@ def decoded_line(
     number: int = 1,
     offset: int = 0,
 ) -> DecodedLine:
-    """Decode one in-memory fragment, used when reprocessing quarantined rows."""
+    """Decode one in-memory fragment, used when reprocessing quarantined rows. (G-1055)"""
     info = (
         encoding
         if isinstance(encoding, EncodingInfo)
@@ -1033,7 +1034,7 @@ def detect_format(
     *,
     sample_bytes: int = DEFAULT_SAMPLE_BYTES,
 ) -> str:
-    """Return ``"jsonl"`` or ``"csv"`` from a suffix or a bounded sample."""
+    """Return ``"jsonl"`` or ``"csv"`` from a suffix or a bounded sample. (G-1054)"""
     target = _path(path, "path")
     suffix = target.suffix.lower()
     if suffix in {".jsonl", ".ndjson", ".jsonlines"}:
@@ -1049,7 +1050,7 @@ def detect_format(
 
 @dataclass(frozen=True)
 class CsvHeader:
-    """First CSV record, its duplicates and the byte offset after it."""
+    """First CSV record, its duplicates and the byte offset after it. (G-1059)"""
 
     headers: tuple[str, ...]
     duplicates: dict[str, int]
@@ -1103,13 +1104,13 @@ def read_csv_header(
 
 
 def positional_key(name: str, index: int) -> str:
-    """External key used to map one occurrence of a duplicated header."""
+    """External key used to map one occurrence of a duplicated header. (G-1059)"""
     return f"{_text(name, 'name', MAX_FIELD_NAME_CHARS)}[{_bounded_int(index, 'index', 0, 100000)}]"
 
 
 @dataclass(frozen=True)
 class ColumnMapping:
-    """Saved mapping from external column names to internal schema fields."""
+    """Saved mapping from external column names to internal schema fields. (G-1060)"""
 
     name: str
     schema_name: str
@@ -1175,7 +1176,7 @@ class ColumnMapping:
 
 
 def identity_mapping(schema: SchemaDefinition) -> ColumnMapping:
-    """Mapping that uses the schema's own field names as external names."""
+    """Mapping that uses the schema's own field names as external names. (G-1060)"""
     return ColumnMapping(
         name="identity",
         schema_name=schema.name,
@@ -1221,7 +1222,7 @@ def resolve_mapping(
 
 @dataclass(frozen=True)
 class MappingResult:
-    """Internal fields, discarded fields and validation reasons for a record."""
+    """Internal fields, discarded fields and validation reasons for a record. (G-1058)"""
 
     data: dict[str, Any]
     unknown: list[tuple[str, Any]]
@@ -1308,7 +1309,7 @@ def map_record(
     mapping: ColumnMapping,
     schema: SchemaDefinition,
 ) -> MappingResult:
-    """Apply a saved mapping and per-column rules, including nullability."""
+    """Apply a saved mapping and per-column rules, including nullability. (G-1058)"""
     if not isinstance(mapping, ColumnMapping) or not isinstance(schema, SchemaDefinition):
         raise MappingError("mapping and schema are required")
     data: dict[str, Any] = {}
@@ -1478,7 +1479,7 @@ class MappingStore:
 
 @dataclass(frozen=True)
 class Transform:
-    """A pure, versioned function applied to string fields."""
+    """A pure, versioned function applied to string fields. (G-1074)"""
 
     name: str
     version: str
@@ -1514,7 +1515,7 @@ BUILTIN_TRANSFORMS = (
 
 
 class TransformRegistry:
-    """Named, versioned transforms with deterministic application order."""
+    """Named, versioned transforms with deterministic application order. (G-1074)"""
 
     def __init__(self, transforms: Sequence[Transform] | None = None) -> None:
         self._transforms: dict[str, dict[str, Transform]] = {}
@@ -1613,7 +1614,7 @@ def compare_transforms(
 
 @dataclass(frozen=True)
 class RawFragment:
-    """Byte-level reference to the source fragment behind a record."""
+    """Byte-level reference to the source fragment behind a record. (G-1055, G-1068)"""
 
     first_line: int
     last_line: int
@@ -1682,7 +1683,7 @@ class RawFragment:
 
 
 class RawFragmentStore:
-    """Append-only local copies of raw bytes that need preservation."""
+    """Append-only local copies of raw bytes that need preservation. (G-1055, G-1068)"""
 
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = _path(path, "path") if path is not None else None
@@ -1747,7 +1748,7 @@ class UnknownStore:
 
 @dataclass(frozen=True)
 class RecordCandidate:
-    """One parsed (or unparsable) record with its raw fragment."""
+    """One parsed (or unparsable) record with its raw fragment. (G-1055)"""
 
     fragment: RawFragment
     value: Any
@@ -1789,7 +1790,7 @@ def iter_raw_records(
     line_number_base: int = 0,
     max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
 ) -> Iterator[RecordCandidate]:
-    """Yield records from a local JSONL or CSV file, with raw byte references."""
+    """Yield records from a local JSONL or CSV file, with raw byte references. (G-1055)"""
     if fmt not in ("jsonl", "csv"):
         raise IngestError(f"unsupported format {fmt!r}")
     sep = _delimiter(delimiter)
@@ -1859,7 +1860,7 @@ def _preview_value(value: Any, limit: int) -> str:
 
 @dataclass(frozen=True)
 class Preview:
-    """Bounded sample of a dataset, produced without writing anything."""
+    """Bounded sample of a dataset, produced without writing anything. (G-1061)"""
 
     path: str
     format: str
@@ -1976,7 +1977,7 @@ def preview_dataset(
 
 @dataclass(frozen=True)
 class PreflightReport:
-    """Result of validating a whole source before any import begins."""
+    """Result of validating a whole source before any import begins. (G-1057)"""
 
     format: str
     encoding: EncodingInfo
@@ -2067,7 +2068,7 @@ def preflight_dataset(
 
 @dataclass(frozen=True)
 class QuarantineEntry:
-    """A rejected record with enough local information to reprocess it."""
+    """A rejected record with enough local information to reprocess it. (G-1071)"""
 
     batch_id: str
     line: int
@@ -2117,7 +2118,7 @@ class QuarantineEntry:
 
 
 class Quarantine:
-    """Append-only local quarantine queue with an inspection helper."""
+    """Append-only local quarantine queue with an inspection helper. (G-1071)"""
 
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = _path(path, "path") if path is not None else None
@@ -2179,13 +2180,13 @@ def inspect_quarantine(
     path: str | Path, *, code: str | None = None, line: int | None = None,
     limit: int = DEFAULT_QUARANTINE_LIMIT,
 ) -> list[dict[str, Any]]:
-    """Convenience wrapper for :meth:`Quarantine.inspect` on a local file."""
+    """Convenience wrapper for :meth:`Quarantine.inspect` on a local file. (G-1072)"""
     return Quarantine(path).inspect(code=code, line=line, limit=limit)
 
 
 @dataclass(frozen=True)
 class NormalizedRecord:
-    """Normalized data plus provenance, raw reference and canonical hash."""
+    """Normalized data plus provenance, raw reference and canonical hash. (G-1067, G-1068, G-1069, G-1070)"""
 
     data: dict[str, Any]
     provenance: dict[str, dict[str, Any]]
@@ -2307,6 +2308,10 @@ def reprocess_quarantine(
     queue = Quarantine(path)
     chosen = registry or TransformRegistry()
     selected = queue.entries() if force else queue.affected(mapping, schema)
+    selected_ids = {
+        (entry.batch_id, entry.line, entry.offset, entry.digest)
+        for entry in selected
+    }
     selected_lines = {entry.line for entry in selected}
     accepted_records: list[NormalizedRecord] = []
     rejected_entries: list[QuarantineEntry] = []
@@ -2360,7 +2365,7 @@ def reprocess_quarantine(
         newly_rejected.append(entry.line)
     remaining = [
         entry for entry in queue.entries()
-        if entry.line not in selected_lines
+        if (entry.batch_id, entry.line, entry.offset, entry.digest) not in selected_ids
     ] + rejected_entries
     if output_path is not None:
         Quarantine(output_path).replace_entries(remaining)
@@ -2425,7 +2430,7 @@ def write_error_report(path: str | Path, entries: Sequence[Mapping[str, Any]]) -
 
 
 class ImportPipeline:
-    """Local ingestion engine with restartable, idempotent batches.
+    """Local ingestion engine with restartable, idempotent batches. (G-1062, G-1064, G-1065)
 
     All artifacts are explicit local paths passed to the constructor. When a
     path is omitted the corresponding state stays in memory only, so the same
@@ -2499,7 +2504,7 @@ class ImportPipeline:
         )
 
     def snapshot(self, source_id: str) -> dict[str, Any] | None:
-        """Return a copy of the checkpoint for one source, if present."""
+        """Return a copy of the checkpoint for one source, if present. (G-1064)"""
         job = self._state.get(_field_name(source_id, "source_id"))
         return json.loads(canonical_json(job)) if job is not None else None
 
@@ -2582,7 +2587,7 @@ class ImportPipeline:
         max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
         keep_raw: bool = False,
     ) -> ImportReport:
-        """Import a local source with confirmed batches and deduplication."""
+        """Import a local source with confirmed batches and deduplication. (G-1062, G-1064, G-1065)"""
         if not isinstance(schema, SchemaDefinition):
             raise SchemaError("schema must be a SchemaDefinition")
         name = _field_name(source_id, "source_id")

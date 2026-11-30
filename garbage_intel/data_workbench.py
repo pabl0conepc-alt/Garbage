@@ -79,6 +79,13 @@ _SQL_NUMBER_WORDS = frozenset({"and", "or", "not", "in", "like", "between", "is"
 # ---------------------------------------------------------------------------
 
 
+_MUTATION_KEYWORDS = frozenset(
+    {
+        "insert", "update", "delete", "replace", "create", "drop", "alter",
+        "attach", "detach", "vacuum", "reindex", "analyze",
+    }
+)
+
 def _utc_now() -> str:
     return datetime.now(_UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -667,6 +674,7 @@ def filter_by_time(
 
     items = _records(records)
     start_dt, end_dt = parse_time_range(start, end, tz=tz)
+    zone = resolve_timezone(tz)
     limit = len(items) if limit is None else _bounded_int(limit, "limit", 0, 100_000)
     kept: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -682,7 +690,7 @@ def filter_by_time(
             skipped.append({"index": index, "reason": "missing_field"})
             continue
         try:
-            stamps = [parse_timestamp(value, start_dt.tzinfo) for value in values]
+            stamps = [parse_timestamp(value, zone) for value in values]
         except ValueError:
             skipped.append({"index": index, "reason": "invalid_timestamp"})
             continue
@@ -984,9 +992,15 @@ def classify_sql(sql: str) -> SqlSafety:
             reasons=("exactly_one_statement_required",),
         )
     statement = statements[0]
+    masked_statement = _mask_sql(statement)
     match = re.match(r"([A-Za-z_]+)", statement)
     keyword = match.group(1).upper() if match else ""
     reasons: list[str] = []
+    # A leading SELECT/WITH is not enough: SQLite allows CTEs to introduce a
+    # write (e.g. ``WITH x AS (...) INSERT INTO ...``), which an EXPLAIN on an
+    # empty scratch database does not always expose to the authorizer.
+    if any(re.search(rf"\b{word}\b", masked_statement, re.IGNORECASE) for word in _MUTATION_KEYWORDS):
+        reasons.append("mutation_blocked")
     if keyword not in {"SELECT", "WITH", "VALUES", "PRAGMA", "EXPLAIN"}:
         reasons.append(f"statement_type_not_allowed:{keyword or 'empty'}")
     if keyword == "PRAGMA" and not re.match(
@@ -1016,8 +1030,6 @@ def classify_sql(sql: str) -> SqlSafety:
     finally:
         connection.set_authorizer(None)
         connection.close()
-    if keyword in {"INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "ATTACH", "DETACH", "REPLACE", "VACUUM", "REINDEX", "ANALYZE"}:
-        reasons.append("mutation_blocked")
     return SqlSafety(
         not reasons,
         statement,
@@ -1761,6 +1773,7 @@ class _RegexParser:
         self.index = 0
         self.ignore_case = "i" in flags
         self.dotall = "s" in flags
+        self.multiline = "m" in flags
         self.escape_map = {
             "n": "\n",
             "t": "\t",
@@ -1869,6 +1882,10 @@ class _RegexParser:
             return ("assert", "word")
         if char == "B":
             return ("assert", "not_word")
+        if char.isalpha() or char.isdigit():
+            # Unknown escapes (e.g. backreferences) must fail closed, not
+            # silently match the bare character.
+            raise RegexLimit("pattern", self.index - 1, len(self.pattern))
         return ("char", _char_pred(char, ignore_case=self.ignore_case))
 
     def character_class(self) -> tuple:
@@ -1892,6 +1909,8 @@ class _RegexParser:
                     predicates.append(_class_pred(char))
                 elif char in self.escape_map:
                     predicates.append(_char_pred(self.escape_map[char]))
+                elif char.isalpha() or char.isdigit():
+                    raise RegexLimit("pattern", self.index - 1, len(self.pattern))
                 else:
                     predicates.append(_char_pred(char, ignore_case=self.ignore_case))
             else:
@@ -2002,6 +2021,7 @@ def _bounded_match(
     *,
     full: bool,
     budget: int,
+    multiline: bool = False,
 ) -> tuple[bool | None, int, int]:
     """Return ``(matched, end_position, steps)``; ``matched=None`` means budget hit."""
 
@@ -2033,13 +2053,17 @@ def _bounded_match(
                     if position < len(text) and value(text[position]):
                         frontier.add((target, position + 1))
                 elif kind == "bos":
-                    if position == 0:
+                    if position == 0 or (
+                        multiline and position > 0 and text[position - 1] == "\n"
+                    ):
                         candidate = (target, position)
                         if candidate not in seen:
                             seen.add(candidate)
                             work.append(candidate)
                 elif kind == "eos":
-                    if position == len(text):
+                    if position == len(text) or (
+                        multiline and position < len(text) and text[position] == "\n"
+                    ):
                         candidate = (target, position)
                         if candidate not in seen:
                             seen.add(candidate)
@@ -2085,6 +2109,9 @@ def regex_search(
         "steps": 0,
         "engine": "bounded-nfa",
     }
+    if not isinstance(flags, str) or any(flag not in "ims" for flag in flags):
+        report.update({"limited": True, "reason": "unsupported_flag"})
+        return report
     raw_bytes = len(text.encode("utf-8"))
     if raw_bytes > max_input_bytes:
         report.update({"limited": True, "reason": "input_bytes"})
@@ -2117,6 +2144,7 @@ def regex_search(
             start,
             full=(mode == "fullmatch"),
             budget=remaining,
+            multiline="m" in flags,
         )
         steps_total += steps
         report["steps"] = steps_total
@@ -2282,7 +2310,12 @@ def parse_event_query(text: str) -> tuple:
 
 def _compare_values(actual: Any, operator: str, expected: Any) -> bool:
     if isinstance(actual, (list, tuple)):
-        return any(_compare_values(item, operator, expected) for item in actual[:MAX_EVENT_ITEMS])
+        items = actual[:MAX_EVENT_ITEMS]
+        if operator == "!=":
+            # Inequality is the negation of equality over the whole field, not
+            # "some element differs" (which matched lists containing the value).
+            return not any(_compare_values(item, "=", expected) for item in items)
+        return any(_compare_values(item, operator, expected) for item in items)
     if actual is None:
         return False
     left, right = actual, expected
@@ -2444,6 +2477,7 @@ def dataset_quality(
     field_reports: list[dict[str, Any]] = []
     for name in names[:MAX_FIELDS]:
         collected: list[Any] = []
+        present_records = 0
         nulls = 0
         for record in items:
             try:
@@ -2452,6 +2486,7 @@ def dataset_quality(
                 continue
             if not found:
                 continue
+            present_records += 1
             collected.extend(found[:MAX_NESTED_ITEMS])
             nulls += sum(1 for value in found if value is None)
         types = Counter(_type_name(value) for value in collected if value is not None)
@@ -2459,8 +2494,9 @@ def dataset_quality(
         field_reports.append(
             {
                 "field": name,
-                "present": len(collected),
-                "missing": len(items) - len(collected),
+                "present": present_records,
+                "value_count": len(collected),
+                "missing": len(items) - present_records,
                 "nulls": nulls,
                 "null_ratio": round(nulls / len(collected), 6) if collected else 0.0,
                 "distinct": len(distinct),
@@ -2962,7 +2998,10 @@ class BatchRunner:
             warnings.append("state_ignored")
         overall = total if total is not None else len(items)
         outputs: list[Any] = []
-        for batch_index, start in enumerate(range(offset, len(items), self.batch_size)):
+        for start in range(offset, len(items), self.batch_size):
+            # Derive the number from the offset so a resumed run cannot reuse
+            # batch numbers already persisted for earlier chunks.
+            batch_index = start // self.batch_size
             chunk = list(items[start : start + self.batch_size])
             try:
                 result = parse(chunk)
