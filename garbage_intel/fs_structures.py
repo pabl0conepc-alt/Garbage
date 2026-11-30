@@ -461,15 +461,19 @@ def parse_exfat(data: Any, *, offset: int = 0) -> dict[str, Any]:
     chain: list[int] = []
     seen: set[int] = set()
     current = root_cluster
-    while 2 <= current <= cluster_count + 1 and current not in seen:
+    looped = False
+    while 2 <= current <= cluster_count + 1:
+        if current in seen:
+            looped = True
+            break
         seen.add(current)
         chain.append(current)
         fat_pos = offset + fat_offset * bps + current * 4
         value = _u32(data, fat_pos)
-        if value is None or value >= 0x0FFFFFF8:
+        if value is None or value >= 0x0FFFFFF8:  # end of chain, not a loop
             break
         current = value
-    if current in seen and len(chain) > 1:
+    if looped:
         issues.append("root directory cluster chain loops")
 
     files: list[dict[str, Any]] = []
@@ -534,10 +538,12 @@ def parse_exfat(data: Any, *, offset: int = 0) -> dict[str, Any]:
         bitmap = cluster_bytes(bitmap_cluster)
     elif bitmap_cluster is not None:
         issues.append("allocation bitmap cluster is outside the data region")
+    if bitmap and (cluster_count - 2) > len(bitmap) * 8:
+        issues.append("allocation bitmap does not cover the declared cluster count")
     for cluster in range(2, cluster_count + 2):
         index = cluster - 2
         if index // 8 >= len(bitmap):
-            states.append("free" if bitmap else "unreadable")
+            states.append("unreadable")
             continue
         byte = bitmap[index // 8]
         states.append("allocated" if byte & (1 << (index % 8)) else "free")
@@ -702,9 +708,13 @@ def parse_hfs_catalog(data: Any, *, offset: int = 0) -> dict[str, Any]:
             report["records"] += 1
             if record_type in (0x0102, 0x0202):  # thread records
                 real_parent = _u32(data, payload + 4, ">")
-                ids[parent_id] = {"parent": real_parent, "name": name,
-                                  "cnid": parent_id, "is_dir": record_type == 0x0102,
-                                  "flags": None, "size": 0}
+                # A thread record resolves the parent of an existing record; it
+                # must not discard the file/folder fields already decoded for
+                # the same CNID (size, permissions and timestamps).
+                entry = dict(ids.get(parent_id, {}))
+                entry.update({"parent": real_parent, "name": name,
+                              "cnid": parent_id, "is_dir": record_type == 0x0102})
+                ids[parent_id] = entry
             else:
                 cnid = _u32(data, payload + 72, ">")
                 size = (_u64(data, payload + 76, ">") or 0) if record_type == 0x0201 else 0
@@ -860,17 +870,18 @@ def list_apfs_snapshots(data: Any, *, offset: int = 0,
     end = min(len(data), start + scan_limit)
     snapshots: list[dict[str, Any]] = []
     position = start
-    while position + 64 <= end and len(snapshots) < 512:
-        if data[position + 49] != 0 or data[position + 47] != 0:
+    # j_snap_metadata_val_t: flags at +40, name_len at +44, UTF-8 name at +48.
+    while position + 48 <= end and len(snapshots) < 512:
+        if data[position + 46] != 0 or data[position + 47] != 0:
             position += 1
             continue
-        name_len = _u16(data, position + 48)
+        name_len = _u16(data, position + 44)
         creation = _u64(data, position + 16)
-        flags = _u32(data, position + 44)
+        flags = _u32(data, position + 40)
         if (name_len is not None and 1 < name_len <= 256 and flags in (0, 1)
-                and position + 50 + name_len <= len(data)
+                and position + 48 + name_len <= len(data)
                 and (creation is None or creation == 0 or 0 < creation < 4102444800 * 10**9)):
-            raw = data[position + 50 : position + 50 + name_len].split(b"\x00", 1)[0]
+            raw = data[position + 48 : position + 48 + name_len].split(b"\x00", 1)[0]
             try:
                 name = raw.decode("utf-8")
             except UnicodeDecodeError:
@@ -889,7 +900,7 @@ def list_apfs_snapshots(data: Any, *, offset: int = 0,
                     "volume_superblock_block": _u64(data, position + 8),
                     "flags": flags,
                 })
-                position += 58 + name_len
+                position += 48 + name_len
                 continue
         position += 1
     if not snapshots:
@@ -998,20 +1009,24 @@ def parse_ufs_superblock(data: Any, *, offset: int = 0) -> dict[str, Any]:
             for endian in ("big", "little"):
                 magic = _u32(region, position, endian)
                 if magic in _UFS_MAGICS:
+                    # All superblock fields are relative to the magic that was
+                    # found, not to the start of the 0/8/64/256 KiB region.
                     report["superblock"] = {
                         "variant": _UFS_MAGICS[magic],
                         "magic": f"0x{magic:08x}",
                         "byte_order": endian,
                         "offset": base + position,
-                        "cylinder_groups": _u32(region, 44, endian),
-                        "block_size": _u32(region, 48, endian),
-                        "fragment_size": _u32(region, 52, endian),
-                        "fragments_per_block": _u32(region, 56, endian),
-                        "last_written": _epoch(_u32(region, 32, endian)),
-                        "total_blocks": _u32(region, 36, endian),
-                        "data_blocks": _u32(region, 40, endian),
-                        "clean": region[209] == 0 if len(region) > 209 else None,
-                        "read_only_flag": region[210] if len(region) > 210 else None,
+                        "cylinder_groups": _u32(region, position + 44, endian),
+                        "block_size": _u32(region, position + 48, endian),
+                        "fragment_size": _u32(region, position + 52, endian),
+                        "fragments_per_block": _u32(region, position + 56, endian),
+                        "last_written": _epoch(_u32(region, position + 32, endian)),
+                        "total_blocks": _u32(region, position + 36, endian),
+                        "data_blocks": _u32(region, position + 40, endian),
+                        "clean": (region[position + 209] == 0
+                                  if len(region) > position + 209 else None),
+                        "read_only_flag": (region[position + 210]
+                                           if len(region) > position + 210 else None),
                     }
                     report["valid"] = True
                     return report
@@ -1082,6 +1097,8 @@ def import_zfs_metadata(metadata: Any) -> dict[str, Any]:
                 reason = "missing or non-string name"
             elif name.startswith("/") or ".." in name.split("/") or "\\" in name:
                 reason = "unsafe or absolute dataset path"
+            elif any(ord(char) < 32 or ord(char) == 127 for char in name):
+                reason = "unsafe control character in dataset name"
             elif len(name) > 512:
                 reason = "name exceeds 512 characters"
             if reason:
@@ -1942,6 +1959,10 @@ def parser_catalog() -> list[dict[str, Any]]:
         {"filesystem": "exfat", "versions": "exFAT 1.00", "function": "parse_exfat",
          "capabilities": ["boot-parameters", "directory-entries", "allocation-bitmap"],
          "limitations": ["boot checksum not verified", "TexFAT not supported"]},
+        {"filesystem": "cluster-map", "versions": "FAT/exFAT allocation maps",
+         "function": "render_cluster_map",
+         "capabilities": ["plain-text viewer", "state counts"],
+         "limitations": ["no UI dependency", "no filesystem writes"]},
         {"filesystem": "hfs+", "versions": "HFS+ (H+/HX)", "function": "parse_hfs_catalog",
          "capabilities": ["volume-header", "catalog-records", "thread-paths"],
          "limitations": ["first catalog extent only", "no journal replay"]},
@@ -1952,6 +1973,10 @@ def parser_catalog() -> list[dict[str, Any]]:
          "function": "list_apfs_snapshots",
          "capabilities": ["snapshot-names", "timestamps", "flags"],
          "limitations": ["bounded scan; no object-map traversal"]},
+        {"filesystem": "apfs-snapshot-diff", "versions": "APFS snapshot states",
+         "function": "compare_apfs_snapshots",
+         "capabilities": ["snapshot-deltas", "file-deltas"],
+         "limitations": ["metadata-level comparison only", "no object-map traversal"]},
         {"filesystem": "ufs", "versions": "UFS1/UFS2 (six documented magics)",
          "function": "parse_ufs_superblock",
          "capabilities": ["superblock-fields", "endianness"],
@@ -1964,6 +1989,14 @@ def parser_catalog() -> list[dict[str, Any]]:
          "function": "parse_btrfs_superblock",
          "capabilities": ["superblock-fields", "root-items"],
          "limitations": ["bounded ROOT_ITEM scan", "no full B-tree walk"]},
+        {"filesystem": "btrfs-subvolumes", "versions": "Btrfs ROOT_ITEM",
+         "function": "list_btrfs_subvolumes",
+         "capabilities": ["subvolumes", "snapshot-flags"],
+         "limitations": ["bounded ROOT_ITEM scan", "no full B-tree walk"]},
+        {"filesystem": "btrfs-tree-diff", "versions": "Btrfs ROOT_ITEM sets",
+         "function": "compare_btrfs_trees",
+         "capabilities": ["generation-deltas", "flag-deltas"],
+         "limitations": ["metadata-level comparison only"]},
         {"filesystem": "iso9660", "versions": "ISO 9660 + Joliet",
          "function": "parse_iso9660",
          "capabilities": ["volume-descriptors", "joliet-names", "directory-records"],
@@ -1975,6 +2008,10 @@ def parser_catalog() -> list[dict[str, Any]]:
         {"filesystem": "udf", "versions": "UDF AVDP/PD/LVD/FSD", "function": "parse_udf",
          "capabilities": ["anchor", "partition-descriptors", "logical-volume"],
          "limitations": ["no file identifier descriptor walk"]},
+        {"filesystem": "signatures", "versions": "public filesystem signatures",
+         "function": "detect_filesystem",
+         "capabilities": ["signature-detection", "offset-reporting"],
+         "limitations": ["signatures only", "no device access"]},
     ] + [
         {"filesystem": name, "versions": "metadata-level operation",
          "function": function, "capabilities": capabilities,
@@ -2198,14 +2235,14 @@ def _fixture_hfs() -> bytes:
 def _apfs_snapshot_record(snapshot_id: int, name: str, creation_ns: int) -> bytes:
     encoded = name.encode("utf-8") + b"\x00"
     key = struct.pack("<II", snapshot_id, (1 << 28) | ((snapshot_id >> 32) & 0x0FFFFFFF))
-    value = bytearray(50 + len(encoded))
+    value = bytearray(48 + len(encoded))
     struct.pack_into("<Q", value, 0, 16)
     struct.pack_into("<Q", value, 8, 8)
     struct.pack_into("<Q", value, 16, creation_ns)
     struct.pack_into("<Q", value, 24, creation_ns + 10**9)
-    struct.pack_into("<I", value, 40, 0x40000002)
-    struct.pack_into("<H", value, 48, len(encoded))
-    _put(value, 50, encoded)
+    struct.pack_into("<I", value, 40, 1)              # jsmv_flags
+    struct.pack_into("<I", value, 44, len(encoded))   # jsmv_name_len
+    _put(value, 48, encoded)
     return key + bytes(value)
 
 
