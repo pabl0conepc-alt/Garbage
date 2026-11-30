@@ -63,3 +63,7 @@ behaviour as another row.
   `modules/x509.py:5-6` explicitly refuses chain validation; `network_packets.py:1736` only lists
   the certificates presented in a handshake, and `monitoring.py:243` only tracks expiry. Any
   implementation must remain read-only/offline and must not contact a CA or OCSP/CRL service.
+
+## Applied corrections
+
+- Sigma — verificar integridade regras e eventos → `partial` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

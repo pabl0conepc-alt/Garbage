@@ -44,3 +44,7 @@ Security policy: none of the 19 capabilities was rejected. All operate on operat
 - **#16 correlacionar (YARA)** — missing general rule↔match correlation / lineage; only sensor-alert helpers and metadata-attached scan summaries exist.
 - **#18 explicar (YARA)** — missing a standalone rules+matches explainer; rule metadata and UI match notes do not cover the requested output formats.
 - **#19 exportar (YARA)** — missing export of match results; rule packages export cleanly (`export_package`) but matches remain in-memory JSON with no JSONL/CSV/SARIF/CycloneDX/STIX path.
+
+## Applied corrections
+
+- YARA — comparar regras e correspondências → `partial` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

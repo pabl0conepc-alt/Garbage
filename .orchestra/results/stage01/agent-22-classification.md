@@ -90,3 +90,7 @@ Per-capability gaps not already covered above:
   **#15 Explicar** — add stable reason codes; **#16 Exportar** and **#17 Gerar relatório** —
   add dedicated metadata artifacts/sections; **#18 Indexar** — index EXIF/XMP/IPTC fields;
   **#19 Inventariar** — add per-field provenance and deterministic dedup across files.
+
+## Applied corrections
+
+- Metadados de rede — detectar alterações logs de protocolos → `partial` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

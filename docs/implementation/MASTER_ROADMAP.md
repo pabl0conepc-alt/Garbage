@@ -1,16 +1,16 @@
 # GARBAGE — master implementation roadmap
 
-- Generated: 2026-11-30T04:33:57+00:00
+- Generated: 2026-11-30T04:40:08+00:00
 - Backlog: 59,292 proposals = 732 distinct capabilities x 81 surface variants.
 - Stage 01: audited by 39 agents, verified by 10 debug agents, reviewed by 5 reviewers.
-- Debug corrections applied: 20
+- Debug corrections applied: 20; R3 downgrades applied: 7
 
 ## Status
 
 | Status | Capabilities | Backlog proposals covered |
 |---|---:|---:|
-| existing | 181 | 14661 |
-| partial | 360 | 29160 |
+| existing | 174 | 14094 |
+| partial | 367 | 29727 |
 | planned | 148 | 11988 |
 | rejected | 0 | 0 |
 | needs_research | 43 | 3483 |
@@ -457,9 +457,10 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
 - [partial] PCAP — indexar capturas de pacotes
 - [partial] PCAP — inventariar capturas de pacotes
 
-### Postura cloud (2 open capabilities)
+### Postura cloud (3 open capabilities)
 - [partial] Postura cloud — acompanhar configurações e auditoria
 - [partial] Postura cloud — correlacionar configurações e auditoria
+- [partial] Postura cloud — indexar configurações e auditoria
 
 ### Resposta endpoint (12 open capabilities)
 - [needs_research] Resposta endpoint — acompanhar artefatos e consultas VQL
@@ -489,17 +490,19 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
 - [partial] SAST — validar AST e fluxos de código
 - [partial] SAST — verificar integridade AST e fluxos de código
 
-### SBOM CycloneDX (4 open capabilities)
+### SBOM CycloneDX (5 open capabilities)
 - [partial] SBOM CycloneDX — acompanhar componentes e dependências
 - [partial] SBOM CycloneDX — explicar componentes e dependências
 - [partial] SBOM CycloneDX — exportar componentes e dependências
 - [partial] SBOM CycloneDX — gerar relatório componentes e dependências
+- [partial] SBOM CycloneDX — indexar componentes e dependências
 
-### SBOM SPDX (4 open capabilities)
+### SBOM SPDX (5 open capabilities)
 - [partial] SBOM SPDX — acompanhar pacotes e relações
 - [planned] SBOM SPDX — explicar pacotes e relações
 - [partial] SBOM SPDX — exportar pacotes e relações
 - [partial] SBOM SPDX — gerar relatório pacotes e relações
+- [partial] SBOM SPDX — indexar pacotes e relações
 
 ### STIX/TAXII (11 open capabilities)
 - [partial] STIX/TAXII — acompanhar bundles e collections
@@ -537,8 +540,12 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
 - [planned] Segurança de IA — validar prompts e filtros
 - [planned] Segurança de IA — verificar integridade prompts e filtros
 
-### Sigma (1 open capabilities)
+### Sigma (5 open capabilities)
+- [partial] Sigma — detectar alterações regras e eventos
 - [partial] Sigma — explicar regras e eventos
+- [partial] Sigma — exportar regras e eventos
+- [partial] Sigma — indexar regras e eventos
+- [partial] Sigma — verificar integridade regras e eventos
 
 ### Supply chain (2 open capabilities)
 - [partial] Supply chain — acompanhar proveniência e assinaturas

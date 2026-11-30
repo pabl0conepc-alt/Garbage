@@ -40,3 +40,7 @@ Scope note: "existing" below means the verb is really implemented for operator-s
 - **#18 Configuração segura — detectar alterações baselines (partial):** drift detection only for AWS Config, patches, secrets, sysctl and PAM. Missing: OpenSCAP baseline snapshot diff and tests.
 - **#19 Configuração segura — explicar baselines (partial):** no baseline explanation generator. Missing: human-readable rationale for each deviation with source/limitation fields.
 - **Cross-cutting:** live cloud integration is explicitly unimplemented (`garbage_intel/cloud_posture.py:5430`; `docs/W3_09C.md:224-230`), and no adapter or license assessment exists for Steampipe, ScoutSuite or OpenSCAP (only backlog references in `docs/implementation/BACKLOG_CLUSTERS.json`). Any future adapter should remain read-only, offline-first, bounded and fixture-tested per `docs/implementation/BACKLOG_ANALYSIS.md`-adjacent conventions.
+
+## Applied corrections
+
+- Configuração segura — acompanhar baselines → `planned` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

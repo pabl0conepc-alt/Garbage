@@ -1,5 +1,5 @@
 {
-  "generated": "2026-11-30T04:33:57+00:00",
+  "generated": "2026-11-30T04:40:08+00:00",
   "source": "59,292 proposals collapsed to 732 capabilities",
   "audit_files": [
     "agent-01-classification.md",
@@ -43,9 +43,10 @@
     "agent-39-classification.md"
   ],
   "counts": {
-    "partial": 360,
+    "existing": 174,
+    "partial": 367,
     "planned": 148,
-    "existing": 181,
+    "rejected": 0,
     "needs_research": 43
   },
   "unclassified": [],
@@ -137,7 +138,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/monitoring.py:146` (`create_monitor`), `:262` (`run_monitor`); `docs/MONITORING_SCHED.md`; `web/views-analytics.js:79` (period selector)",
-      "notes": "Generic scheduled monitoring with between-run diffs exists, but no flow that monitors an anomaly/time-series series as such. Backlog: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:59170`.",
+      "notes": "Generic scheduled monitoring with between-run diffs exists, but no flow that monitors an anomaly/time-series series as such. Backlog: `.orchestra/input/proposal #59170`.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },
@@ -227,7 +228,7 @@
         58725
       ],
       "status": "planned",
-      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a time-series classifier; only backlog `...FUNCIONALIDADES.md:58684` and `docs/implementation/BACKLOG_CLUSTERS.json:160`",
+      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a time-series classifier; only backlog `proposal #58684` and `docs/implementation/BACKLOG_CLUSTERS.json:160`",
       "notes": "No classifier for temporal series; `categorise_defender_events`/`classify_flows` are other domains. scikit-learn is deliberately absent (no third-party deps).",
       "source": "agent-01-classification.md",
       "proposal_count": 81
@@ -1410,8 +1411,8 @@
         26487
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/windows_forensics.py:630` (`compare_prefetch_inventory`), `:1635` (`compare_hive_snapshots`); `tests/test_w3_03a.py:197,295`; `docs/W3_03A.md:20,27`",
-      "notes": "Tested comparisons of Prefetch inventories and Amcache hives. [debug correction: false existing: no cross-artifact comparator (debug D01)]",
+      "evidence": "garbage_intel/windows_forensics.py:630 compares Prefetch paths with an executable inventory; :1635 diffs two copies of one hive. Negative search for prefetch.*amcache, amcache.*lnk, prefetch.*lnk found only a PLASO preset/API string — no cross-artifact comparator exists.",
+      "notes": "Rule-side only under a strict cross-artifact reading this would be planned (D01). Retained partial because adjacent comparators exist.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },
@@ -1501,7 +1502,7 @@
         26568
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/windows_forensics.py:630` (prefetch↔executable path matching); `garbage_intel/windows_artifacts_ext.py:1543` (`correlate_usb_drive_letters`); `garbage_intel/temporal_hunt.py:110,113` (PLASO presets)",
+      "evidence": "`garbage_intel/garbage_intel/windows_forensics.py:630` (prefetch↔executable path matching); `garbage_intel/windows_artifacts_ext.py:1543` (`correlate_usb_drive_letters`); `garbage_intel/temporal_hunt.py:110,113` (PLASO presets)",
       "notes": "Correlation glue exists but no single function correlates Prefetch+Amcache+LNK together.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
@@ -2139,7 +2140,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/windows_forensics.py:516-524` (`MAM\\x04`, version), `:527-554` (bounds/offset checks), `:1463-1466` (LNK extra-data blocks), `ArtifactFormatError` at `:66`; `docs/W3_03A.md:8-18`",
-      "notes": "Structural validation exists but is unreliable: the audited wrong offsets are treated as authoritative and produce fabricated \"validated\" references (`docs/W4_AUDIT_02.md:30`); LNK block validation also wrong (`:32`). Missing-value policy (notes, no guesses) is documented at `windows_forensics.py:10-19`.",
+      "notes": "Structural validation exists but is unreliable: the audited wrong offsets are treated as authoritative and produce fabricated \"validated\" references (`docs/W4_AUDIT_02.md:30`); LNK block validation also wrong (`:32`). Missing-value policy (notes, no guesses) is documented at `garbage_intel/windows_forensics.py:10-19`.",
       "source": "agent-02-classification.md",
       "proposal_count": 81
     },
@@ -2412,7 +2413,7 @@
       ],
       "status": "planned",
       "evidence": "no match after searching `garbage_intel/schema_audit.py`, `garbage_intel/db.py` for schema/grants classification",
-      "notes": "Tables and indexes are enumerated (`schema_audit.py:22-126`) but never classified; no grants data.",
+      "notes": "Tables and indexes are enumerated (`garbage_intel/schema_audit.py:22-126`) but never classified; no grants data.",
       "source": "agent-02-classification.md",
       "proposal_count": 81
     },
@@ -3231,7 +3232,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/schema_audit.py:669-699` (`missing_*`, `api_model_issues`, `consistent`), `:717-760` (idempotency); `docs/SCHEMA_AUDIT.md:25,64-66`",
-      "notes": "Validates structure against curated expectations and API models; no grants validation, not pgAudit; expected names are a manual snapshot (doc limitation at `SCHEMA_AUDIT.md:118-123`).",
+      "notes": "Validates structure against curated expectations and API models; no grants validation, not pgAudit; expected names are a manual snapshot (doc limitation at `docs/SCHEMA_AUDIT.md:118-123`).",
       "source": "agent-02-classification.md",
       "proposal_count": 81
     },
@@ -3413,7 +3414,7 @@
       ],
       "status": "planned",
       "evidence": "no match: `garbage_intel/supply_chain.py:2076-2350` and `garbage_intel/iac_code_audit.py:1678-1730` are one-shot offline analyzers; `garbage_intel/monitoring.py` tracks intel queries (README:32)",
-      "notes": "No tracking of workflow/pipeline state across runs; actionlint/zizmor are never executed (inspiration only, `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:18508`).",
+      "notes": "No tracking of workflow/pipeline state across runs; actionlint/zizmor are never executed (inspiration only, `.orchestra/input/proposal #18508`).",
       "source": "agent-02-classification.md",
       "proposal_count": 81
     },
@@ -3685,7 +3686,7 @@
         18792
       ],
       "status": "planned",
-      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for workflow/pipeline correlation; only generic `garbage_intel/modules/correlation.py:20` (`correlate_indicators`, indicators not workflows) and backlog `...FUNCIONALIDADES.md:18670+`",
+      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for workflow/pipeline correlation; only generic `garbage_intel/modules/correlation.py:20` (`correlate_indicators`, indicators not workflows) and backlog `proposal #18670+`",
       "notes": "No cross-workflow/pipeline correlation (shared actions, triggers, permissions) exists. Generic indicator correlation is not applied to CI data.",
       "source": "agent-03-classification.md",
       "proposal_count": 81
@@ -4777,7 +4778,7 @@
         50868
       ],
       "status": "planned",
-      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for correlation of CAPA/FLOSS features; only generic `garbage_intel/modules/correlation.py:20` (`correlate_indicators`); backlog `...FUNCIONALIDADES.md:50746+`",
+      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for correlation of CAPA/FLOSS features; only generic `garbage_intel/modules/correlation.py:20` (`correlate_indicators`); backlog `proposal #50746+`",
       "notes": "No cross-feature correlation (rule ↔ ATT&CK ↔ evidence ↔ sample) is implemented. Indicator correlation is exact-value and not applied to CAPA reports.",
       "source": "agent-03-classification.md",
       "proposal_count": 81
@@ -5050,7 +5051,7 @@
         51192
       ],
       "status": "planned",
-      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for CAPA/FLOSS export; `docs/CAPA_IMPORT.md:3,12-19` documents import-only scope; backlog `...FUNCIONALIDADES.md:51112+`",
+      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for CAPA/FLOSS export; `docs/CAPA_IMPORT.md:3,12-19` documents import-only scope; backlog `proposal #51112+`",
       "notes": "No exporter from normalized capabilities/evidence to the nine proposal formats; no CAPA route in `garbage_intel/api.py:606-609`.",
       "source": "agent-03-classification.md",
       "proposal_count": 81
@@ -5324,7 +5325,7 @@
       ],
       "status": "existing",
       "evidence": "`garbage_intel/capa_import.py:1-12` (CAPA JSON → capabilities with rule, namespace, ATT&CK ids, evidence, confidence); `garbage_intel/static_triage.py:261` (`import_floss_json`), `:2414` (`signature_inventory`), `:4408` (`static_indicator_catalog`), `:4081` (`yara_rule_metadata`); `docs/W3_17A.md:13-14`; `docs/W3_17C.md:37,44`; `tests/test_w3_17a.py`, `tests/test_w3_17c.py`; `garbage_intel/api.py:606-609`",
-      "notes": "Tested, deterministic inventory of static features. Reference tools are not executed: operator-supplied CAPA/FLOSS reports are imported and normalised (`static_triage.py:204-248`). No people data; every result carries the \"indício, não confirmação\" limitation.",
+      "notes": "Tested, deterministic inventory of static features. Reference tools are not executed: operator-supplied CAPA/FLOSS reports are imported and normalised (`garbage_intel/static_triage.py:204-248`). No people data; every result carries the \"indício, não confirmação\" limitation.",
       "source": "agent-04-classification.md",
       "proposal_count": 81
     },
@@ -5688,7 +5689,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/modules/embedded_scan.py:21-54` (`KINDS` 29 types, `EXECUTABLE_KINDS`, `CONTAINER_KINDS`, `PEM_LABELS`), `:276-314` (`scan_signatures` labels/classifies hits); `garbage_intel/modules/file_intel.py:1604-1609`; `native/rust/src/signatures.rs`",
-      "notes": "Signature candidates are classified by kind and detail, but no carved blocks are classified (no carving exists). `file_intel.py:1661` states signatures are located, not validated or carved.",
+      "notes": "Signature candidates are classified by kind and detail, but no carved blocks are classified (no carving exists). `garbage_intel/modules/file_intel.py:1661` states signatures are located, not validated or carved.",
       "source": "agent-04-classification.md",
       "proposal_count": 81
     },
@@ -6051,7 +6052,7 @@
         31671
       ],
       "status": "planned",
-      "evidence": "no match after searching `garbage_intel/modules/embedded_scan.py`, `garbage_intel/static_triage.py` for an explain operation over blocks/signatures; `static_triage.py:4497` (`static_coverage_report`) covers malware samples, not carving",
+      "evidence": "no match after searching `garbage_intel/modules/embedded_scan.py`, `garbage_intel/static_triage.py` for an explain operation over blocks/signatures; `garbage_intel/static_triage.py:4497` (`static_coverage_report`) covers malware samples, not carving",
       "notes": "Only bare kind labels/detail strings exist in `scan_signatures`; no explanation layer with reason codes for carving.",
       "source": "agent-04-classification.md",
       "proposal_count": 81
@@ -6143,7 +6144,7 @@
       ],
       "status": "planned",
       "evidence": "`garbage_intel/modules/embedded_scan.py:276-314` returns a JSON-able dict embedded in `garbage_intel/modules/file_intel.py:1641`; no export function/file write found after searching `garbage_intel/reporting.py`, `garbage_intel/modules/file_intel.py`",
-      "notes": "The nine proposal formats are not produced for carving data; no carved blocks exist to export (`embedded_scan.py:3-4`).",
+      "notes": "The nine proposal formats are not produced for carving data; no carved blocks exist to export (`garbage_intel/modules/embedded_scan.py:3-4`).",
       "source": "agent-04-classification.md",
       "proposal_count": 81
     },
@@ -6416,7 +6417,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/modules/embedded_scan.py:1-9,21-54,276-314` (list-only signature scan, 29 kinds, grouped items); `garbage_intel/acquisition_workflow.py:359` (`build_block_map`), `tests/test_w3_01b.py:104`; `garbage_intel/modules/file_intel.py:1641`",
-      "notes": "Inventories signature hits and acquisition block maps, but nothing is carved or extracted by design (`embedded_scan.py:3-4`), so the \"blocks\" half is only acquisition block maps — not bulk_extractor/foremost output.",
+      "notes": "Inventories signature hits and acquisition block maps, but nothing is carved or extracted by design (`garbage_intel/modules/embedded_scan.py:3-4`), so the \"blocks\" half is only acquisition block maps — not bulk_extractor/foremost output.",
       "source": "agent-04-classification.md",
       "proposal_count": 81
     },
@@ -10510,7 +10511,7 @@
         55080
       ],
       "status": "planned",
-      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `docs/**`, `tests/**` for OpenSCAP/XCCDF/OVAL/SCAP baseline parsing or export (only backlog hits: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:55000+`, `docs/implementation/BACKLOG_CLUSTERS.json:14058`)",
+      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `docs/**`, `tests/**` for OpenSCAP/XCCDF/OVAL/SCAP baseline parsing or export (only backlog hits: `.orchestra/input/proposal #55000+`, `docs/implementation/BACKLOG_CLUSTERS.json:14058`)",
       "notes": "No baseline exporter. Adjacent but out of domain: `code_iac_audit.create_baseline` (`garbage_intel/code_iac_audit.py:799`) is a code-findings baseline; `privacy_governance.export_egress_log` is a privacy log.",
       "source": "agent-07-classification.md",
       "proposal_count": 81
@@ -12330,8 +12331,8 @@
         8019
       ],
       "status": "planned",
-      "evidence": "no match after searching `garbage_intel/net_protocol_forensics.py` (HTTP parsers), `garbage_intel/compare.py`, `garbage_intel/modules/correlation.py`, `tests/**`, `web/**` for an HTTP-response comparison; backlog only at `docs/implementation/BACKLOG_CLUSTERS.json:16519` and `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:7978`",
-      "notes": "`compare.py:79` compares *saved OSINT runs* and scores names/avatars/bios — person correlation, not applicable to HTTP responses. No before/after diff of HTTP messages. Not a duplicate of #3.",
+      "evidence": "no match after searching `garbage_intel/net_protocol_forensics.py` (HTTP parsers), `garbage_intel/compare.py`, `garbage_intel/garbage_intel/modules/correlation.py`, `tests/**`, `web/**` for an HTTP-response comparison; backlog only at `docs/implementation/BACKLOG_CLUSTERS.json:16519` and `.orchestra/input/proposal #7978`",
+      "notes": "`garbage_intel/compare.py:79` compares *saved OSINT runs* and scores names/avatars/bios — person correlation, not applicable to HTTP responses. No before/after diff of HTTP messages. Not a duplicate of #3.",
       "source": "agent-08-classification.md",
       "proposal_count": 81
     },
@@ -12422,7 +12423,7 @@
       ],
       "status": "planned",
       "evidence": "no match after searching `garbage_intel/net_protocol_forensics.py`, `garbage_intel/modules/correlation.py:20` (`correlate_indicators` works on typed indicators, not HTTP responses), `garbage_intel/analytics.py`, `tests/**`; backlog only at `docs/implementation/BACKLOG_CLUSTERS.json:16642`",
-      "notes": "No cross-response correlation (e.g. shared headers, bodies or flows across captures). `compare.py:79` is person-correlation and is excluded by policy.",
+      "notes": "No cross-response correlation (e.g. shared headers, bodies or flows across captures). `garbage_intel/compare.py:79` is person-correlation and is excluded by policy.",
       "source": "agent-08-classification.md",
       "proposal_count": 81
     },
@@ -13514,7 +13515,7 @@
       ],
       "status": "planned",
       "evidence": "no match after searching `garbage_intel/network_packets.py` (DNS helpers at `:1061-1245`), `garbage_intel/modules/correlation.py:20`, `garbage_intel/analytics.py`, `tests/**` for DNS-specific correlation; backlog only at `docs/implementation/BACKLOG_CLUSTERS.json:18118`",
-      "notes": "Generic `correlate_indicators` joins typed indicator values; no cross-capture DNS query/response correlation or stable-key dedup. `compare.py:79` is person-correlation and excluded.",
+      "notes": "Generic `correlate_indicators` joins typed indicator values; no cross-capture DNS query/response correlation or stable-key dedup. `garbage_intel/compare.py:79` is person-correlation and excluded.",
       "source": "agent-08-classification.md",
       "proposal_count": 81
     },
@@ -14332,7 +14333,7 @@
         2835
       ],
       "status": "partial",
-      "evidence": "`diff_lockfiles` (`garbage_intel/supply_chain.py:2710`) gives point-in-time before/after diff; generic `monitoring.py:146,262,466` schedules intel-connector queries only; no match for a lockfile/manifest tracker after searching `garbage_intel/**`, `web/**`, `tests/**`",
+      "evidence": "`diff_lockfiles` (`garbage_intel/supply_chain.py:2710`) gives point-in-time before/after diff; generic `garbage_intel/monitoring.py:146,262,466` schedules intel-connector queries only; no match for a lockfile/manifest tracker after searching `garbage_intel/**`, `web/**`, `tests/**`",
       "notes": "No persisted baseline, schedule or change-follow flow for analyst-supplied local manifests.",
       "source": "agent-09-classification.md",
       "proposal_count": 81
@@ -14605,7 +14606,7 @@
         2268
       ],
       "status": "planned",
-      "evidence": "no function correlating manifest declarations with lockfile resolutions after searching `garbage_intel/supply_chain.py`, `garbage_intel/sbom.py`, `docs/W3_14B.md`, `docs/SBOM.md`; adjacent but different-object helpers: `associate_vex` (`:1141`), `compare_attestation_materials` (`:1634`), `modules/correlation.py:20` (indicators)",
+      "evidence": "no function correlating manifest declarations with lockfile resolutions after searching `garbage_intel/supply_chain.py`, `garbage_intel/sbom.py`, `docs/W3_14B.md`, `docs/SBOM.md`; adjacent but different-object helpers: `associate_vex` (`:1141`), `compare_attestation_materials` (`:1634`), `garbage_intel/modules/correlation.py:20` (indicators)",
       "notes": "Documented only by backlog ids 2188-2268; missing declared↔resolved dependency correlation with provenance.",
       "source": "agent-09-classification.md",
       "proposal_count": 81
@@ -14787,7 +14788,7 @@
         2511
       ],
       "status": "planned",
-      "evidence": "no match after searching `garbage_intel/supply_chain.py`, `garbage_intel/sbom.py`, `garbage_intel/reporting.py`, `docs/W3_14B.md`, `docs/SBOM.md`; `explain_query` (`data_workbench.py:1105`) and `_explain_change` (`cloud_posture.py:4011`) belong to other domains",
+      "evidence": "no match after searching `garbage_intel/supply_chain.py`, `garbage_intel/sbom.py`, `garbage_intel/reporting.py`, `docs/W3_14B.md`, `docs/SBOM.md`; `explain_query` (`garbage_intel/data_workbench.py:1105`) and `_explain_change` (`garbage_intel/cloud_posture.py:4011`) belong to other domains",
       "notes": "Documented only by backlog ids 2431-2511; no explanation/narrative generator for dependency data.",
       "source": "agent-09-classification.md",
       "proposal_count": 81
@@ -18792,7 +18793,7 @@
       ],
       "status": "existing",
       "evidence": "`garbage_intel/reverse_static.py:1515` (`index_symbols`, symbol binding/type), `:1068` (`elf_relocations`, resolved symbol names); `garbage_intel/static_triage.py:1443` (`classify_sensitive_imports`, G-0816), `:1516` (`group_apis_by_subsystem`, G-0817), `:406` (`classify_strings`); `garbage_intel/api.py:608-609` (wired routes); `tests/test_w3_16a.py:324,333`, `tests/test_w3_17a.py:380,388`",
-      "notes": "Tested classification of imports/APIs by documented category and subsystem and of symbols/sections by declared type; explicitly indicator-only, not intent verdicts (`static_triage.py:1447-1465`).",
+      "notes": "Tested classification of imports/APIs by documented category and subsystem and of symbols/sections by declared type; explicitly indicator-only, not intent verdicts (`garbage_intel/static_triage.py:1447-1465`).",
       "source": "agent-11-classification.md",
       "proposal_count": 81
     },
@@ -19247,7 +19248,7 @@
       ],
       "status": "existing",
       "evidence": "`garbage_intel/reverse_export.py:343` (`export_for_ghidra`, G-0751), `:457` (`import_ghidra_json`, G-0752), `:490` (`import_ghidra_csv`), `:535` (`map_functions_to_offsets`, G-0753); `garbage_intel/reverse_static.py:5972` (`build_analysis_project`, G-0799); `docs/REVERSE_EXPORT.md:7-16`; `tests/test_reverse_export.py:48,74,210`, `tests/test_w10_gap_16a.py:90,102`, `tests/test_w3_16c.py:537`",
-      "notes": "Working, tested offline Ghidra bridge: exports hashes/format/architecture/sections, imports analyst-supplied function lists, maps addresses to file offsets. Explicitly does not invent function names (`reverse_export.py:397`); ad-hoc output formats from the backlog (SARIF/STIX/CycloneDX) are not produced.",
+      "notes": "Working, tested offline Ghidra bridge: exports hashes/format/architecture/sections, imports analyst-supplied function lists, maps addresses to file offsets. Explicitly does not invent function names (`garbage_intel/reverse_export.py:397`); ad-hoc output formats from the backlog (SARIF/STIX/CycloneDX) are not produced.",
       "source": "agent-12-classification.md",
       "proposal_count": 81
     },
@@ -19884,7 +19885,7 @@
       ],
       "status": "existing",
       "evidence": "`garbage_intel/modules/file_intel.py:1037` (`detect_format`, ELF/PE/Mach-O labels), `:1327` (`analyze_bytes`); `garbage_intel/static_triage.py:729` (`detect_magic_family`, G-0812); `garbage_intel/deep_static.py:550` (`_detect_format`), `:1940` (`architecture_report`, G-0797); `docs/W3_17A.md:21`, `docs/W3_16C.md:28`; `tests/test_w3_17a.py:302-303`, `tests/test_legacy_formats.py:187-189`, `tests/test_w3_16c.py:484`",
-      "notes": "Tested format/architecture classification: magic-byte family detection, declared-vs-observed architecture with unknown fields kept unresolved. Self-described as candidate identification, not intent (`static_triage.py:751`).",
+      "notes": "Tested format/architecture classification: magic-byte family detection, declared-vs-observed architecture with unknown fields kept unresolved. Self-described as candidate identification, not intent (`garbage_intel/static_triage.py:751`).",
       "source": "agent-12-classification.md",
       "proposal_count": 81
     },
@@ -20066,7 +20067,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/modules/file_intel.py:1888` (`similar_file_analyses`, TLSH/ssdeep/pHash ranking); `garbage_intel/malware_triage.py:616` (`fuzzy_distance_report`, G-0811); `garbage_intel/modules/correlation.py:20` (`correlate_indicators`); `docs/W3_17A.md:19-20`; `tests/test_fuzzy_hash.py:189`, `tests/test_geoint.py:75`, `tests/test_w3_17a.py:282`",
-      "notes": "File-level similarity/indicator correlation primitives exist and are tested (byte-level and visual only, `file_intel.py:1938`); no dedicated ELF/PE/Mach-O correlation flow with per-field provenance across the nine backlog output formats. Correlation is of files, not people — no policy issue.",
+      "notes": "File-level similarity/indicator correlation primitives exist and are tested (byte-level and visual only, `garbage_intel/modules/file_intel.py:1938`); no dedicated ELF/PE/Mach-O correlation flow with per-field provenance across the nine backlog output formats. Correlation is of files, not people — no policy issue.",
       "source": "agent-12-classification.md",
       "proposal_count": 81
     },
@@ -20247,7 +20248,7 @@
         49167
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/modules/file_intel.py:1327` (`analyze_bytes`), `:667` (`_elf_structure`), `:805` (`_pe_structure`), `:913` (`_macho_structure`); `garbage_intel/deep_static.py:1940` (`architecture_report`); `garbage_intel/static_triage.py:4408` (`static_indicator_catalog`, G-0844, `meaning`/`signal`/`not`); `docs/W3_17C.md:37`; `api.py:499-500` (functions/binaries JSON routes)",
+      "evidence": "`garbage_intel/modules/file_intel.py:1327` (`analyze_bytes`), `:667` (`_elf_structure`), `:805` (`_pe_structure`), `:913` (`_macho_structure`); `garbage_intel/deep_static.py:1940` (`architecture_report`); `garbage_intel/static_triage.py:4408` (`static_indicator_catalog`, G-0844, `meaning`/`signal`/`not`); `docs/W3_17C.md:37`; `garbage_intel/api.py:499-500` (functions/binaries JSON routes)",
       "notes": "Structured descriptions with notes and indicator meanings exist; no dedicated \"explain this executable\" operation producing a human-readable, reason-coded narrative.",
       "source": "agent-12-classification.md",
       "proposal_count": 81
@@ -20884,7 +20885,7 @@
         52407
       ],
       "status": "planned",
-      "evidence": "no match after searching `README.md`, `docs/**`, `garbage_intel/**`, `web/**` for firmware partition/string tracking; `garbage_intel/monitoring.py:146` and `:262` only run generic asset monitors; plan at `docs/implementation/BACKLOG_CLUSTERS.json:28081` and `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:51556`",
+      "evidence": "no match after searching `README.md`, `docs/**`, `garbage_intel/**`, `web/**` for firmware partition/string tracking; `garbage_intel/monitoring.py:146` and `:262` only run generic asset monitors; plan at `docs/implementation/BACKLOG_CLUSTERS.json:28081` and `.orchestra/input/proposal #51556`",
       "notes": "No flow follows firmware partitions/strings over time; monitor is for own configured connectors, not files.",
       "source": "agent-13-classification.md",
       "proposal_count": 81
@@ -26799,7 +26800,7 @@
         10287
       ],
       "status": "planned",
-      "evidence": "No dedicated explain function: grep for `def .*explain` over `garbage_intel/**/*.py` found only `garbage_intel/data_workbench.py:1105` `explain_query` (SQL `EXPLAIN QUERY PLAN`). Adjacent (not equivalent) output: `garbage_intel/code_iac_audit.py:1431` `summarize_terraform_plan` summarises plan actions; `garbage_intel/iac_code_audit.py:1936` `security_pr_view` shows PR security changes. No `explicar`/`explain` implementation in `code_iac_audit.py`, `iac_code_audit.py` or `k8s_audit.py`; backlog documents the capability (`GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:10246`).",
+      "evidence": "No dedicated explain function: grep for `def .*explain` over `garbage_intel/**/*.py` found only `garbage_intel/data_workbench.py:1105` `explain_query` (SQL `EXPLAIN QUERY PLAN`). Adjacent (not equivalent) output: `garbage_intel/code_iac_audit.py:1431` `summarize_terraform_plan` summarises plan actions; `garbage_intel/iac_code_audit.py:1936` `security_pr_view` shows PR security changes. No `explicar`/`explain` implementation in `code_iac_audit.py`, `iac_code_audit.py` or `k8s_audit.py`; backlog documents the capability (`proposal #10246`).",
       "notes": "No code; only summarisation/PR views that do not explain configuration semantics.",
       "source": "agent-16-classification.md",
       "proposal_count": 81
@@ -27527,7 +27528,7 @@
         1377
       ],
       "status": "planned",
-      "evidence": "Same search as #16: no classifier of git objects (blob/tree/commit/tag), refs or pack files. `parse_git_log` (`local_app_artifacts.py:531`) classifies only log *operations*; `garbage_intel/static_triage.py:95` mentions packs only as heuristic markers in malware triage, not git pack parsing.",
+      "evidence": "Same search as #16: no classifier of git objects (blob/tree/commit/tag), refs or pack files. `parse_git_log` (`garbage_intel/local_app_artifacts.py:531`) classifies only log *operations*; `garbage_intel/static_triage.py:95` mentions packs only as heuristic markers in malware triage, not git pack parsing.",
       "notes": "No code; backlog-only plan.",
       "source": "agent-16-classification.md",
       "proposal_count": 81
@@ -27800,7 +27801,7 @@
         1458
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:37429`; `...FUNCIONALIDADES.md:1417`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for git object/ref/pack change detection",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:37429`; `proposal #1417`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for git object/ref/pack change detection",
       "notes": "No fsck-based before/after diff. Closest code: `garbage_intel/local_app_artifacts.py:531` (`parse_git_log`, G-0287 reflog operations) — different domain.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -27891,7 +27892,7 @@
         1539
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:37552`; `...FUNCIONALIDADES.md:1498`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for git object/ref/pack explanation",
+      "evidence": "`BACKLOG_CLUSTERS.json:37552`; `proposal #1498`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for git object/ref/pack explanation",
       "notes": "No object/ref/pack explainer or reason codes. `parse_git_log` explains reflog operations only.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -27982,7 +27983,7 @@
         1620
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:37675`; `...FUNCIONALIDADES.md:1579`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a git object/ref/pack export",
+      "evidence": "`BACKLOG_CLUSTERS.json:37675`; `proposal #1579`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a git object/ref/pack export",
       "notes": "`garbage_intel/reporting.py:234,390,659,856` exports generic case data, but there is no git object inventory to serialize.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28073,7 +28074,7 @@
         1701
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:37798`; `...FUNCIONALIDADES.md:1660`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a git integrity report",
+      "evidence": "`BACKLOG_CLUSTERS.json:37798`; `proposal #1660`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a git integrity report",
       "notes": "No report section/route for git fsck results.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28164,7 +28165,7 @@
         1782
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:37921`; `...FUNCIONALIDADES.md:1741`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a git object/ref index",
+      "evidence": "`BACKLOG_CLUSTERS.json:37921`; `proposal #1741`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a git object/ref index",
       "notes": "FTS5 global search (`README.md:49`) and `garbage_intel/parser_cache.py` are generic; no git-specific keys or records.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28255,7 +28256,7 @@
         1053
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38044`; `...FUNCIONALIDADES.md:1012`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for a git object/ref/pack inventory",
+      "evidence": "`BACKLOG_CLUSTERS.json:38044`; `proposal #1012`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for a git object/ref/pack inventory",
       "notes": "No importer for loose/packed objects, refs or packfiles; no provenance-per-field records.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28346,7 +28347,7 @@
         1134
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38167`; `...FUNCIONALIDADES.md:1093`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for git object/ref/pack validation",
+      "evidence": "`BACKLOG_CLUSTERS.json:38167`; `proposal #1093`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for git object/ref/pack validation",
       "notes": "`garbage_intel/validation.py` validates generic case input only. `garbage_intel/supply_chain.py:2145` `list_action_refs` validates GitHub Actions refs — different domain.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28437,7 +28438,7 @@
         1944
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38290`; `...FUNCIONALIDADES.md:1903`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for git fsck integrity verification",
+      "evidence": "`BACKLOG_CLUSTERS.json:38290`; `proposal #1903`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for git fsck integrity verification",
       "notes": "Near-duplicate of #7 in tooling (both cite `git fsck`), but \"validate\" and \"verify integrity\" imply different outputs; kept separate. Generic hash-chained custody (`README.md:21`) does not cover git objects.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28528,7 +28529,7 @@
         43659
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38413`; `...FUNCIONALIDADES.md:43618`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a discovery-results monitor",
+      "evidence": "`BACKLOG_CLUSTERS.json:38413`; `proposal #43618`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a discovery-results monitor",
       "notes": "`garbage_intel/monitoring.py:146,262` schedules saved queries, not Nmap XML result sets.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28619,7 +28620,7 @@
         43173
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38536`; `...FUNCIONALIDADES.md:43132`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap host/port/service classification",
+      "evidence": "`BACKLOG_CLUSTERS.json:38536`; `proposal #43132`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap host/port/service classification",
       "notes": "No classifier for Nmap `host`/`port`/`service` elements.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28710,7 +28711,7 @@
         43011
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38659`; `...FUNCIONALIDADES.md:42970`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for comparison of Nmap XML result sets",
+      "evidence": "`BACKLOG_CLUSTERS.json:38659`; `proposal #42970`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for comparison of Nmap XML result sets",
       "notes": "No side-by-side comparison of discovery runs.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28801,7 +28802,7 @@
         43092
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38782`; `...FUNCIONALIDADES.md:43051`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for discovery-result correlation",
+      "evidence": "`BACKLOG_CLUSTERS.json:38782`; `proposal #43051`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for discovery-result correlation",
       "notes": "Correlation would be of hosts/ports/services, not people (`README.md:56-59`), so it is not rejected.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28892,7 +28893,7 @@
         43254
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38905`; `...FUNCIONALIDADES.md:43213`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for before/after Nmap result diffs",
+      "evidence": "`BACKLOG_CLUSTERS.json:38905`; `proposal #43213`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for before/after Nmap result diffs",
       "notes": "`garbage_intel/monitoring.py` diffs saved queries, not imported discovery results.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28983,7 +28984,7 @@
         43335
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39028`; `...FUNCIONALIDADES.md:43294`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap discovery-result explanation",
+      "evidence": "`BACKLOG_CLUSTERS.json:39028`; `proposal #43294`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap discovery-result explanation",
       "notes": "No parser, so no explanatory notes/reason codes for hosts, ports or services.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -29074,7 +29075,7 @@
         43416
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39151`; `...FUNCIONALIDADES.md:43375`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap discovery-result export",
+      "evidence": "`BACKLOG_CLUSTERS.json:39151`; `proposal #43375`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap discovery-result export",
       "notes": "JSON/CSV/HTML serializers (`garbage_intel/reporting.py`) are generic; no discovery records to export.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -29165,7 +29166,7 @@
         43497
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39274`; `...FUNCIONALIDADES.md:43456`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a discovery-result report",
+      "evidence": "`BACKLOG_CLUSTERS.json:39274`; `proposal #43456`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a discovery-result report",
       "notes": "No report section or API route for service inventory.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -29256,7 +29257,7 @@
         43578
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39397`; `...FUNCIONALIDADES.md:43537`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a discovery-result index",
+      "evidence": "`BACKLOG_CLUSTERS.json:39397`; `proposal #43537`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a discovery-result index",
       "notes": "FTS5/parser cache are generic; no host/port/service keys.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -29347,7 +29348,7 @@
         42849
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39520`; `...FUNCIONALIDADES.md:42808`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for an Nmap XML parser/inventory",
+      "evidence": "`BACKLOG_CLUSTERS.json:39520`; `proposal #42808`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for an Nmap XML parser/inventory",
       "notes": "`garbage_intel/supply_chain.py:3204` `import_service_inventory` (G-0691) normalizes declared SaaSBOM services — different input and semantics. No `<host>`/`<port>` parsing.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -29438,8 +29439,8 @@
         42930
       ],
       "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39643`; `...FUNCIONALIDADES.md:42889`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap XML schema validation",
-      "notes": "`garbage_intel/validation.py` and XML parsers for other formats (`vuln_import.py:354`, `graph_io.py:167`) are unrelated domains.",
+      "evidence": "`BACKLOG_CLUSTERS.json:39643`; `proposal #42889`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap XML schema validation",
+      "notes": "`garbage_intel/validation.py` and XML parsers for other formats (`garbage_intel/vuln_import.py:354`, `garbage_intel/graph_io.py:167`) are unrelated domains.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -29893,7 +29894,7 @@
         21708
       ],
       "status": "planned",
-      "evidence": "No match for host/inventory correlation after searching garbage_intel/**, tests/**, docs/. Only identity-masking that *allows* later suffix correlation (`garbage_intel/macos_inventory.py:1791-1797`, `garbage_intel/data_governance.py:592` `mask_device_identifiers`) and indicator correlation (`garbage_intel/modules/correlation.py`), which is a different domain.",
+      "evidence": "No match for host/inventory correlation after searching garbage_intel/**, tests/**, docs/. Only identity-masking that *allows* later suffix correlation (`garbage_intel/macos_inventory.py:1791-1797`, `garbage_intel/data_governance.py:592` `mask_device_identifiers`) and indicator correlation (`garbage_intel/garbage_intel/modules/correlation.py`), which is a different domain.",
       "notes": "No host-to-inventory or host-to-host correlation engine; correlating people is out of scope, but host correlation itself is lawful and simply unimplemented.",
       "source": "agent-18-classification.md",
       "proposal_count": 81
@@ -30804,7 +30805,7 @@
       ],
       "status": "existing",
       "evidence": "`garbage_intel/cloud_native_audit.py:2025` `broad_cluster_bindings` (broad/wildcard RBAC), `:2287` `pod_security_admission` ( PSA levels), `:1448` `detect_host_mounts` (high/medium/low/none), `:928` `mutable_tag_findings` (pinned/mutable/unverifiable). Docs `docs/W3_10A.md:49,56-60`; tests `tests/test_w10_gap_10a.py:53,57,207,211,277`.",
-      "notes": "RBAC `User` subjects are redacted (`cloud_native_audit.py:1928`; docs line 22-25), so classification never profiles people.",
+      "notes": "RBAC `User` subjects are redacted (`garbage_intel/cloud_native_audit.py:1928`; docs line 22-25), so classification never profiles people.",
       "source": "agent-18-classification.md",
       "proposal_count": 81
     },
@@ -36536,8 +36537,8 @@
         39366
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/capture_review.py:908` (`compare_captures`), `:944` (`capture_gaps`), `:984` (`timestamp_report`); `tests/test_w3_11c.py:292,311,320,331`; `docs/W3_11C.md:34-36` (G-0541–G-0543)",
-      "notes": "Before/after flow diff (`only_a`/`only_b`/`common`), inter-interface gaps and out-of-order/timestamp jumps are tested and deterministic. [debug correction: hash recorded but not verified / same diff judged partial elsewhere (debug D06)]",
+      "evidence": "garbage_intel/capture_review.py compare_captures is the same implementation cited by the sibling capability in agent-21, which marks that subject partial.",
+      "notes": "Cross-report consistency: identical evidence cannot yield existing here and partial in agent-21 (D06).",
       "source": "agent-22-classification.md",
       "proposal_count": 81
     },
@@ -36719,7 +36720,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/capture_review.py:1501` (`export_flow_metadata`), `:1479` (`_export_destination`); `tests/test_w3_11c.py:406,412,421,428,445`; `garbage_intel/reporting.py:234,856`",
-      "notes": "CSV/JSON/minimal Parquet export exists for normalized flows with a local-path guard; imported Zeek log records are returned only as a dict and `export_flow_metadata` is not in the API/UI operation list (`api.py:571`, `web/views-w3-infra.js:120`).",
+      "notes": "CSV/JSON/minimal Parquet export exists for normalized flows with a local-path guard; imported Zeek log records are returned only as a dict and `export_flow_metadata` is not in the API/UI operation list (`garbage_intel/api.py:571`, `web/views-w3-infra.js:120`).",
       "source": "agent-22-classification.md",
       "proposal_count": 81
     },
@@ -37264,7 +37265,7 @@
         34911
       ],
       "status": "planned",
-      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for an EXIF/XMP/IPTC watcher (`monitoring.py:146,262` monitors saved queries only); `garbage_intel/db.py:416-419`; `docs/ROADMAP.md:88-89`",
+      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for an EXIF/XMP/IPTC watcher (`garbage_intel/monitoring.py:146,262` monitors saved queries only); `garbage_intel/db.py:416-419`; `docs/ROADMAP.md:88-89`",
       "notes": "Backlog only. No media-metadata tracking flow and no XMP/IPTC reader for images.",
       "source": "agent-22-classification.md",
       "proposal_count": 81
@@ -38175,7 +38176,7 @@
       ],
       "status": "partial",
       "evidence": "EXIF parser with bounds-checking and sanitization: `garbage_intel/modules/exif.py:221` (`parse_exif`), `garbage_intel/modules/exif.py:188` (GPS validity), `docs/MEDIA_HASHES.md:90-102`, fixtures/fuzz tests `tests/test_geoint.py:28`, `tests/test_media_hashes.py`; XMP only as PDF XMP-vs-Info check `garbage_intel/document_containers.py:1581`; no IPTC match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` (`IPTC\\",
-      "notes": "iptc` in `.py`: no matches); proposals `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:34141`",
+      "notes": "iptc` in `.py`: no matches); proposals `.orchestra/input/proposal #34141`",
       "source": "agent-23-classification.md",
       "proposal_count": 81
     },
@@ -38265,7 +38266,7 @@
         34992
       ],
       "status": "planned",
-      "evidence": "No metadata-integrity/hash/tamper-verification function after searching `garbage_intel/**`, `tools/**`, `tests/**`; narrow XMP/Info consistency check `garbage_intel/document_containers.py:1581-1665`; documented plan \"detecção de edição por inconsistência de metadados\" `docs/PLANO_OSINT_CSINT.md:109`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:34951`",
+      "evidence": "No metadata-integrity/hash/tamper-verification function after searching `garbage_intel/**`, `tools/**`, `tests/**`; narrow XMP/Info consistency check `garbage_intel/document_containers.py:1581-1665`; documented plan \"detecção de edição por inconsistência de metadados\" `docs/PLANO_OSINT_CSINT.md:109`; proposals `proposal #34951`",
       "notes": "SHA-256 evidence integrity (`evidence.py`) verifies whole files, not EXIF/XMP/IPTC field integrity. Only a plan exists for detecting edits via metadata inconsistency.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -38356,7 +38357,7 @@
         37827
       ],
       "status": "planned",
-      "evidence": "No page-image tracking/monitoring implementation; `docs/DEVELOPMENT_STATUS.md:65` \"Expanded media forensics: OCR, video frames (module stays `planned`)\"; `garbage_intel/db.py:415-422` registry `media-forensics` = `planned`/`0.0.0` \"only hashing and metadata exist today\"; `README.md:53-54`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:37786`",
+      "evidence": "No page-image tracking/monitoring implementation; `DEVELOPMENT_STATUS.md:65` \"Expanded media forensics: OCR, video frames (module stays `planned`)\"; `garbage_intel/db.py:415-422` registry `media-forensics` = `planned`/`0.0.0` \"only hashing and metadata exist today\"; `README.md:53-54`; proposals `proposal #37786`",
       "notes": "`garbage_intel/monitoring.py` schedules saved multi-source queries, not page images.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -38447,7 +38448,7 @@
         37341
       ],
       "status": "planned",
-      "evidence": "No page-image classifier found; `docs/AUDITORIA_PLATAFORMA.md:35` lists OCR as \"Falta\" (missing); `docs/DEVELOPMENT_STATUS.md:65`; `garbage_intel/db.py:415-422`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:37300`",
+      "evidence": "No page-image classifier found; `docs/AUDITORIA_PLATAFORMA.md:35` lists OCR as \"Falta\" (missing); `DEVELOPMENT_STATUS.md:65`; `garbage_intel/db.py:415-422`; proposals `proposal #37300`",
       "notes": "`garbage_intel/modules/imaging.py` detects generic container format/dimensions, does not classify page images.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -38538,7 +38539,7 @@
         37179
       ],
       "status": "planned",
-      "evidence": "No page-image comparison; generic visual similarity only `garbage_intel/modules/file_intel.py:1888` (`similar_file_analyses`) and `garbage_intel/modules/fuzzy_hash.py:335`; `garbage_intel/compare.py` compares saved queries; `docs/DEVELOPMENT_STATUS.md:65`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:37138`",
+      "evidence": "No page-image comparison; generic visual similarity only `garbage_intel/modules/file_intel.py:1888` (`similar_file_analyses`) and `garbage_intel/modules/fuzzy_hash.py:335`; `garbage_intel/compare.py` compares saved queries; `DEVELOPMENT_STATUS.md:65`; proposals `proposal #37138`",
       "notes": "pHash/dHash distance is over analysed files generally, not an OCR page-image diff. Not duplicate of #6 (compare = diff, correlate = cross-image alignment).",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -38629,7 +38630,7 @@
         37260
       ],
       "status": "planned",
-      "evidence": "No page-image correlation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`; `docs/DEVELOPMENT_STATUS.md:65`; `garbage_intel/db.py:415-422`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:37219`",
+      "evidence": "No page-image correlation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`; `DEVELOPMENT_STATUS.md:65`; `garbage_intel/db.py:415-422`; proposals `proposal #37219`",
       "notes": "Correlation here is between page images (not people) so no policy issue; still no code.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -38720,7 +38721,7 @@
         37422
       ],
       "status": "planned",
-      "evidence": "No page-image change detection; website visible-text hash monitoring `README.md:29` and `garbage_intel/monitoring.py` cover saved queries, not OCR pages; `docs/DEVELOPMENT_STATUS.md:65`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:37381`",
+      "evidence": "No page-image change detection; website visible-text hash monitoring `README.md:29` and `garbage_intel/monitoring.py` cover saved queries, not OCR pages; `DEVELOPMENT_STATUS.md:65`; proposals `proposal #37381`",
       "notes": "`docs/PLANO_OSINT_CSINT.md:109` plans edit detection via metadata inconsistency, not implemented.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -38811,7 +38812,7 @@
         37503
       ],
       "status": "planned",
-      "evidence": "No explanation flow for page images; `garbage_intel/reporting.py` / `garbage_intel/assistant.py` explain case records generally; `docs/DEVELOPMENT_STATUS.md:65`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:37462`",
+      "evidence": "No explanation flow for page images; `garbage_intel/reporting.py` / `garbage_intel/assistant.py` explain case records generally; `DEVELOPMENT_STATUS.md:65`; proposals `proposal #37462`",
       "notes": "Basic OCR text extraction (`garbage_intel/modules/document_text.py:472`) is not an \"explain\" capability.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -38902,7 +38903,7 @@
         37584
       ],
       "status": "planned",
-      "evidence": "No page-image export; OCR text is downloadable as `.txt` (`web/views-file.js:211,267`) but not page images; `garbage_intel/tools`/`tools/evidence_export.py` export evidence bytes, not OCR page images; `docs/DEVELOPMENT_STATUS.md:65`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:37543`",
+      "evidence": "No page-image export; OCR text is downloadable as `.txt` (`web/views-file.js:211,267`) but not page images; `garbage_intel/tools`/`tools/evidence_export.py` export evidence bytes, not OCR page images; `DEVELOPMENT_STATUS.md:65`; proposals `proposal #37543`",
       "notes": "Exporting extracted text ≠ exporting page images.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -38993,7 +38994,7 @@
         37665
       ],
       "status": "planned",
-      "evidence": "Report engine `garbage_intel/reporting.py` has no OCR/page-image section (`README.md:46`); `docs/DEVELOPMENT_STATUS.md:65`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:37624`",
+      "evidence": "Report engine `garbage_intel/reporting.py` has no OCR/page-image section (`README.md:46`); `DEVELOPMENT_STATUS.md:65`; proposals `proposal #37624`",
       "notes": "Generic case reporting is not a page-image report.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -39084,7 +39085,7 @@
         37746
       ],
       "status": "planned",
-      "evidence": "FTS5 global search indexes case entities (`README.md:49`); no index of page images or their OCR pages; `docs/DEVELOPMENT_STATUS.md:65`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:37705`",
+      "evidence": "FTS5 global search indexes case entities (`README.md:49`); no index of page images or their OCR pages; `DEVELOPMENT_STATUS.md:65`; proposals `proposal #37705`",
       "notes": "OCR text is not persisted as an indexable page-image collection.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -39175,7 +39176,7 @@
         37017
       ],
       "status": "planned",
-      "evidence": "No page-image inventory; `garbage_intel/modules/file_intel.py` inventories generic files (hash/EXIF/PDF/ZIP), not OCR page images; `docs/DEVELOPMENT_STATUS.md:65`; `garbage_intel/db.py:415-422`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:36976`",
+      "evidence": "No page-image inventory; `garbage_intel/modules/file_intel.py` inventories generic files (hash/EXIF/PDF/ZIP), not OCR page images; `DEVELOPMENT_STATUS.md:65`; `garbage_intel/db.py:415-422`; proposals `proposal #36976`",
       "notes": "Distinct from #11 (inventory = catalogue of items; index = searchable lookup).",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -39266,7 +39267,7 @@
         37098
       ],
       "status": "planned",
-      "evidence": "Only OCR engine availability probe `garbage_intel/modules/document_text.py:428-456` and generic image validation `garbage_intel/modules/imaging.py`; no page-image validation flow; `docs/DEVELOPMENT_STATUS.md:65`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:37057`",
+      "evidence": "Only OCR engine availability probe `garbage_intel/modules/document_text.py:428-456` and generic image validation `garbage_intel/modules/imaging.py`; no page-image validation flow; `DEVELOPMENT_STATUS.md:65`; proposals `proposal #37057`",
       "notes": "Engine detection is not validation of page images.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -39357,7 +39358,7 @@
         37908
       ],
       "status": "planned",
-      "evidence": "No integrity check for page images; whole-file SHA-256 custody exists (`garbage_intel/evidence.py`, `garbage_intel/custody.py`) but not per-page-image integrity; `docs/DEVELOPMENT_STATUS.md:65`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:37867`",
+      "evidence": "No integrity check for page images; whole-file SHA-256 custody exists (`garbage_intel/evidence.py`, `garbage_intel/custody.py`) but not per-page-image integrity; `DEVELOPMENT_STATUS.md:65`; proposals `proposal #37867`",
       "notes": "Not duplicate of #7 (detect-change vs integrity proof).",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -39448,7 +39449,7 @@
         58239
       ],
       "status": "partial",
-      "evidence": "Local bounded log viewer `tools/log_viewer.py:454` (`view`) with filters `tools/log_viewer.py:294` and credential masking `tools/log_viewer.py:157`; opt-in count-only local metrics `garbage_intel/privacy_governance.py:791` (`LocalUsage`) and aggregate `garbage_intel/privacy_governance.py:751`; app activity log `garbage_intel/db.py:1595`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:58198`",
+      "evidence": "Local bounded log viewer `tools/log_viewer.py:454` (`view`) with filters `tools/log_viewer.py:294` and credential masking `tools/log_viewer.py:157`; opt-in count-only local metrics `garbage_intel/privacy_governance.py:791` (`LocalUsage`) and aggregate `garbage_intel/privacy_governance.py:751`; app activity log `garbage_intel/db.py:1595`; proposals `proposal #58198`",
       "notes": "No OpenTelemetry/Loki integration, no continuous unified logs+metrics tracking; metrics are opt-in and never transmitted by design (`README.md:10`).",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -39539,7 +39540,7 @@
         57753
       ],
       "status": "partial",
-      "evidence": "`tools/log_viewer.py:238` (`parse_line`) classifies log records by level/component; metric categories `garbage_intel/privacy_governance.py:714-715` (`TELEMETRY_FEATURES`, `TELEMETRY_OUTCOMES`); proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:57712`",
+      "evidence": "`tools/log_viewer.py:238` (`parse_line`) classifies log records by level/component; metric categories `garbage_intel/privacy_governance.py:714-715` (`TELEMETRY_FEATURES`, `TELEMETRY_OUTCOMES`); proposals `proposal #57712`",
       "notes": "Only narrow log level/component parsing and fixed counter categories; no unified classification of logs and metrics.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -39630,7 +39631,7 @@
         57591
       ],
       "status": "partial",
-      "evidence": "Metrics comparison exists for performance baselines `garbage_intel/reliability_assurance.py:1254` (`compare_benchmark_snapshots`); no log comparison found; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:57550`",
+      "evidence": "Metrics comparison exists for performance baselines `garbage_intel/reliability_assurance.py:1254` (`compare_benchmark_snapshots`); no log comparison found; proposals `proposal #57550`",
       "notes": "Benchmark regression comparison is not general logs+metrics comparison.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -39721,7 +39722,7 @@
         57672
       ],
       "status": "planned",
-      "evidence": "No log↔metric correlation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`; local telemetry deliberately ignores content fields and is count-only (`garbage_intel/privacy_governance.py:751-788`); OpenTelemetry/Loki not present in repo; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:57631`",
+      "evidence": "No log↔metric correlation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`; local telemetry deliberately ignores content fields and is count-only (`garbage_intel/privacy_governance.py:751-788`); OpenTelemetry/Loki not present in repo; proposals `proposal #57631`",
       "notes": "Correlation is between system signals, not people, so no policy issue; would need local design (external OTel/Loki are not integrated and conflict with the stdlib-only/no-telemetry design — see `README.md:8-10`).",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -39812,7 +39813,7 @@
         57834
       ],
       "status": "planned",
-      "evidence": "No log/metric change-detection flow; `garbage_intel/monitoring.py` diffs saved multi-source queries (`README.md:32`), not logs/metrics; no match for log/metric alerting after searching `garbage_intel/**`, `tools/**`, `web/**`; proposals `.../GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:57793`",
+      "evidence": "No log/metric change-detection flow; `garbage_intel/monitoring.py` diffs saved multi-source queries (`README.md:32`), not logs/metrics; no match for log/metric alerting after searching `garbage_intel/**`, `tools/**`, `web/**`; proposals `proposal #57793`",
       "notes": "Webhook/in-app notifications exist for monitor changes (`README.md:32`) but are not fed by logs/metrics.",
       "source": "agent-23-classification.md",
       "proposal_count": 81
@@ -41633,7 +41634,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/capture_review.py:944` (`capture_gaps`), `:984` (`timestamp_report`); `docs/W3_11C.md:35-36`; `tests/test_w3_11c.py:320,331`",
-      "notes": "Tracks continuity/anomalies per interface on a supplied capture only. No live/continuous capture monitoring (`capture_review.py:3-8` explicitly no socket/capture); `garbage_intel/monitoring.py:1-18` schedules intel-artifact monitors, not captures.",
+      "notes": "Tracks continuity/anomalies per interface on a supplied capture only. No live/continuous capture monitoring (`garbage_intel/capture_review.py:3-8` explicitly no socket/capture); `garbage_intel/monitoring.py:1-18` schedules intel-artifact monitors, not captures.",
       "source": "agent-25-classification.md",
       "proposal_count": 81
     },
@@ -42088,7 +42089,7 @@
       ],
       "status": "planned",
       "evidence": "No match after searching `garbage_intel/*.py` (`grep '^def (explain\\",
-      "notes": "describe)'` — only `data_workbench.py:1105` `explain_query` for SQL), `docs/W3_11*.md`, `web/views-w3-infra.js:117-122` (allowed network functions), `garbage_intel/api.py:571,574`",
+      "notes": "describe)'` — only `garbage_intel/data_workbench.py:1105` `explain_query` for SQL), `docs/W3_11*.md`, `web/views-w3-infra.js:117-122` (allowed network functions), `garbage_intel/api.py:571,574`",
       "source": "agent-25-classification.md",
       "proposal_count": 81
     },
@@ -42178,8 +42179,8 @@
         38556
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/capture_review.py:1501` (`export_flow_metadata` CSV/JSON/Parquet), `:1739` (`build_sanitized_capture`), `:1655` (`mask_private_addresses`); `docs/W3_11C.md:39,43`; `tests/test_w3_11c.py:412,421,428`",
-      "notes": "Exports flow metadata and deterministic sanitized sample PCAPs; no raw-byte pass-through needed since input bytes are already held by the caller. Export functions are library-level only (not in the W3 web allowlist, `web/views-w3-infra.js:133`). [debug correction: finding-level implementation judged as domain-level (debug D07)]",
+      "evidence": "garbage_intel/capture_review.py:1501 export_flow_metadata emits CSV/JSON/Parquet flow metadata; :1739 build_sanitized_capture and :1655 mask_private_addresses produce synthetic sanitized samples. Negative search for a capture-byte export (write_pcap-style) found no function.",
+      "notes": "No export path for the analyst-supplied capture bytes; only metadata and synthetic samples are produced (D07).",
       "source": "agent-25-classification.md",
       "proposal_count": 81
     },
@@ -42725,7 +42726,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/cloud_posture.py:5136` (`validate_audit_export_completeness`), `:4045` (`gcp_audit_log_coverage`), `:3143` (`check_activity_log_retention`), `:5041` (`detect_region_conflicts`); `tests/test_w3_09c.py:459,474`; `tests/test_w3_09b.py:428`",
-      "notes": "One-shot coverage/completeness/retention checks on operator exports; no scheduled or continuous monitoring of cloud configuration state (`monitoring.py:1-18` covers intel sources only).",
+      "notes": "One-shot coverage/completeness/retention checks on operator exports; no scheduled or continuous monitoring of cloud configuration state (`garbage_intel/monitoring.py:1-18` covers intel sources only).",
       "source": "agent-25-classification.md",
       "proposal_count": 81
     },
@@ -43451,9 +43452,9 @@
         16361,
         16362
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/cloud_posture.py:955` `load_config_report`, `:2010` `documents`, `:4901` `normalize_cloud_findings`, `:4803` `load_cspm_results`; tests `tests/test_w3_09a.py:246-251`, `tests/test_w3_09c.py:383-402`; docs `docs/W3_09C.md:1`",
-      "notes": "Normalizes/indexes exported AWS Config, CSPM and OCI records into reviewable structured data.",
+      "notes": "Normalizes/indexes exported AWS Config, CSPM and OCI records into reviewable structured data. [R3: rule-side only / in-memory index]",
       "source": "agent-26-classification.md",
       "proposal_count": 81
     },
@@ -43816,7 +43817,7 @@
         23247
       ],
       "status": "needs_research",
-      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`, `docs/**`; \"Velociraptor\"/\"VQL\" occur only in `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:17-18` and `docs/implementation/BACKLOG_CLUSTERS.json` metadata",
+      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`, `docs/**`; \"Velociraptor\"/\"VQL\" occur only in `.orchestra/input/proposal #17-18` and `docs/implementation/BACKLOG_CLUSTERS.json` metadata",
       "notes": "No VQL/Velociraptor code or plan. Adjacent generic hunting notebook (`garbage_intel/hunt_notebook.py:1-16`) records queries/artefacts but never evaluates VQL. External tool availability/licence unknown.",
       "source": "agent-26-classification.md",
       "proposal_count": 81
@@ -44999,7 +45000,7 @@
         7209
       ],
       "status": "needs_research",
-      "evidence": "no AST/code-flow classifier found (same paths as #18); `code_iac_audit.py:563` `_is_security_rule` classifies imported findings only; `static_triage.py:406` `classify_strings` classifies strings, not code flows",
+      "evidence": "no AST/code-flow classifier found (same paths as #18); `garbage_intel/code_iac_audit.py:563` `_is_security_rule` classifies imported findings only; `garbage_intel/static_triage.py:406` `classify_strings` classifies strings, not code flows",
       "notes": "Adjacent SAST-import/classification code exists but no AST or data/control-flow analysis.",
       "source": "agent-26-classification.md",
       "proposal_count": 81
@@ -46727,9 +46728,9 @@
         3725,
         3726
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/supply_chain.py:3560` (`build_component_index`: stable key, reuse count, projects), `:607` (`normalize_identifier`), `:677` (`component_identifiers`); `tests/test_w3_14b.py:378`; `docs/W3_14B.md:55`",
-      "notes": "Tested domain-specific component index with deterministic keys and reuse counts.",
+      "notes": "Tested domain-specific component index with deterministic keys and reuse counts. [R3: rule-side only / in-memory index]",
       "source": "agent-27-classification.md",
       "proposal_count": 81
     },
@@ -47547,7 +47548,7 @@
         4455
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:64120`; no match after searching `garbage_intel/supply_chain.py`, `garbage_intel/sbom.py`, `garbage_intel/reporting.py`, `docs/SBOM.md`, `docs/W3_14A.md`, `docs/W3_14B.md`; adjacent only: `component_identifiers` (`supply_chain.py:677`), `parse_license_expression` (`:813`), `explain_query` (`data_workbench.py:1105`, other domain)",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:64120`; no match after searching `garbage_intel/supply_chain.py`, `garbage_intel/sbom.py`, `garbage_intel/reporting.py`, `docs/SBOM.md`, `docs/W3_14A.md`, `docs/W3_14B.md`; adjacent only: `component_identifiers` (`garbage_intel/supply_chain.py:677`), `parse_license_expression` (`:813`), `explain_query` (`garbage_intel/data_workbench.py:1105`, other domain)",
       "notes": "No explanation/narrative generator turning SPDX packages and relationships into a human explanation with source-file references.",
       "source": "agent-28-classification.md",
       "proposal_count": 81
@@ -47819,9 +47820,9 @@
         4697,
         4698
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/supply_chain.py:3560` `build_component_index` (G-0698), `:222` `as_sbom_document`; `garbage_intel/sbom.py:808` `import_spdx_json` (preserves SPDXID); `docs/W3_14B.md:55`; `tests/test_w3_14b.py:378,381`",
-      "notes": "Deterministic local index of components and the projects that reuse them; SPDX identifiers kept distinct, deduplication by stable key.",
+      "notes": "Deterministic local index of components and the projects that reuse them; SPDX identifiers kept distinct, deduplication by stable key. [R3: rule-side only / in-memory index]",
       "source": "agent-28-classification.md",
       "proposal_count": 81
     },
@@ -48366,7 +48367,7 @@
         45927
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:65227`; no match after searching `garbage_intel/cti_export.py`, `garbage_intel/modules/taxii.py`, `garbage_intel/modules/attack.py`, `garbage_intel/compare.py`; `compare.py:79` compares saved search runs, not STIX; `sbom.py` comparators operate on SBOM, not STIX",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:65227`; no match after searching `garbage_intel/cti_export.py`, `garbage_intel/modules/taxii.py`, `garbage_intel/modules/attack.py`, `garbage_intel/compare.py`; `garbage_intel/compare.py:79` compares saved search runs, not STIX; `sbom.py` comparators operate on SBOM, not STIX",
       "notes": "No STIX bundle/collection diff or comparison (objects, relationships, versions, markings) exists; the two-query comparison in the README is a different feature.",
       "source": "agent-28-classification.md",
       "proposal_count": 81
@@ -48639,7 +48640,7 @@
         46251
       ],
       "status": "partial",
-      "evidence": "No dedicated explain function after searching `garbage_intel/modules/taxii.py`, `garbage_intel/cti_export.py`, `garbage_intel/modules/attack.py`; adjacent only: `taxii.py:356-368` raw `get_object`, `:371-382` `pattern_values`, `attack.py:377-418` technique detail, `:496` suggestions",
+      "evidence": "No dedicated explain function after searching `garbage_intel/modules/taxii.py`, `garbage_intel/cti_export.py`, `garbage_intel/modules/attack.py`; adjacent only: `garbage_intel/modules/taxii.py:356-368` raw `get_object`, `:371-382` `pattern_values`, `garbage_intel/modules/attack.py:377-418` technique detail, `:496` suggestions",
       "notes": "Raw JSON/detail views are returned; there is no human-readable explanation of a bundle or collection as a whole.",
       "source": "agent-29-classification.md",
       "proposal_count": 81
@@ -49277,7 +49278,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/iac_code_audit.py:1541-1574` `compare_secret_findings` with `first_commit`/`first_seen` (`:1553,1570`); `tests/test_w3_15b.py:314`",
-      "notes": "Tracks first-seen commit across two supplied reports only; no continuous monitoring/history walking (module forbids remote Git, `iac_code_audit.py:11`).",
+      "notes": "Tracks first-seen commit across two supplied reports only; no continuous monitoring/history walking (module forbids remote Git, `garbage_intel/iac_code_audit.py:11`).",
       "source": "agent-29-classification.md",
       "proposal_count": 81
     },
@@ -50278,7 +50279,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/iac_code_audit.py:1387` (`scan_secrets`), `:1449` (`import_secret_reports`), `:1541` (`compare_secret_findings`), `:1996` (`parse_git_diff`), `:2072` (`findings_in_diff`), `:218` (`_digest` SHA-256 fingerprint); `garbage_intel/data_governance.py:2418` (`_SECRET_PATTERNS`), `:2488` (`SecretFinding` with `fingerprint`); `garbage_intel/api.py:601-602` (`iac-audit` review/secrets routes expose `diff`/`findings-in-diff`/`compare`/`import`/`scan`, no `verify` op); `docs/W3_15B.md:31-43`",
-      "notes": "Diff parsing, secret scanning, report import, baseline comparison and truncated-hash fingerprints all exist, but no operation verifies the *integrity* of a diff/history (no hash-chain/signature/detached-checksum check over the commit/diff stream, unlike acquisition `verify` at `api.py:539`). Only the generic evidence-custody hash chain exists (`README.md:21`).",
+      "notes": "Diff parsing, secret scanning, report import, baseline comparison and truncated-hash fingerprints all exist, but no operation verifies the *integrity* of a diff/history (no hash-chain/signature/detached-checksum check over the commit/diff stream, unlike acquisition `verify` at `garbage_intel/api.py:539`). Only the generic evidence-custody hash chain exists (`README.md:21`).",
       "source": "agent-30-classification.md",
       "proposal_count": 81
     },
@@ -50368,7 +50369,7 @@
         21303
       ],
       "status": "planned",
-      "evidence": "no match after searching `README.md`, `docs/**`, `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for a prompt/filter tracker or garak/PyRIT integration; only backlog `...FUNCIONALIDADES.md:21252` and `docs/implementation/BACKLOG_CLUSTERS.json:68019`",
+      "evidence": "no match after searching `README.md`, `docs/**`, `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for a prompt/filter tracker or garak/PyRIT integration; only backlog `proposal #21252` and `docs/implementation/BACKLOG_CLUSTERS.json:68019`",
       "notes": "Backlog only. Generic `monitoring.py` schedules saved queries, not prompt/filter versions. Existing AI code is the assistant/investigator (`garbage_intel/assistant.py`, `garbage_intel/llm.py`, `garbage_intel/ai_agent.py`) — not prompt-security tooling.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
@@ -50459,7 +50460,7 @@
         20817
       ],
       "status": "planned",
-      "evidence": "no match after searching the same paths; backlog `...FUNCIONALIDADES.md:20766`, `docs/implementation/BACKLOG_CLUSTERS.json:68142`",
+      "evidence": "no match after searching the same paths; backlog `proposal #20766`, `docs/implementation/BACKLOG_CLUSTERS.json:68142`",
       "notes": "Backlog only. No taxonomy/classifier for prompt or filter records. `code_iac_audit.py` classifies code findings into ASVS, a different domain.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
@@ -50550,7 +50551,7 @@
         20655
       ],
       "status": "planned",
-      "evidence": "no match after searching the same paths; backlog `...FUNCIONALIDADES.md:20604`, `docs/implementation/BACKLOG_CLUSTERS.json:68265`",
+      "evidence": "no match after searching the same paths; backlog `proposal #20604`, `docs/implementation/BACKLOG_CLUSTERS.json:68265`",
       "notes": "Backlog only. `garbage_intel/compare.py` compares saved account/domain lookups, not prompts/filters. Not a duplicate of #5: compare = before/after diff, correlate = cross-record linkage.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
@@ -50641,7 +50642,7 @@
         20736
       ],
       "status": "planned",
-      "evidence": "no match after searching the same paths; backlog `...FUNCIONALIDADES.md:20685`, `docs/implementation/BACKLOG_CLUSTERS.json:68388`",
+      "evidence": "no match after searching the same paths; backlog `proposal #20685`, `docs/implementation/BACKLOG_CLUSTERS.json:68388`",
       "notes": "Backlog only. Correlation here is between prompt/filter records, not between people — no policy issue, but no implementation.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
@@ -50732,7 +50733,7 @@
         20898
       ],
       "status": "planned",
-      "evidence": "no match after searching the same paths; backlog `...FUNCIONALIDADES.md:20847`, `docs/implementation/BACKLOG_CLUSTERS.json:68511`",
+      "evidence": "no match after searching the same paths; backlog `proposal #20847`, `docs/implementation/BACKLOG_CLUSTERS.json:68511`",
       "notes": "Backlog only. No before/after diff over prompt or filter definitions.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
@@ -50823,7 +50824,7 @@
         20979
       ],
       "status": "planned",
-      "evidence": "no match after searching the same paths; backlog `...FUNCIONALIDADES.md:20928`, `docs/implementation/BACKLOG_CLUSTERS.json:68634`",
+      "evidence": "no match after searching the same paths; backlog `proposal #20928`, `docs/implementation/BACKLOG_CLUSTERS.json:68634`",
       "notes": "Backlog only. `garbage_intel/reporting.py` explains case records, not prompt/filter content.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
@@ -50914,8 +50915,8 @@
         21060
       ],
       "status": "planned",
-      "evidence": "no match after searching the same paths; backlog `...FUNCIONALIDADES.md:21009`, `docs/implementation/BACKLOG_CLUSTERS.json:68757`",
-      "notes": "Backlog only. Generic JSON/CSV/HTML export (`reporting.py:234,390,659,856`) has no prompt/filter section; `tools/evidence_export.py` exports evidence bytes only.",
+      "evidence": "no match after searching the same paths; backlog `proposal #21009`, `docs/implementation/BACKLOG_CLUSTERS.json:68757`",
+      "notes": "Backlog only. Generic JSON/CSV/HTML export (`garbage_intel/reporting.py:234,390,659,856`) has no prompt/filter section; `tools/evidence_export.py` exports evidence bytes only.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
     },
@@ -51005,7 +51006,7 @@
         21141
       ],
       "status": "planned",
-      "evidence": "no match after searching the same paths; backlog `...FUNCIONALIDADES.md:21090`, `docs/implementation/BACKLOG_CLUSTERS.json:68880`",
+      "evidence": "no match after searching the same paths; backlog `proposal #21090`, `docs/implementation/BACKLOG_CLUSTERS.json:68880`",
       "notes": "Backlog only. Report engine is case-oriented and has no prompt-security section selector.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
@@ -51096,7 +51097,7 @@
         21222
       ],
       "status": "planned",
-      "evidence": "no match after searching the same paths; backlog `...FUNCIONALIDADES.md:21171`, `docs/implementation/BACKLOG_CLUSTERS.json:69003`",
+      "evidence": "no match after searching the same paths; backlog `proposal #21171`, `docs/implementation/BACKLOG_CLUSTERS.json:69003`",
       "notes": "Backlog only. FTS5 global search (`README.md:49`) indexes case entities, not prompt/filter records.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
@@ -51187,7 +51188,7 @@
         20493
       ],
       "status": "planned",
-      "evidence": "no match after searching the same paths; backlog `...FUNCIONALIDADES.md:20442`, `docs/implementation/BACKLOG_CLUSTERS.json:69126`",
+      "evidence": "no match after searching the same paths; backlog `proposal #20442`, `docs/implementation/BACKLOG_CLUSTERS.json:69126`",
       "notes": "Backlog only. No prompt/filter inventory or stable dedup key. No third-party deps allowed, so garak/PyRIT could not simply be imported.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
@@ -51278,7 +51279,7 @@
         20574
       ],
       "status": "planned",
-      "evidence": "no match after searching the same paths; backlog `...FUNCIONALIDADES.md:20523`, `docs/implementation/BACKLOG_CLUSTERS.json:69249`",
+      "evidence": "no match after searching the same paths; backlog `proposal #20523`, `docs/implementation/BACKLOG_CLUSTERS.json:69249`",
       "notes": "Backlog only. `garbage_intel/validation.py` validates generic API input/schema, not prompt or filter schemas. `docs/SECURITY.md:110` notes a prompt injected through a search result cannot delete anything — a containment property, not prompt validation.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
@@ -51369,8 +51370,8 @@
         21384
       ],
       "status": "planned",
-      "evidence": "no match after searching the same paths; backlog `...FUNCIONALIDADES.md:21333`, `docs/implementation/BACKLOG_CLUSTERS.json:69372`",
-      "notes": "Backlog only. `llm.py:218` budgets system-prompt tokens; it does not hash or prove integrity of prompts/filters.",
+      "evidence": "no match after searching the same paths; backlog `proposal #21333`, `docs/implementation/BACKLOG_CLUSTERS.json:69372`",
+      "notes": "Backlog only. `garbage_intel/llm.py:218` budgets system-prompt tokens; it does not hash or prove integrity of prompts/filters.",
       "source": "agent-30-classification.md",
       "proposal_count": 81
     },
@@ -51733,8 +51734,8 @@
         46980
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/detection_lifecycle.py:901` (`parse_correlation_rule`), `:972` (`correlation_windows`), `:3307` (`compare_sensor_alerts`), `:793` (`attack_mapping`); `tests/test_w3_18a.py:186,196`, `tests/test_w3_18b.py:388`; `docs/W3_15A` counterpart in `api.py:611` (`detection/convert`)",
-      "notes": "Correlation of Sigma rules to ATT&CK and of alerts into flows, with parsed correlation rules/windows, is implemented and tested. Limitation: the module docstring (`detection_lifecycle.py:10-13`) states aggregations (`1 of them`, `",
+      "evidence": "`garbage_intel/detection_lifecycle.py:901` (`parse_correlation_rule`), `:972` (`correlation_windows`), `:3307` (`compare_sensor_alerts`), `:793` (`attack_mapping`); `tests/test_w3_18a.py:186,196`, `tests/test_w3_18b.py:388`; `docs/W3_15A` counterpart in `garbage_intel/api.py:611` (`detection/convert`)",
+      "notes": "Correlation of Sigma rules to ATT&CK and of alerts into flows, with parsed correlation rules/windows, is implemented and tested. Limitation: the module docstring (`garbage_intel/detection_lifecycle.py:10-13`) states aggregations (`1 of them`, `",
       "source": "agent-30-classification.md",
       "proposal_count": 81
     },
@@ -51823,9 +51824,9 @@
         47141,
         47142
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/detection_lifecycle.py:3028` (`detect_field_renames`), `:3432` (`ruleset_drift`), `:2442` (`release_notes`), `:1362` (`diff_conversion`), `:3499` (`update_checklist`); `tests/test_w3_18b.py:130,288,418`; `garbage_intel/api.py:610`",
-      "notes": "Tested change detection: field renames between versions, approved-vs-observed drift, and classified release notes.",
+      "notes": "Tested change detection: field renames between versions, approved-vs-observed drift, and classified release notes. [R3: rule-side only / in-memory index]",
       "source": "agent-30-classification.md",
       "proposal_count": 81
     },
@@ -52005,9 +52006,9 @@
         47303,
         47304
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/detection_lifecycle.py:4161` (`export_package` dispatcher), `:1541` (`export_package__w3_18a`), `:4043` (`export_package__w3_18b`), `:1287` (`convert_rule` backend rendering); `tests/test_w3_18a.py:274`, `tests/test_w3_18b.py:564,579`, `tests/test_w8_fix_01.py:128`",
-      "notes": "Tested offline export of approved Sigma rules with a lifecycle registry, and of a packaged rule set with manifest and optional local files. `convert_rule` covers the pySigma-style conversion of rules to backends.",
+      "notes": "Tested offline export of approved Sigma rules with a lifecycle registry, and of a packaged rule set with manifest and optional local files. `convert_rule` covers the pySigma-style conversion of rules to backends. [R3: rule-side only / in-memory index]",
       "source": "agent-31-classification.md",
       "proposal_count": 81
     },
@@ -52187,9 +52188,9 @@
         47465,
         47466
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/modules/sigma.py:152` (`load_package` parses the SigmaHQ zip and inserts rows), `:186-199` (`DELETE`/`executemany` into `sigma_rules` + `sigma_meta` with SHA-256); `tests/test_feeds.py:213,215`, `tests/test_cti_detections_improvements.py:387-401`",
-      "notes": "Real SQLite index of rules with id/title/status/level/techniques/logsource/raw YAML, bounded by entry/size caps. `refresh` is gated by the `sigma-rules` module and offline guard (`modules/sigma.py:204-225`).",
+      "notes": "Real SQLite index of rules with id/title/status/level/techniques/logsource/raw YAML, bounded by entry/size caps. `refresh` is gated by the `sigma-rules` module and offline guard (`garbage_intel/modules/sigma.py:204-225`). [R3: rule-side only / in-memory index]",
       "source": "agent-31-classification.md",
       "proposal_count": 81
     },
@@ -52460,9 +52461,9 @@
         47627,
         47628
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/detection_lifecycle.py:2493` (`verify_detection_package`: checks declared per-file SHA-256 against real bytes under `base_dir` and manifest `rules_digest`), `:1541` export emits the manifest; `tests/test_w8_fix_01.py:275`; `garbage_intel/modules/sigma.py:197` stores the package SHA-256",
-      "notes": "Genuine integrity verification of a rule package (shape-only without `base_dir`, real hash comparison with it). Declared pins in `sigma_validator.pin_ruleset:504` are deliberately *not* verified against a remote (docs `SIGMA_VALIDATOR.md:114-116`), but package integrity is covered here.",
+      "notes": "Genuine integrity verification of a rule package (shape-only without `base_dir`, real hash comparison with it). Declared pins in `sigma_validator.pin_ruleset:504` are deliberately *not* verified against a remote (docs `docs/SIGMA_VALIDATOR.md:114-116`), but package integrity is covered here. [R3: rule-side only / in-memory index]",
       "source": "agent-31-classification.md",
       "proposal_count": 81
     },
@@ -53645,7 +53646,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/modules/x509.py:197` (`parse_certificate`: names, validity, SANs, key, signature algorithm, fingerprints, SPKI pin); docstring `:5` — \"It never validates a chain\"; `garbage_intel/network_packets.py:1736` (`tls_certificates` enumerates every certificate in a TLS Certificate handshake); `garbage_intel/monitoring.py:243` (`expiry_warnings`); `tests/test_intel_target.py:41-84`, `tests/test_w3_11a.py:520-535`",
-      "notes": "Certificates are parsed and handshake chains enumerated, and expiry is monitored, but there is no chain building, path validation or trust-anchor check, and no OpenSSL integration (explicitly out of scope at `modules/x509.py:5-6`).",
+      "notes": "Certificates are parsed and handshake chains enumerated, and expiry is monitored, but there is no chain building, path validation or trust-anchor check, and no OpenSSL integration (explicitly out of scope at `garbage_intel/modules/x509.py:5-6`).",
       "source": "agent-31-classification.md",
       "proposal_count": 81
     },
@@ -55464,8 +55465,8 @@
         9558
       ],
       "status": "needs_research",
-      "evidence": "No match after searching `README.md`, `docs/`, `garbage_intel/**` (incl. `modules/`), `tools/**`, `web/**`, `tests/**` for `schemathesis",
-      "notes": "openapi [debug correction: harmonize tool-blocked family to needs_research (debug D09)]",
+      "evidence": "No Schemathesis import or dependency exists anywhere in garbage_intel/**, tools/** or tests/**; the stdlib-only offline design leaves the third-party tool's licence/availability unresolved. Matches exist only in the backlog proposal text.",
+      "notes": "needs_research: tool availability and licence must be decided before implementation (R3 evidence repair).",
       "source": "agent-33-classification.md",
       "proposal_count": 81
     },
@@ -55555,7 +55556,7 @@
         8829
       ],
       "status": "needs_research",
-      "evidence": "No match after the same repo-wide search as row 1; `garbage_intel/schema_audit.py:1-5` audits **SQLite** schema/migrations/WAL, not OpenAPI or HTTP responses. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:8788`.",
+      "evidence": "No match after the same repo-wide search as row 1; `garbage_intel/schema_audit.py:1-5` audits **SQLite** schema/migrations/WAL, not OpenAPI or HTTP responses. Proposal: `.orchestra/input/proposal #8788`.",
       "notes": "No inventory of API operations/responses exists. Distinct operation (inventory) from row 1 (index) — not a duplicate. [debug correction: harmonize tool-blocked family to needs_research (debug D09)]",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -55646,7 +55647,7 @@
         8910
       ],
       "status": "needs_research",
-      "evidence": "No match after the same repo-wide search as row 1. `garbage_intel/validation.py:1-13` is shared *input* validation for the loopback API/CLI (strings, ids, paths), not schema/response conformance validation. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:8869`.",
+      "evidence": "No match after the same repo-wide search as row 1. `garbage_intel/validation.py:1-13` is shared *input* validation for the loopback API/CLI (strings, ids, paths), not schema/response conformance validation. Proposal: `.orchestra/input/proposal #8869`.",
       "notes": "No spec-conformance or response-validation code. Distinct from rows 1-2. [debug correction: harmonize tool-blocked family to needs_research (debug D09)]",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -55737,7 +55738,7 @@
         9720
       ],
       "status": "needs_research",
-      "evidence": "No match after the same repo-wide search as row 1; integrity primitives exist for **evidence/custody** (`garbage_intel/evidence.py`, `garbage_intel/custody.py`) and case packages, not for OpenAPI documents or captured responses. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:9679`.",
+      "evidence": "No match after the same repo-wide search as row 1; integrity primitives exist for **evidence/custody** (`garbage_intel/evidence.py`, `garbage_intel/custody.py`) and case packages, not for OpenAPI documents or captured responses. Proposal: `.orchestra/input/proposal #9679`.",
       "notes": "No hashing/integrity check for API specs or responses. Distinct from rows 1-3. [debug correction: harmonize tool-blocked family to needs_research (debug D09)]",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -55919,7 +55920,7 @@
         19845
       ],
       "status": "planned",
-      "evidence": "Same no-match search as row 5. `garbage_intel/operator_workbench.py:3797` `note_boundary()` separates private notes from case facts (privacy), not trust-boundary classification. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:19804`.",
+      "evidence": "Same no-match search as row 5. `garbage_intel/operator_workbench.py:3797` `note_boundary()` separates private notes from case facts (privacy), not trust-boundary classification. Proposal: `.orchestra/input/proposal #19804`.",
       "notes": "Distinct operation from row 5.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -56010,7 +56011,7 @@
         19683
       ],
       "status": "planned",
-      "evidence": "Same no-match search as row 5; no code compares trust boundaries or threat models. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:19642`.",
+      "evidence": "Same no-match search as row 5; no code compares trust boundaries or threat models. Proposal: `.orchestra/input/proposal #19642`.",
       "notes": "Distinct operation.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -56101,7 +56102,7 @@
         19764
       ],
       "status": "planned",
-      "evidence": "Same no-match search as row 5. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:19723`.",
+      "evidence": "Same no-match search as row 5. Proposal: `.orchestra/input/proposal #19723`.",
       "notes": "\"Correlate\" applies to **trust boundaries** (system artifacts), not people; the security policy's person-correlation prohibition is not triggered. Distinct operation.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -56192,7 +56193,7 @@
         19926
       ],
       "status": "planned",
-      "evidence": "Same no-match search as row 5; no diff/drift detection for trust boundaries. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:19885`.",
+      "evidence": "Same no-match search as row 5; no diff/drift detection for trust boundaries. Proposal: `.orchestra/input/proposal #19885`.",
       "notes": "Distinct operation.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -56283,7 +56284,7 @@
         20007
       ],
       "status": "planned",
-      "evidence": "Same no-match search as row 5; no explanation engine for trust boundaries. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:19966`.",
+      "evidence": "Same no-match search as row 5; no explanation engine for trust boundaries. Proposal: `.orchestra/input/proposal #19966`.",
       "notes": "Distinct operation.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -56374,7 +56375,7 @@
         20088
       ],
       "status": "planned",
-      "evidence": "Same no-match search as row 5; the export code that exists is STIX/MISP/IOC (`garbage_intel/cti_export.py`) and reports, not threat models/trust boundaries. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:20047`.",
+      "evidence": "Same no-match search as row 5; the export code that exists is STIX/MISP/IOC (`garbage_intel/cti_export.py`) and reports, not threat models/trust boundaries. Proposal: `.orchestra/input/proposal #20047`.",
       "notes": "Distinct operation.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -56465,7 +56466,7 @@
         20169
       ],
       "status": "planned",
-      "evidence": "Same no-match search as row 5; `garbage_intel/reporting.py` and `garbage_intel/report_sections.py` render case reports, not trust-boundary reports. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:20128`.",
+      "evidence": "Same no-match search as row 5; `garbage_intel/reporting.py` and `garbage_intel/report_sections.py` render case reports, not trust-boundary reports. Proposal: `.orchestra/input/proposal #20128`.",
       "notes": "Distinct operation.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -56556,7 +56557,7 @@
         20250
       ],
       "status": "planned",
-      "evidence": "Same no-match search as row 5; FTS5 global search (`README.md` \"System\") indexes case records, not trust boundaries. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:20209`.",
+      "evidence": "Same no-match search as row 5; FTS5 global search (`README.md` \"System\") indexes case records, not trust boundaries. Proposal: `.orchestra/input/proposal #20209`.",
       "notes": "Distinct operation.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -56647,7 +56648,7 @@
         19521
       ],
       "status": "planned",
-      "evidence": "Same no-match search as row 5. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:19480`.",
+      "evidence": "Same no-match search as row 5. Proposal: `.orchestra/input/proposal #19480`.",
       "notes": "Distinct operation.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -56738,7 +56739,7 @@
         19602
       ],
       "status": "planned",
-      "evidence": "Same no-match search as row 5; no schema/consistency validation for trust-boundary models. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:19561`.",
+      "evidence": "Same no-match search as row 5; no schema/consistency validation for trust-boundary models. Proposal: `.orchestra/input/proposal #19561`.",
       "notes": "Distinct operation.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -56829,7 +56830,7 @@
         20412
       ],
       "status": "planned",
-      "evidence": "Same no-match search as row 5; no integrity verification for trust-boundary models. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:20371`.",
+      "evidence": "Same no-match search as row 5; no integrity verification for trust-boundary models. Proposal: `.orchestra/input/proposal #20371`.",
       "notes": "Distinct operation.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
@@ -57285,7 +57286,7 @@
       ],
       "status": "partial",
       "evidence": "Detection primitives: `garbage_intel/temporal_hunt.py:543` `detect_frequency_shifts` (spikes/drops), `garbage_intel/temporal_hunt.py:1410` `detect_event_duplicates`, `garbage_intel/temporal_hunt.py:1351` `review_timezone_divergence`, `garbage_intel/temporal_hunt.py:1067` `compare_timelines` (match/unmatched), `garbage_intel/hunt_timeline.py:604` `detect_clock_skew`; tests `tests/test_w3_19b.py:22,186,278,296,312`, `tests/test_w3_19a.py:137`",
-      "notes": "No tamper/change detector over the event records themselves; `_content_hash` (`temporal_hunt.py:339`) is used only for dedup/comparison, and timeline events have no hash chain.",
+      "notes": "No tamper/change detector over the event records themselves; `_content_hash` (`garbage_intel/temporal_hunt.py:339`) is used only for dedup/comparison, and timeline events have no hash chain.",
       "source": "agent-34-classification.md",
       "proposal_count": 81
     },
@@ -57648,7 +57649,7 @@
         24138
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/db.py:1091-1097` `SEARCH_SOURCES` indexes timestamped `observations` (case timeline events) via FTS5; `garbage_intel/db.py:1110-1151` index + triggers, LIKE fallback `db.py:1113`.",
+      "evidence": "`garbage_intel/db.py:1091-1097` `SEARCH_SOURCES` indexes timestamped `observations` (case timeline events) via FTS5; `garbage_intel/db.py:1110-1151` index + triggers, LIKE fallback `garbage_intel/db.py:1113`.",
       "notes": "Imported Plaso/Timesketch events are in-memory only (`docs/W3_19B.md:9,56`) and are not indexed; no index keyed by parser/event-id provenance.",
       "source": "agent-34-classification.md",
       "proposal_count": 81
@@ -58740,7 +58741,7 @@
         18306
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/db.py:1091-1097` FTS5 `SEARCH_SOURCES` indexes `evidence` title/description/sha256/type; `db.py:1110-1151` triggers keep it current; `tools/evidence_export.py:193-223` enumerates proof-bearing custody events.",
+      "evidence": "`garbage_intel/db.py:1091-1097` FTS5 `SEARCH_SOURCES` indexes `evidence` title/description/sha256/type; `garbage_intel/db.py:1110-1151` triggers keep it current; `tools/evidence_export.py:193-223` enumerates proof-bearing custody events.",
       "notes": "`evidence_events` hashes are not in `SEARCH_SOURCES`; no index for Rekor UUIDs/inclusion proofs (and no Rekor data exists to index).",
       "source": "agent-34-classification.md",
       "proposal_count": 81
@@ -58922,7 +58923,7 @@
         17658
       ],
       "status": "needs_research",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:79495`; `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:17617`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for `rekor`, `inclusion proof`, `signed entry timestamp` or a transparency-log proof parser (the only `Rekor` hits are backlog docs and the slice). Adjacent local checks: `garbage_intel/acquisition_workflow.py:808` (`verify_timestamp_token`), `:822-823` (\"TSA signature and certificate trust path require an external, trusted verifier\"), `:1135` (`verify_receipt`), `garbage_intel/acquisition_ops.py:1924` (`verify_export_receipt`).",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:79495`; `.orchestra/input/proposal #17617`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for `rekor`, `inclusion proof`, `signed entry timestamp` or a transparency-log proof parser (the only `Rekor` hits are backlog docs and the slice). Adjacent local checks: `garbage_intel/acquisition_workflow.py:808` (`verify_timestamp_token`), `:822-823` (\"TSA signature and certificate trust path require an external, trusted verifier\"), `:1135` (`verify_receipt`), `garbage_intel/acquisition_ops.py:1924` (`verify_export_receipt`).",
       "notes": "Documented only as backlog proposals; those adjacent functions validate local receipts/RFC 3161 message imprints, not Rekor log entries. Distinct from #2 (structural validation vs integrity check), not a duplicate. [debug correction: harmonize Rekor transparency family to needs_research (debug D09)]",
       "source": "agent-35-classification.md",
       "proposal_count": 81
@@ -59013,7 +59014,7 @@
         18468
       ],
       "status": "needs_research",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:79618`; `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:18427`; no Rekor/Merkle/log-proof integrity function after searching `garbage_intel/**`, `tools/**`, `tests/**`. Generic local integrity: `garbage_intel/custody.py:29,74` (hash-chained evidence event log), `garbage_intel/evidence.py:300` (`verify_evidence`), `garbage_intel/supply_chain.py:1520` (`verify_attestation_signature`, an in-toto RSA envelope verifier).",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:79618`; `.orchestra/input/proposal #18427`; no Rekor/Merkle/log-proof integrity function after searching `garbage_intel/**`, `tools/**`, `tests/**`. Generic local integrity: `garbage_intel/custody.py:29,74` (hash-chained evidence event log), `garbage_intel/evidence.py:300` (`verify_evidence`), `garbage_intel/supply_chain.py:1520` (`verify_attestation_signature`, an in-toto RSA envelope verifier).",
       "notes": "Local custody chains and in-toto signatures are not transparency-log proofs; no inclusion-proof or signed-entry-timestamp verification exists. Not a duplicate of #1 (integrity vs validation). [debug correction: harmonize Rekor transparency family to needs_research (debug D09)]",
       "source": "agent-35-classification.md",
       "proposal_count": 81
@@ -59469,7 +59470,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/vuln_context.py:1545` (`detect_advisory_conflicts`, G-0614 vendor vs aggregator divergences); `garbage_intel/vuln_lifecycle.py:337` (`detect_backports`), `:1476` (`reappearing_findings`), `:1574` (`compare_scans` state changes), `:3023` (`reevaluate_exceptions`); `tests/test_w3_13a.py:284`, `tests/test_w3_13b.py:429`.",
-      "notes": "Detects contradictory advisories and finding-state changes, but not temporal changes to CVE/advisory records themselves (no NVD/OSV record diff and no KEV snapshot-to-snapshot diff; `modules/cisa_kev.py:399` keeps only one cache).",
+      "notes": "Detects contradictory advisories and finding-state changes, but not temporal changes to CVE/advisory records themselves (no NVD/OSV record diff and no KEV snapshot-to-snapshot diff; `garbage_intel/modules/cisa_kev.py:399` keeps only one cache).",
       "source": "agent-35-classification.md",
       "proposal_count": 81
     },
@@ -61289,7 +61290,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/windows_artifacts_advanced.py:1602` (`import_evtx_bookmarks`), `:1664` (`export_evtx_bookmarks`) track `source_file`/`channel`/`event_record_id` references; `garbage_intel/monitoring.py` schedules monitors generically; `tests/test_w3_03c.py:461-495`.",
-      "notes": "Bookmark tracking of positions exists; no EVTX file watcher/tailer and no Hayabusa/Chainsaw integration. \"Nenhum registro EVTX é copiado ou lido\" (`windows_artifacts_advanced.py:1657`).",
+      "notes": "Bookmark tracking of positions exists; no EVTX file watcher/tailer and no Hayabusa/Chainsaw integration. \"Nenhum registro EVTX é copiado ou lido\" (`garbage_intel/windows_artifacts_advanced.py:1657`).",
       "source": "agent-36-classification.md",
       "proposal_count": 81
     },
@@ -61470,7 +61471,7 @@
         24543
       ],
       "status": "partial",
-      "evidence": "No EVTX-vs-EVTX comparator after searching `garbage_intel/windows_*.py`, `garbage_intel/compare.py:79` (generic `compare_runs`), `garbage_intel/windows_artifacts_advanced.py:442` (`diff_audit_policy`), `:1207` (`diff_appx_inventories`), `garbage_intel/windows_forensics.py:630,1635` (prefetch/hive comparisons).",
+      "evidence": "No EVTX-vs-EVTX comparator after searching `garbage_intel/windows_*.py`, `garbage_intel/compare.py:79` (generic `compare_runs`), `garbage_intel/windows_artifacts_advanced.py:442` (`diff_audit_policy`), `:1207` (`diff_appx_inventories`), `garbage_intel/garbage_intel/windows_forensics.py:630,1635` (prefetch/hive comparisons).",
       "notes": "Only generic diff helpers for other artifact types exist; no function accepts two EVTX files/record sets to compare.",
       "source": "agent-36-classification.md",
       "proposal_count": 81
@@ -61835,7 +61836,7 @@
       ],
       "status": "partial",
       "evidence": "`garbage_intel/windows_artifacts.py:188` (`extract_event_records` → dicts), `:261` (`analyse_evtx`); `garbage_intel/windows_artifacts_advanced.py:1664` (`export_evtx_bookmarks` → in-memory JSON); `tests/test_w3_03c.py:479,621`.",
-      "notes": "Exports record headers and bookmark references only; no BinXML payload export, no disk write (`windows_artifacts_advanced.py:1681`).",
+      "notes": "Exports record headers and bookmark references only; no BinXML payload export, no disk write (`garbage_intel/windows_artifacts_advanced.py:1681`).",
       "source": "agent-36-classification.md",
       "proposal_count": 81
     },
@@ -64109,7 +64110,7 @@
         48357
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/report_sections.py:20-21` (SECTIONS has no YARA); `garbage_intel/reporting.py:189,239`; `garbage_intel/modules/file_intel.py:1734-1751` (YARA findings attached to a file analysis); `garbage_intel/static_triage.py:4497` (`static_coverage_report`); proposal `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:48316`",
+      "evidence": "`garbage_intel/report_sections.py:20-21` (SECTIONS has no YARA); `garbage_intel/reporting.py:189,239`; `garbage_intel/modules/file_intel.py:1734-1751` (YARA findings attached to a file analysis); `garbage_intel/static_triage.py:4497` (`static_coverage_report`); proposal `.orchestra/input/proposal #48316`",
       "notes": "YARA matches are produced and embedded in analyses, but no report section/selector emits a dedicated rules-and-matches report in the proposal formats.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -64200,7 +64201,7 @@
         48438
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/db.py:1091-1098` (SEARCH_SOURCES: `file_analyses` indexed by name/format/sha256/media_type only); `garbage_intel/workspace.py:1030,1682`; `garbage_intel/modules/yara_rules.py:88` (rulesets stored, not FTS-indexed); proposal `...FUNCIONALIDADES.md:48397`",
+      "evidence": "`garbage_intel/db.py:1091-1098` (SEARCH_SOURCES: `file_analyses` indexed by name/format/sha256/media_type only); `garbage_intel/workspace.py:1030,1682`; `garbage_intel/modules/yara_rules.py:88` (rulesets stored, not FTS-indexed); proposal `proposal #48397`",
       "notes": "Generic FTS5 global search exists; no index keyed by YARA rule name/tag/source hash or match.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -64473,7 +64474,7 @@
         48600
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/static_triage.py:4081-4125` (records `source_sha256` and canonical per-rule sha256 but performs no verification against a known-good digest); `garbage_intel/evidence.py:300` (`verify_evidence`, generic evidence hash check); `README.md:21` (hash-chained custody); proposal `...FUNCIONALIDADES.md:48559`",
+      "evidence": "`garbage_intel/static_triage.py:4081-4125` (records `source_sha256` and canonical per-rule sha256 but performs no verification against a known-good digest); `garbage_intel/evidence.py:300` (`verify_evidence`, generic evidence hash check); `README.md:21` (hash-chained custody); proposal `proposal #48559`",
       "notes": "Hashes are recorded, not verified; no YARA-specific integrity verdict.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -64564,7 +64565,7 @@
         29079
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/monitoring.py:146,262` (`create_monitor`, `run_monitor` — saved queries only); `garbage_intel/macos_artifacts.py:299,438,487` (offline one-shot parsers); proposal `...FUNCIONALIDADES.md:29038`",
+      "evidence": "`garbage_intel/monitoring.py:146,262` (`create_monitor`, `run_monitor` — saved queries only); `garbage_intel/macos_artifacts.py:299,438,487` (offline one-shot parsers); proposal `proposal #29038`",
       "notes": "No watcher/scheduled comparison over exported Unified Logs or plists; monitoring is for saved connector queries.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -64746,7 +64747,7 @@
         28431
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/api.py:551` (macOS compare ops: fsevents, launch_items, tcc, tm_snapshots, firmware, filevault, file_sharing, code_signatures — no logs/plist); `garbage_intel/macos_forensics_extra.py:1046,1416,1738`; `garbage_intel/macos_inventory.py:391,1106,1505,1895`; proposal `...FUNCIONALIDADES.md:28390`",
+      "evidence": "`garbage_intel/api.py:551` (macOS compare ops: fsevents, launch_items, tcc, tm_snapshots, firmware, filevault, file_sharing, code_signatures — no logs/plist); `garbage_intel/macos_forensics_extra.py:1046,1416,1738`; `garbage_intel/macos_inventory.py:391,1106,1505,1895`; proposal `proposal #28390`",
       "notes": "Tested, API-exposed macOS comparisons exist but for adjacent artifacts; no before/after diff of Unified Logs or plist metadata.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -64837,7 +64838,7 @@
         28512
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/macos_forensics_extra.py:467` (`correlate_fsevents`, G-0204, FSEvents↔APFS inventory); `docs/W3_05A.md:36`; proposal `...FUNCIONALIDADES.md:28471`",
+      "evidence": "`garbage_intel/macos_forensics_extra.py:467` (`correlate_fsevents`, G-0204, FSEvents↔APFS inventory); `docs/W3_05A.md:36`; proposal `proposal #28471`",
       "notes": "Correlation glue exists for FSEvents, not between Unified Logs and plist; correlation is of system artifacts, not people, so no policy issue.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -64928,7 +64929,7 @@
         28674
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/macos_artifacts.py:717` (`directory_changes`, FSEvents only); `tests/test_macos_artifacts.py:275`; `garbage_intel/macos_forensics_extra.py:1046` (compare_launch_items), `:1416` (compare_tm_snapshots); proposal `...FUNCIONALIDADES.md:28633`",
+      "evidence": "`garbage_intel/macos_artifacts.py:717` (`directory_changes`, FSEvents only); `tests/test_macos_artifacts.py:275`; `garbage_intel/macos_forensics_extra.py:1046` (compare_launch_items), `:1416` (compare_tm_snapshots); proposal `proposal #28633`",
       "notes": "Change/diff detection exists for FSEvents and adjacent artifacts; no before/after change summary for Unified Logs or plist.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -65019,7 +65020,7 @@
         28755
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/macos_artifacts.py:219-223,238` (warnings/notes on skipped records); `garbage_intel/macos_inventory.py:2064` (`classify_findings`: evidence-backed conclusions vs absence-based hypotheses); `docs/W3_05B.md:57`; proposal `...FUNCIONALIDADES.md:28714`",
+      "evidence": "`garbage_intel/macos_artifacts.py:219-223,238` (warnings/notes on skipped records); `garbage_intel/macos_inventory.py:2064` (`classify_findings`: evidence-backed conclusions vs absence-based hypotheses); `docs/W3_05B.md:57`; proposal `proposal #28714`",
       "notes": "Parsers emit explanatory notes and reason labels; no standalone \"explain this log/plist\" operation with stable reason codes.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -65110,7 +65111,7 @@
         28836
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/macos_artifacts.py:299` (`parse_log_export` normalizes a log export to JSON-able dicts), `:438` (`parse_logarchive_plist`); `docs/MACOS_ARTIFACTS.md:3-5` (module writes no files); `garbage_intel/api.py:553` (parse op `plist`, but no log-export op); proposal `...FUNCIONALIDADES.md:28795`",
+      "evidence": "`garbage_intel/macos_artifacts.py:299` (`parse_log_export` normalizes a log export to JSON-able dicts), `:438` (`parse_logarchive_plist`); `docs/MACOS_ARTIFACTS.md:3-5` (module writes no files); `garbage_intel/api.py:553` (parse op `plist`, but no log-export op); proposal `proposal #28795`",
       "notes": "Normalized results are serializable, and plist parsing is API-exposed, but there is no explicit export flow for Unified Logs/plist analyses in the proposal formats.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -65201,7 +65202,7 @@
         28917
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/report_sections.py:20-21` (no macOS section); `garbage_intel/macos_inventory.py:2231` (`parser_compatibility_report` — static version matrix); `garbage_intel/macos_forensics_extra.py:1910` (`analyze_diagnostic_reports`); proposal `...FUNCIONALIDADES.md:28876`",
+      "evidence": "`garbage_intel/report_sections.py:20-21` (no macOS section); `garbage_intel/macos_inventory.py:2231` (`parser_compatibility_report` — static version matrix); `garbage_intel/macos_forensics_extra.py:1910` (`analyze_diagnostic_reports`); proposal `proposal #28876`",
       "notes": "macOS report-like helpers describe parser compatibility/diagnostic summaries, not an analyst report over Unified Logs/plist content.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -65292,7 +65293,7 @@
         28998
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/db.py:1091-1098` (FTS5 sources: cases, entities, sources, evidence, observations, file analyses — no logs/plist); `garbage_intel/workspace.py:1030`; proposal `...FUNCIONALIDADES.md:28957`",
+      "evidence": "`garbage_intel/db.py:1091-1098` (FTS5 sources: cases, entities, sources, evidence, observations, file analyses — no logs/plist); `garbage_intel/workspace.py:1030`; proposal `proposal #28957`",
       "notes": "Generic global-search index exists; no log/plist index keyed by timestamp, subsystem, plist key or source path.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -65383,7 +65384,7 @@
         28269
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/macos_artifacts.py:487` (`read_logarchive_metadata`, G-0202 — plist property/timestamp inventory); `tests/test_macos_artifacts.py:200,215`; `garbage_intel/macos_inventory.py:2000` (`artifact_completeness_profile`, includes `unified_log`); `garbage_intel/macos_forensics_extra.py:1574` (`inventory_configuration_profiles`); proposal `...FUNCIONALIDADES.md:28228`",
+      "evidence": "`garbage_intel/macos_artifacts.py:487` (`read_logarchive_metadata`, G-0202 — plist property/timestamp inventory); `tests/test_macos_artifacts.py:200,215`; `garbage_intel/macos_inventory.py:2000` (`artifact_completeness_profile`, includes `unified_log`); `garbage_intel/macos_forensics_extra.py:1574` (`inventory_configuration_profiles`); proposal `proposal #28228`",
       "notes": "Tested inventory of logarchive plists plus a macOS-version completeness profile; no single flow inventories both Unified Logs events and plists with one stable key.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -65474,7 +65475,7 @@
         28350
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/macos_artifacts.py:438,487-544` (malformed plist → `ValueError`, corrupt plists skipped with warnings); `tests/test_macos_artifacts.py:198,225,228,240`; `garbage_intel/macos_inventory.py:2191` (`validate_synthetic_fixtures`, G-0249); `garbage_intel/validation.py:55`; proposal `...FUNCIONALIDADES.md:28309`",
+      "evidence": "`garbage_intel/macos_artifacts.py:438,487-544` (malformed plist → `ValueError`, corrupt plists skipped with warnings); `tests/test_macos_artifacts.py:198,225,228,240`; `garbage_intel/macos_inventory.py:2191` (`validate_synthetic_fixtures`, G-0249); `garbage_intel/validation.py:55`; proposal `proposal #28309`",
       "notes": "Parser-level error handling and fixture validation exist; no schema validator returning per-record errors for log/plist exports.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -65565,7 +65566,7 @@
         29160
       ],
       "status": "partial",
-      "evidence": "`docs/MACOS_ARTIFACTS.md:167` (\"Não assina, não verifica hash e não estabelece cadeia de custódia\"); `garbage_intel/evidence.py:300` (`verify_evidence` for uploaded files); `README.md:21`; proposal `...FUNCIONALIDADES.md:29119`",
+      "evidence": "`docs/MACOS_ARTIFACTS.md:167` (\"Não assina, não verifica hash e não estabelece cadeia de custódia\"); `garbage_intel/evidence.py:300` (`verify_evidence` for uploaded files); `README.md:21`; proposal `proposal #29119`",
       "notes": "The macOS module explicitly disclaims hashing/signing/custody; only whole-file evidence custody can cover an exported log/plist.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -65656,7 +65657,7 @@
         35883
       ],
       "status": "planned",
-      "evidence": "`garbage_intel/db.py:416-421` (`media-forensics` registered `0.0.0`/`planned`: \"only hashing and metadata exist today\"); `docs/SNIPER.md:328` (FFmpeg/áudio \"continua planejado\"); `docs/AUDITORIA_PLATAFORMA.md:35`; proposal `...FUNCIONALIDADES.md:35842`; cluster `docs/implementation/BACKLOG_CLUSTERS.json:88597`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md` for any audio/spectrogram implementation",
+      "evidence": "`garbage_intel/db.py:416-421` (`media-forensics` registered `0.0.0`/`planned`: \"only hashing and metadata exist today\"); `docs/SNIPER.md:328` (FFmpeg/áudio \"continua planejado\"); `docs/AUDITORIA_PLATAFORMA.md:35`; proposal `proposal #35842`; cluster `docs/implementation/BACKLOG_CLUSTERS.json:88597`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md` for any audio/spectrogram implementation",
       "notes": "No audio data model, decoder or watcher exists; generic `monitoring.py` cannot monitor a non-existent stream artifact. Consistent with agent 39's classification of the other FFmpeg/audio flows.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -65747,7 +65748,7 @@
         35397
       ],
       "status": "planned",
-      "evidence": "same registry/doc evidence as #18 (`garbage_intel/db.py:416-421`, `docs/SNIPER.md:328`, `docs/AUDITORIA_PLATAFORMA.md:35`); proposal `...FUNCIONALIDADES.md:35356`; cluster `docs/implementation/BACKLOG_CLUSTERS.json:88720`; no Python/JS classifier for audio streams or spectrograms after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`",
+      "evidence": "same registry/doc evidence as #18 (`garbage_intel/db.py:416-421`, `docs/SNIPER.md:328`, `docs/AUDITORIA_PLATAFORMA.md:35`); proposal `proposal #35356`; cluster `docs/implementation/BACKLOG_CLUSTERS.json:88720`; no Python/JS classifier for audio streams or spectrograms after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`",
       "notes": "`classify_findings`/`categorise_defender_events` are other domains. No `needs_research`: agent 39 already audited FFmpeg availability/licensing and recorded it as an optional, not-integrated engine.",
       "source": "agent-38-classification.md",
       "proposal_count": 81
@@ -65838,7 +65839,7 @@
         35235
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:88843` (tool FFmpeg at `:88929`); `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:35194`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:88843` (tool FFmpeg at `:88929`); `.orchestra/input/proposal #35194`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
       "notes": "Backlog only. `garbage_intel/compare.py:1-8` compares saved account/domain lookups, not audio streams. Not a duplicate of #2: compare = before/after diff, correlate = cross-stream alignment.",
       "source": "agent-39-classification.md",
       "proposal_count": 81
@@ -65929,7 +65930,7 @@
         35316
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:88966` (tool FFmpeg at `:89052`); `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:35275`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:88966` (tool FFmpeg at `:89052`); `.orchestra/input/proposal #35275`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
       "notes": "Backlog only. Correlation here is between audio streams/spectrograms, not between people — no policy issue. Not a duplicate of #1 (distinct verb/behavior).",
       "source": "agent-39-classification.md",
       "proposal_count": 81
@@ -66020,7 +66021,7 @@
         35478
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89089` (tool FFmpeg at `:89175`); `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:35437`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89089` (tool FFmpeg at `:89175`); `.orchestra/input/proposal #35437`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
       "notes": "Backlog only. No audio change-detection flow; generic timestamp/diff code is for other domains.",
       "source": "agent-39-classification.md",
       "proposal_count": 81
@@ -66111,7 +66112,7 @@
         35559
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89212` (tool FFmpeg at `:89298`); `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:35518`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89212` (tool FFmpeg at `:89298`); `.orchestra/input/proposal #35518`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
       "notes": "Backlog only. `garbage_intel/reporting.py` explains case records, not FFmpeg/spectrogram output.",
       "source": "agent-39-classification.md",
       "proposal_count": 81
@@ -66202,7 +66203,7 @@
         35640
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89335` (tool FFmpeg at `:89421`); `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:35599`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89335` (tool FFmpeg at `:89421`); `.orchestra/input/proposal #35599`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
       "notes": "Backlog only. `tools/evidence_export.py` / `garbage_intel/reporting.py` export evidence bytes, not extracted audio streams or spectrogram images.",
       "source": "agent-39-classification.md",
       "proposal_count": 81
@@ -66293,7 +66294,7 @@
         35721
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89458` (tool FFmpeg at `:89544`); `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:35680`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89458` (tool FFmpeg at `:89544`); `.orchestra/input/proposal #35680`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
       "notes": "Backlog only. Report engine (`garbage_intel/reporting.py`) has no audio section selector.",
       "source": "agent-39-classification.md",
       "proposal_count": 81
@@ -66384,7 +66385,7 @@
         35802
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89581` (tool FFmpeg at `:89667`); `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:35761`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89581` (tool FFmpeg at `:89667`); `.orchestra/input/proposal #35761`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
       "notes": "Backlog only. FTS5 search indexes case entities, not audio stream/spectrogram metadata.",
       "source": "agent-39-classification.md",
       "proposal_count": 81
@@ -66475,7 +66476,7 @@
         35073
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89704` (tool FFmpeg at `:89790`); `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:35032`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89704` (tool FFmpeg at `:89790`); `.orchestra/input/proposal #35032`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
       "notes": "Backlog only. `garbage_intel/modules/file_intel.py` inventories generic files (hash/EXIF/PDF/ZIP metadata), not audio streams/spectrograms.",
       "source": "agent-39-classification.md",
       "proposal_count": 81
@@ -66566,7 +66567,7 @@
         35154
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89827` (tool FFmpeg at `:89913`); `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:35113`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89827` (tool FFmpeg at `:89913`); `.orchestra/input/proposal #35113`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
       "notes": "Backlog only. `garbage_intel/validation.py` validates generic input/schema, not decoded audio stream metadata.",
       "source": "agent-39-classification.md",
       "proposal_count": 81
@@ -66657,11 +66658,13 @@
         35964
       ],
       "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89950` (tool FFmpeg at `:90036`); `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:35923`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
+      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:89950` (tool FFmpeg at `:90036`); `.orchestra/input/proposal #35923`; no implementation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`, `README.md`",
       "notes": "Backlog only. SHA-256 file hashing/custody exists but no stream-level integrity proof for audio.",
       "source": "agent-39-classification.md",
       "proposal_count": 81
     }
   },
-  "debug_corrections_applied": 20
+  "debug_corrections_applied": 20,
+  "citation_normalisation": "applied (R1) + path resolution",
+  "r3_downgrades_applied": 7
 }

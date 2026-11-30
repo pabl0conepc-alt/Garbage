@@ -51,3 +51,6 @@
 | 001 | B | D02 | — | done — 3 status corrections |
 | 001 | B | D05 | — | done — 8 citation defects |
 | 001 | B | D08 | — | done — 76 verified, no status reversals |
+| 001 | C | R1 | — | done — 3 fixes applied |
+| 001 | C | R4 | — | done — feasibility ranked |
+| 001 | C | R2 | — | done — 0 policy violations |

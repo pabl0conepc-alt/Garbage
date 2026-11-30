@@ -78,3 +78,7 @@ diffs; (2) no AST-level correlation, explanation or index for SAST (#2, #4, #7) 
 consumes Semgrep/Bandit findings but does not model AST nodes or data-flow graphs; (3) no
 domain-specific export or unified report for either SAST or SBOM (#5, #6, #17, #18) — outputs
 remain in-memory dicts or narrow summaries despite the nine declared proposal formats.
+
+## Applied corrections
+
+- SBOM CycloneDX — indexar componentes e dependências → `partial` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

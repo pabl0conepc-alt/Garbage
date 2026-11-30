@@ -6,11 +6,13 @@
 
 ## Status counts
 
-- existing: 192
-- partial: 352
-- planned: 151
+(Fase A snapshot before the 20 verified debug corrections; see `FEATURE_STATUS.json` for the final counts.)
+
+- existing: 181
+- partial: 360
+- planned: 148
 - rejected: 0
-- needs_research: 37
+- needs_research: 43
 
 ## Gap notes from audit agents
 
@@ -1087,3 +1089,13 @@ CycloneDX, STIX 2.1) is wired to an audio flow. Per capability:
 8. **Inventariar** — no ffprobe-driven inventory with per-field provenance and stable dedup key; only generic file metadata/hashing exists.
 9. **Validar** — no schema validator for audio stream/spectrogram records with per-record errors.
 10. **Verificar integridade** — no stream-level integrity verification (only whole-file SHA-256 custody).
+
+## Final status counts (post-correction, authoritative)
+
+- existing: 174
+- partial: 367
+- planned: 148
+- rejected: 0
+- needs_research: 43
+
+Includes 20 debug corrections and 7 R3 downgrades.

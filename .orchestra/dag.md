@@ -1,6 +1,6 @@
 ---
-total_tasks: "39"
-completed: 1
+total_tasks: 39
+completed: 39
 failed: 0
 status: done
 ---

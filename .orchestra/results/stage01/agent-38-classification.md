@@ -95,3 +95,7 @@ rejected 0, needs_research 0.
   evidence custody is available.
 - #18/#19 Áudio — decide on an optional FFmpeg/ffprobe adapter (read-only, explicit consent, licensed
   dependency check), then define a stream/spectrogram record model before any verb can be built.
+
+## Applied corrections
+
+- YARA — inventariar regras e correspondências → `partial` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

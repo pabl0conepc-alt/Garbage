@@ -108,3 +108,7 @@ licence research is required, and no capability was rejected for policy reasons.
 - `planned`: 2 (#9, #18)
 - `rejected`: 0
 - `needs_research`: 0
+
+## Applied corrections
+
+- SBOM SPDX — indexar pacotes e relações → `partial` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

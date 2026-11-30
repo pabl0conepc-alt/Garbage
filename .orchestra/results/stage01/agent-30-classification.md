@@ -62,3 +62,7 @@ and none is the same behaviour as another row.
 - **#19 Explicar regras e eventos (partial)** — wire `attribution_report`, `record_rationale`,
   `capture_context` and `synthetic_log_examples` into one explain operation with stable reason
   codes for a single Sigma rule or event; today they are independent descriptive reports.
+
+## Applied corrections
+
+- Sigma — detectar alterações regras e eventos → `partial` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

@@ -60,3 +60,7 @@ All 14 non-existing capabilities are `needs_research` (none are `partial` or `pl
   and code-flow findings. Adjacent helpers classify imported findings (`code_iac_audit.py:563`
   `_is_security_rule`) or FLOSS strings (`static_triage.py:406` `classify_strings`), but no
   AST/code-flow classifier exists. Same external-tool research dependency as #18.
+
+## Applied corrections
+
+- Postura cloud — indexar configurações e auditoria → `partial` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

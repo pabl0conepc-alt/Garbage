@@ -45,3 +45,7 @@ Method: searched `README.md`, `DEVELOPMENT_STATUS.md`, `docs/**`, `garbage_intel
 - #19 inventariar: inventory Rekor-style Proof objects with UUID, log index, tree size and proof hash.
 
 No capability in this slice is `rejected` under the security policy: none involves people search/profiling, unauthorized access, exploitation, stealth collection or credential theft.
+
+## Applied corrections
+
+- Transparência — correlacionar provas de logs → `needs_research` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

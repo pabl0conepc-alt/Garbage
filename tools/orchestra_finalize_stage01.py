@@ -88,9 +88,24 @@ def main() -> None:
     ]
     (IMPL / "PROGRESS.md").write_text("\n".join(progress), encoding="utf-8")
 
+    # Keep STAGE01_AUDIT.md in sync with the authoritative post-correction data.
+    audit = IMPL / "STAGE01_AUDIT.md"
+    text = audit.read_text(encoding="utf-8")
+    marker = "## Final status counts (post-correction, authoritative)"
+    if marker in text:
+        text = text.split(marker, 1)[0].rstrip() + "\n"
+    text += (
+        "\n" + marker + "\n\n"
+        + "".join(f"- {s}: {counts.get(s, 0)}\n" for s in STATUSES)
+        + "\nSource: `FEATURE_STATUS.json` after applying `.orchestra/results/stage01/corrections.json`.\n"
+    )
+    audit.write_text(text, encoding="utf-8")
+
     hh = datetime.datetime.now().strftime("%H:%M")
     hist = ORCH / "history.md"
-    hist.write_text(hist.read_text() + f"- [{hh}] Fase B complete — 10 debug agents verified 760 classifications; {applied} status corrections applied.\n")
+    line = f"- [{hh}] Fase B complete — 10 debug agents verified 760 classifications; {applied} status corrections applied.\n"
+    if line not in hist.read_text(encoding="utf-8"):
+        hist.write_text(hist.read_text(encoding="utf-8") + line)
     print(json.dumps({"applied": applied, "counts": dict(counts)}))
 
 

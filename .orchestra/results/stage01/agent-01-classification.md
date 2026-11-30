@@ -74,3 +74,7 @@ Top three gaps: (1) no time-series classifier and no feasible scikit-learn path 
 the stdlib-only design (#2); (2) generic infrastructure exists but no domain-specific
 monitoring/export/report flows for series or Windows artifacts (#1, #7, #8, #13, #19); (3) no
 cross-artifact correlation and no Prefetch/LNK change detection (#16, #17).
+
+## Applied corrections
+
+- Artefatos Windows — comparar Prefetch/Amcache/LNK → `partial` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

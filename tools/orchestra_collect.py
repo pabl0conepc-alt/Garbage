@@ -51,11 +51,15 @@ def main() -> None:
     failed = sum("status: failed" in p.read_text(encoding="utf-8") for p in tasks)
     dag = ORCH / "dag.md"
     d = dag.read_text(encoding="utf-8")
-    d = d.replace('completed: 0', f'completed: {done}').replace('failed: 0', f'failed: {failed}', 1)
-    d = d.replace(f"| {tid} |", f"| {tid} |")
-    for line in d.splitlines():
-        pass
-    # Update the status cell for this task row.
+    import re as _re
+    d = _re.sub(r'^total_tasks: "?\d+"?', f"total_tasks: {len(tasks)}", d, flags=_re.M)
+    d = _re.sub(r"^completed: \d+", f"completed: {done}", d, flags=_re.M)
+    d = _re.sub(r"^failed: \d+", f"failed: {failed}", d, flags=_re.M)
+    d = _re.sub(
+        r"^status: \w+",
+        "done" if done == len(tasks) else "running",
+        d, count=1, flags=_re.M,
+    )
     lines = []
     for line in d.splitlines():
         if line.startswith(f"| {tid} |"):
@@ -63,8 +67,7 @@ def main() -> None:
             parts[-2] = " done "
             line = "|".join(parts)
         lines.append(line)
-    d = "\n".join(lines) + "\n"
-    dag.write_text(d, encoding="utf-8")
+    dag.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     usage = ORCH / "token-usage.json"
     data = json.loads(usage.read_text(encoding="utf-8"))

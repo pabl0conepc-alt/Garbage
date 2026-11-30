@@ -72,3 +72,7 @@ Statuses are one of `existing`, `partial`, `planned`, `rejected`, `needs_researc
 
 - No capability in this slice was rejected under the security policy, and no two capabilities
   in this slice are the same behavior (each is a distinct operation on its domain object).
+
+## Applied corrections
+
+- Testes de API — indexar OpenAPI e respostas → `needs_research` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

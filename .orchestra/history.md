@@ -55,3 +55,9 @@
 - [01:31] D05 (Stage 01 debug) — done. 76 verified; 8 citation defects, no status changes.
 - [01:33] D08 (Stage 01 debug) — done. 76 verified; 9 non-blocking evidence defects.
 - [01:33] Fase B complete — 10 debug agents verified 760 classifications; 20 status corrections applied.
+- [01:37] R1 blocking fixes applied: audit counts synced, DAG repaired, 78 citations normalised.
+- [01:38] Fase B complete — 10 debug agents verified 760 classifications; 0 status corrections applied.
+- [01:38] R1 (Fase C) — 3 blocking fixes applied and verified: audit counts, DAG counters, 1294 resolving citations.
+- [01:38] R4 (Fase C) — feasibility review done. Priority: Git objects/refs/packs (33 caps), STIX/MISP/OpenCTI (33), Nmap XML (12). Open count corrected to 551.
+- [01:40] R3 fixes applied: 7 downgrades, 4 evidence rewrites, 45 reports annotated.
+- [01:40] R2 (Fase C) — 0 policy violations found across 732 capabilities.

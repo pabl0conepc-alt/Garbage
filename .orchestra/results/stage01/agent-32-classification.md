@@ -79,3 +79,7 @@ tool/stdlib decision plus an authorized-target guardrail; (2) X.509 chain valida
 are explicitly structural-only, with no offline path/signature verification; (3) beyond the tested inventory
 (#9), chain-level classify/compare/correlate/change-detection/export/report/index (#1–#8) reuse generic
 infrastructure but have no dedicated, provenance-preserving flow.
+
+## Applied corrections
+
+- Testes de API — classificar OpenAPI e respostas → `needs_research` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

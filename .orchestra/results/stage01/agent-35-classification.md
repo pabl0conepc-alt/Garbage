@@ -52,3 +52,7 @@ third parties, stealth collection or credential theft.
 - **#15–#19 — Vídeo frames e timestamps (planned):** no module, function, route, engine or test exists. `media-forensics` is registered as `planned` (`db.py:416-420`, `docs/MODULE_DEVELOPMENT.md:30-31`) and explicitly listed as missing in `docs/ARCHITECTURE.md:232`, `docs/ROADMAP.md:232-233`, `docs/AUDITORIA_PLATAFORMA.md:35`. Missing: an optional FFmpeg/MediaInfo-backed bounded frame/timestamp reader plus the five operations (track, classify, compare, correlate, detect changes).
 
 Status counts: **5 existing** (#4, #5, #6, #9, #13), **7 partial** (#3, #7, #8, #10, #11, #12, #14), **7 planned** (#1, #2, #15–#19), **0 rejected**, **0 needs_research**, **0 duplicates**. The two validation/integrity pairs (#1/#2 and #13/#14) are distinct behaviors (structural validation vs integrity verification), following the convention used in `agent-36-classification.md`.
+
+## Applied corrections
+
+- Transparência — verificar integridade provas de logs → `needs_research` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).

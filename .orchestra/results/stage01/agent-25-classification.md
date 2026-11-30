@@ -37,3 +37,7 @@ Status counts: **existing 10, partial 8, planned 1, rejected 0, needs_research 0
 - **#10 PCAP — inventariar capturas de pacotes** (partial): inventories protocols, flows and TLS certificates inside a single capture (`capture_review.py:1590`, `pcap_offline.py:523,575`, `net_protocol_forensics.py:646`). Missing: a catalog/inventory across a set of capture files (file names, sizes, hashes, time ranges, interfaces).
 - **#13 Postura cloud — acompanhar configurações e auditoria** (partial): coverage/retention/conflict checks are one-shot on supplied exports (`cloud_posture.py:5136,4045,3143,5041`). Missing: scheduled, repeat monitoring of cloud configuration and audit state with stored run-to-run diffs (`monitoring.py` is limited to intel artifacts, `monitoring.py:1-18`).
 - **#16 Postura cloud — correlacionar configurações e auditoria** (partial): relation maps cover declared load-balancer, resource-graph and access-finding links (`cloud_posture.py:2219,3047,1216,4502`). Missing: a general correlation that joins audit events with configuration snapshots and reports unexplained/linkable entities across AWS/Azure/GCP/OCI in one result.
+
+## Applied corrections
+
+- PCAP — exportar capturas de pacotes → `partial` (orchestrator consolidation; see `.orchestra/results/stage01/corrections.json` and R3 review).
