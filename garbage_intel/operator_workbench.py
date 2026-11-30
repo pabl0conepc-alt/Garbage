@@ -2017,7 +2017,13 @@ def render_exam_report(
         if section.snippet_id and snippets is not None:
             snippet = snippets.get(section.snippet_id)
             if snippet is not None:
-                rendered = render_snippet(snippet, values)
+                # Snippet values are report text: flatten newlines and escape
+                # pipes before substitution so a value cannot add Markdown
+                # structure that the section fields already refuse.
+                snippet_values = {
+                    key: _inline__w3_23b(_as_text(value)) for key, value in values.items()
+                }
+                rendered = render_snippet(snippet, snippet_values)
                 if rendered.text:
                     lines.extend(("", rendered.text))
                 for name in rendered.missing:
