@@ -182,6 +182,23 @@ _META_KEYS = frozenset(
     }
 )
 _PROVENANCE_KEYS = ("provenance", "source_system", "system", "source", "origin")
+# Keys *inside* a declared provenance mapping. This is the same non-person
+# allowlist as ``series_catalog._PROVENANCE_KEYS`` (debug-01 #7): only these
+# fields are ever read from a provenance mapping. Exact membership also drops
+# padded, case-aliased and zero-width spellings of person/account keys.
+_PROVENANCE_FIELDS = frozenset(
+    {
+        "system",
+        "source",
+        "source_name",
+        "channel",
+        "provider",
+        "parser",
+        "origin",
+        "data_type",
+    }
+)
+_PROVENANCE_DECLARATION_KEYS = frozenset(_PROVENANCE_KEYS) | _PROVENANCE_FIELDS
 _TIMESTAMP_KEYS = ("timestamp", "time", "ts", "datetime", "observed_at")
 _NATIVE_ID_KEYS = ("native_id", "id", "event_id", "uid")
 _PAYLOAD_KEYS = ("payload", "data", "record", "event")
@@ -265,6 +282,30 @@ def _json_safe(value: Any, depth: int = 0) -> Any:
     return _safe_text(value, MAX_TEXT_CHARS)
 
 
+def _filtered_provenance(value: Any) -> Any:
+    """Project a provenance declaration onto the catalog's non-person fields.
+
+    Every mapping anywhere in the declaration - nested mappings and items of
+    lists/sets included - is read only through ``_PROVENANCE_FIELDS``. Person and
+    account fields (including padded, aliased and zero-width spellings) are
+    neither emitted into the index nor used to compute a signature.
+    """
+
+    if isinstance(value, Mapping):
+        projected: dict[str, Any] = {}
+        for key, item in value.items():
+            name = _safe_text(key, MAX_KEY_CHARS)
+            if name in _PROVENANCE_FIELDS:
+                projected[name] = _filtered_provenance(item)
+        return {name: projected[name] for name in sorted(projected)}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = [_filtered_provenance(item) for item in value]
+        if isinstance(value, (set, frozenset)):
+            items.sort(key=lambda item: _canonical_bytes(_json_safe(item)))
+        return items
+    return value
+
+
 def _first_field(event: Mapping[str, Any], keys: tuple[str, ...]) -> Any:
     for key in keys:
         if key in event and event[key] not in (None, ""):
@@ -313,13 +354,18 @@ def _normalise_timestamp(value: Any) -> str | None:
 
 
 def _provenance_text(value: Any) -> str | None:
-    """Return a stable, bounded text view of a declared provenance value."""
+    """Return a stable, bounded text view of a declared provenance value.
+
+    A mapping is never stringified wholesale: nested person/account fields are
+    projected out first with the catalog's non-person provenance allowlist.
+    """
 
     if isinstance(value, bool) or value is None:
         return None
-    if isinstance(value, Mapping):
-        return _canonical_bytes(_json_safe(value)).decode("utf-8")[:MAX_TEXT_CHARS]
-    return _safe_text(value, MAX_TEXT_CHARS)
+    projected = _filtered_provenance(value)
+    if isinstance(projected, (Mapping, list, tuple, set, frozenset)):
+        return _canonical_bytes(_json_safe(projected)).decode("utf-8")[:MAX_TEXT_CHARS]
+    return _safe_text(projected, MAX_TEXT_CHARS)
 
 
 def _normalise_event(event: Any, issues: list[str], index: int) -> dict[str, Any] | None:
@@ -342,7 +388,9 @@ def _normalise_event(event: Any, issues: list[str], index: int) -> dict[str, Any
             continue
         payload[name] = _json_safe(value)
 
-    provenance = _provenance_text(_first_field(event, _PROVENANCE_KEYS))
+    provenance = _provenance_text(
+        _filtered_provenance(_first_field(event, _PROVENANCE_DECLARATION_KEYS))
+    )
     timestamp = _normalise_timestamp(_first_field(event, _TIMESTAMP_KEYS))
     native_value = _first_field(event, _NATIVE_ID_KEYS)
     native_id = (

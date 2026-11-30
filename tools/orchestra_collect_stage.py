@@ -68,6 +68,7 @@ def main() -> None:
     d = re.sub(r"^completed: \d+", f"completed: {done}", d, flags=re.M)
     d = re.sub(r"^failed: \d+", f"failed: {failed}", d, flags=re.M)
     d = re.sub(r"^status: \w+", "done" if done == len(tasks) else "running", d, count=1, flags=re.M)
+    d = re.sub(r"^running$", "", d, flags=re.M)
     lines = []
     for line in d.splitlines():
         if line.startswith(f"| {tid} |"):

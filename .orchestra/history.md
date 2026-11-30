@@ -114,3 +114,9 @@
 - [10:50] D10 (ETAPA 003 debug) — PASS with 3 non-blocking advisories; no policy violations.
 - [10:53] D08 defects fixed: route guards 315, PROGRESS updated, stale citation repaired.
 - [11:30] ETAPA 003 Fase B complete — 10 agents, 43 bugs fixed across series modules and API.
+- [11:02] R5 (ETAPA 003 review) — Stage 004 plan corrected (UI suite, counts 240/321/131/40, roadmap headers).
+- [11:45] R2 (ETAPA 003 review) — BLOCKING people-field leak in series_index provenance; fix dispatched.
+- [11:50] R4 defects fixed: progress, known failures, DAG, collector, route comment, TESTING doc.
+- [11:55] R1 (ETAPA 003 review) — PASS with findings; 323 series tests OK; medium API/watch semantics finding noted.
+- [12:00] R2-01 fixed — series_index provenance filtered recursively; 35 tests OK, HTTP-level probe clean.
+- [12:05] ETAPA 003 Fase C complete — R1 PASS, R2 blocking leak fixed, R3 PASS (43 fixes verified), R4 bookkeeping fixed, R5 plan corrections applied.

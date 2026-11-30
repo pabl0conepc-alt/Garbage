@@ -23,7 +23,11 @@
       "id": "P01",
       "title": "CTI bundle shared model",
       "objective": "Implement the shared CTI bundle model, canonicalisation, bounds and Result contract.",
-      "files": ["garbage_intel/cti_bundle_model.py", "tests/test_cti_bundle_model.py", "docs/CTI_BUNDLE_MODEL.md"],
+      "files": [
+        "garbage_intel/cti_bundle_model.py",
+        "tests/test_cti_bundle_model.py",
+        "docs/CTI_BUNDLE_MODEL.md"
+      ],
       "depends_on": [],
       "priority": "high",
       "criteria": [
@@ -37,8 +41,14 @@
       "id": "P02",
       "title": "CTI bundle readers",
       "objective": "Read STIX 2.1 bundles, MISP event exports and OpenCTI exports into the shared model.",
-      "files": ["garbage_intel/cti_bundle_reader.py", "tests/test_cti_bundle_reader.py", "docs/CTI_BUNDLE_READER.md"],
-      "depends_on": ["T001"],
+      "files": [
+        "garbage_intel/cti_bundle_reader.py",
+        "tests/test_cti_bundle_reader.py",
+        "docs/CTI_BUNDLE_READER.md"
+      ],
+      "depends_on": [
+        "T001"
+      ],
       "priority": "high",
       "criteria": [
         "read_stix_bundle, read_misp_export and read_opencti_export parse operator-supplied JSON with per-field provenance",
@@ -50,8 +60,15 @@
       "id": "P03",
       "title": "CTI inventory, classify and index",
       "objective": "Close inventariar, classificar and indexar over imported CTI objects.",
-      "files": ["garbage_intel/cti_bundle_inventory.py", "tests/test_cti_bundle_inventory.py", "docs/CTI_BUNDLE_INVENTORY.md"],
-      "depends_on": ["T001", "T002"],
+      "files": [
+        "garbage_intel/cti_bundle_inventory.py",
+        "tests/test_cti_bundle_inventory.py",
+        "docs/CTI_BUNDLE_INVENTORY.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
       "priority": "high",
       "criteria": [
         "inventory_cti produces a stable deduplicated catalogue with per-field provenance",
@@ -64,8 +81,15 @@
       "id": "P04",
       "title": "CTI compare, detect changes and correlate",
       "objective": "Close comparar, detectar alterações and correlacionar between CTI bundles/collections.",
-      "files": ["garbage_intel/cti_bundle_compare.py", "tests/test_cti_bundle_compare.py", "docs/CTI_BUNDLE_COMPARE.md"],
-      "depends_on": ["T001", "T002"],
+      "files": [
+        "garbage_intel/cti_bundle_compare.py",
+        "tests/test_cti_bundle_compare.py",
+        "docs/CTI_BUNDLE_COMPARE.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
       "priority": "high",
       "criteria": [
         "compare_cti_bundles reports added/removed/changed objects by stable id",
@@ -78,8 +102,15 @@
       "id": "P05",
       "title": "CTI validation and integrity",
       "objective": "Close validar and verificar integridade for imported CTI bundles.",
-      "files": ["garbage_intel/cti_bundle_integrity.py", "tests/test_cti_bundle_integrity.py", "docs/CTI_BUNDLE_INTEGRITY.md"],
-      "depends_on": ["T001", "T002"],
+      "files": [
+        "garbage_intel/cti_bundle_integrity.py",
+        "tests/test_cti_bundle_integrity.py",
+        "docs/CTI_BUNDLE_INTEGRITY.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
       "priority": "high",
       "criteria": [
         "validate_cti reports per-record schema errors with stable reason codes and never raises on malformed data",
@@ -91,8 +122,16 @@
       "id": "P06",
       "title": "CTI explain, export, report and track",
       "objective": "Close explicar, exportar, gerar relatório and acompanhar for CTI bundles.",
-      "files": ["garbage_intel/cti_bundle_reporting.py", "tests/test_cti_bundle_reporting.py", "docs/CTI_BUNDLE_REPORTING.md"],
-      "depends_on": ["T003", "T004", "T005"],
+      "files": [
+        "garbage_intel/cti_bundle_reporting.py",
+        "tests/test_cti_bundle_reporting.py",
+        "docs/CTI_BUNDLE_REPORTING.md"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005"
+      ],
       "priority": "medium",
       "criteria": [
         "explain_cti produces provenance statements with reason codes and no inferred causality",
@@ -105,8 +144,16 @@
       "id": "P07",
       "title": "Read-only CTI API wiring",
       "objective": "Expose additive read-only routes under /api/cti-bundle/* with unknown-field rejection.",
-      "files": ["garbage_intel/api.py", "tests/test_cti_bundle_api.py"],
-      "depends_on": ["T003", "T004", "T005", "T006"],
+      "files": [
+        "garbage_intel/api.py",
+        "tests/test_cti_bundle_api.py"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005",
+        "T006"
+      ],
       "priority": "high",
       "criteria": [
         "routes inventory, validate, compare, integrity, explain, export, report, index and track are read-only",
@@ -118,11 +165,17 @@
       "id": "P08",
       "title": "CTI UI wiring",
       "objective": "Add one vanilla-JS screen driving the read-only CTI routes.",
-      "files": ["web/views-cti-bundle.js", "web/index.html", "web/app.js"],
-      "depends_on": ["T007"],
+      "files": [
+        "web/views-cti-bundle.js",
+        "web/index.html",
+        "web/app.js"
+      ],
+      "depends_on": [
+        "T007"
+      ],
       "priority": "medium",
       "criteria": [
-        "node --check web/views-cti-bundle.js passes and tests.test_web_surface still passes",
+        "node --check web/views-cti-bundle.js passes and tests.test_ui_assets still passes",
         "nav hidden when module disabled; escaped output; no eval; one script tag and one G.NAV item"
       ]
     },
@@ -130,8 +183,16 @@
       "id": "P09",
       "title": "CTI integration and negatives",
       "objective": "Prove the CTI capabilities compose offline and fail closed.",
-      "files": ["tests/test_cti_bundle_integration.py"],
-      "depends_on": ["T003", "T004", "T005", "T006", "T007"],
+      "files": [
+        "tests/test_cti_bundle_integration.py"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005",
+        "T006",
+        "T007"
+      ],
       "priority": "high",
       "criteria": [
         "one flow covers inventory, index, compare, validate, verify, classify, explain, export, report and track",
@@ -143,12 +204,27 @@
       "id": "P10",
       "title": "CTI docs and status bookkeeping",
       "objective": "Make closure of the CTI domains auditable.",
-      "files": ["docs/CTI_BUNDLES.md", "README.md", "docs/implementation/FEATURE_STATUS.json", "docs/implementation/MASTER_ROADMAP.md"],
-      "depends_on": ["T001", "T002", "T003", "T004", "T005", "T006", "T007", "T008", "T009"],
+      "files": [
+        "docs/CTI_BUNDLES.md",
+        "README.md",
+        "docs/implementation/FEATURE_STATUS.json",
+        "docs/implementation/MASTER_ROADMAP.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002",
+        "T003",
+        "T004",
+        "T005",
+        "T006",
+        "T007",
+        "T008",
+        "T009"
+      ],
       "priority": "medium",
       "criteria": [
         "all STIX/TAXII, MISP and OpenCTI open rows become existing with real function/test evidence",
-        "total stays 732 and all counts consistent; README gets one row and one doc bullet",
+        "status counts become existing 240 / partial 321 / planned 131 / needs_research 40 with total 732 unchanged; README gets one row and one doc bullet; roadmap headers for STIX/TAXII, MISP and OpenCTI show 0 open capabilities; the 3 already-existing CTI rows keep their original citations",
         "json.tool and git diff --check clean"
       ]
     }

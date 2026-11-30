@@ -39,6 +39,18 @@ rebuilds or between separate processes. Caller objects with a broken `__str__`
 are rendered as a stable `<unserialisable:<type>>` marker; malformed entries are
 counted in `totals['skipped']` instead of aborting the batch.
 
+**Provenance is allowlisted, never stringified wholesale.** A declared
+`provenance` mapping is read only through the same non-person field allowlist as
+`series_catalog` (`system`, `source`, `source_name`, `channel`, `provider`,
+`parser`, `origin`, `data_type`). The filter is applied recursively, including
+nested mappings and list/set items. Person, username, account and contact fields
+— plus padded, case-aliased and zero-width spellings such as `" author "`,
+`EmailAddress`, `user\u200bname` and `e\u200dmail` — are neither emitted into the
+index document nor used to compute a signature. This closes the R2-01 leak where
+a nested provenance mapping reached HTTP 200 via `POST /api/series/index`. Only
+the declared non-person fields survive; undeclared keys are ignored, never
+inferred.
+
 ## Document format
 
 ```json
@@ -148,10 +160,12 @@ check byte stability without touching the filesystem.
 python3 -m unittest tests.test_series_index -v
 ```
 
-The 32 tests cover byte-identical round-trips (including set-valued payloads
+The 35 tests cover byte-identical round-trips (including set-valued payloads
 across processes), input-order independence, provenance-independent series ids,
 non-mutation, skipped/truncated accounting and hostile values, all query filters
 and limits (including non-canonical timestamp forms), atomic `os.replace`
 writes, directory containment (absolute paths, `..`, symlinks and NUL bytes),
 oversize/malformed/reversed-timestamp rejection and the absence of database or
-SQL usage.
+SQL usage. Three function-level regressions cover the R2-01 people-bearing
+provenance leak (plain, aliased/padded/zero-width and nested/list forms); the
+API-level regression is covered by reviewer R2.

@@ -1,7 +1,7 @@
 """Regression tests for the documentation test-count guard.
 
 The old guard accepted any number as long as README and TESTING agreed with
-each other, so a suite of 4465 tests was documented as 1517 with exit 0.
+each other, so a suite of 4809 tests was documented as 1517 with exit 0.
 These tests pin the guard to a measured baseline and to all three documents
 that claim a current result.
 """
@@ -34,7 +34,7 @@ def claim(run: int, skipped: int, passed: int | None = None) -> str:
 
 class GuardBaselineTests(unittest.TestCase):
     def test_measured_baseline_covers_three_current_documents(self):
-        self.assertEqual((guard.MEASURED_RUN, guard.MEASURED_SKIPPED), (4465, 5))
+        self.assertEqual((guard.MEASURED_RUN, guard.MEASURED_SKIPPED), (4809, 5))
         self.assertEqual(
             {path.name for path in guard.DEFAULT_PATHS},
             {"README.md", "DEVELOPMENT_STATUS.md", "TESTING.md"},
@@ -42,13 +42,13 @@ class GuardBaselineTests(unittest.TestCase):
         self.assertEqual(len(guard.DEFAULT_PATHS), 3)
 
     def test_parse_claims(self):
-        self.assertEqual(guard.parse_current_count(claim(4465, 5)), (4465, 5))
+        self.assertEqual(guard.parse_current_count(claim(4809, 5)), (4809, 5))
         self.assertEqual(
-            guard.parse_current_count("**4465 tests run: OK (5 skipped)**"), (4465, 5)
+            guard.parse_current_count("**4809 tests run: OK (5 skipped)**"), (4809, 5)
         )
         self.assertIsNone(guard.parse_current_count("no claim here"))
-        self.assertIsNone(guard.parse_current_count(claim(4465, 5) + claim(4465, 5)))
-        self.assertEqual(guard.parse_passed_count(claim(4465, 5)), 4460)
+        self.assertIsNone(guard.parse_current_count(claim(4809, 5) + claim(4809, 5)))
+        self.assertEqual(guard.parse_passed_count(claim(4809, 5)), 4804)
         self.assertIsNone(guard.parse_passed_count("no claim here"))
 
 
@@ -66,7 +66,7 @@ class GuardCheckTests(unittest.TestCase):
         return path
 
     def test_consistent_documents_pass(self):
-        paths = [self.write(name, claim(4465, 5)) for name in ("README.md", "STATUS.md", "TESTING.md")]
+        paths = [self.write(name, claim(4809, 5)) for name in ("README.md", "STATUS.md", "TESTING.md")]
         self.assertEqual(guard.check(paths), [])
 
     def test_stale_but_mutually_agreeing_documents_fail(self):
@@ -74,7 +74,7 @@ class GuardCheckTests(unittest.TestCase):
         paths = [self.write(name, claim(1517, 5)) for name in ("README.md", "STATUS.md", "TESTING.md")]
         problems = guard.check(paths)
         self.assertTrue(problems)
-        self.assertTrue(all("expected 4465 run / 5 skipped" in problem for problem in problems))
+        self.assertTrue(all("expected 4809 run / 5 skipped" in problem for problem in problems))
 
     def test_override_moves_the_baseline(self):
         paths = [self.write(name, claim(3200, 6)) for name in ("README.md", "STATUS.md", "TESTING.md")]
@@ -83,21 +83,21 @@ class GuardCheckTests(unittest.TestCase):
 
     def test_divergence_between_documents_fails(self):
         paths = [
-            self.write("README.md", claim(4465, 5)),
-            self.write("STATUS.md", claim(4465, 5)),
+            self.write("README.md", claim(4809, 5)),
+            self.write("STATUS.md", claim(4809, 5)),
             self.write("TESTING.md", claim(3300, 5)),
         ]
         problems = guard.check(paths)
         self.assertTrue(any("test count divergence" in problem for problem in problems))
 
     def test_bad_arithmetic_and_missing_claims_fail(self):
-        good = claim(4465, 5)
+        good = claim(4809, 5)
         cases = {
-            "bad arithmetic": claim(4465, 5, 3100),
+            "bad arithmetic": claim(4809, 5, 3100),
             "more skips than runs": claim(10, 20, 0),
             "missing result": "no result here\n",
             "duplicate result": good + good,
-            "missing passed": "**4465 tests run, OK (5 skipped)**\n",
+            "missing passed": "**4809 tests run, OK (5 skipped)**\n",
         }
         for label, text in cases.items():
             with self.subTest(label=label):
@@ -105,23 +105,23 @@ class GuardCheckTests(unittest.TestCase):
                 self.assertTrue(guard.check([path]), label)
 
     def test_cli_exit_codes_and_output(self):
-        good = self.write("README.md", claim(4465, 5))
+        good = self.write("README.md", claim(4809, 5))
         bad = self.write("BAD.md", claim(1517, 5))
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
             code = guard.main([str(good)])
         self.assertEqual(code, 0)
-        self.assertIn("matches measured 4465 run / 5 skipped", stdout.getvalue())
+        self.assertIn("matches measured 4809 run / 5 skipped", stdout.getvalue())
         with redirect_stdout(stdout), redirect_stderr(stderr):
             code = guard.main([str(bad)])
         self.assertEqual(code, 1)
-        self.assertIn("expected 4465 run / 5 skipped", stderr.getvalue())
+        self.assertIn("expected 4809 run / 5 skipped", stderr.getvalue())
         with redirect_stdout(stdout), redirect_stderr(stderr):
             code = guard.main(["--expected", "1517", "--skipped", "5", str(bad)])
         self.assertEqual(code, 0)
 
     def test_cli_rejects_impossible_baseline(self):
-        path = self.write("README.md", claim(4465, 5))
+        path = self.write("README.md", claim(4809, 5))
         with self.assertRaises(SystemExit) as caught:
             with redirect_stderr(io.StringIO()):
                 guard.main(["--expected", "5", "--skipped", "10", str(path)])

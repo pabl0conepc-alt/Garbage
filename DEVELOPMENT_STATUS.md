@@ -8,7 +8,7 @@ offline modules, tools and interface views
 The feature list is in the [README](README.md); what each test covers is in
 [docs/TESTING.md](docs/TESTING.md).
 
-Test suite (2026-11-30): **4465 tests run, OK (5 skipped)** — 4460 executed
+Test suite (2026-11-30): **4809 tests run, OK (5 skipped)** — 4804 executed
 and passed; the remaining 5 skips depend on optional native/platform tooling
 (the PowerShell launcher cases need `pwsh` or `powershell` on PATH). The run
 records a small number of `TemporaryDirectory` cleanup errors under Python

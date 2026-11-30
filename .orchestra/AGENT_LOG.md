@@ -98,3 +98,5 @@
 | 003 | B | D03 | — | done — 3 integrity/classifier bugs fixed |
 | 003 | B | D04 | — | done — 14 explain/export bugs fixed |
 | 003 | B | D01 | — | done — 8 common/catalog bugs fixed |
+| 003 | C | R1 | — | done — PASS with findings |
+| 003 | C | R2-R5 | — | done — leak fixed, fixes verified, docs synced, stage04 plan corrected |

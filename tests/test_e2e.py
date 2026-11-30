@@ -168,7 +168,7 @@ class FrontendContractTests(unittest.TestCase):
         cls.app = cls.scripts["app.js"]
 
     def test_route_catalogue_includes_all_107_w3_routes(self):
-        # Gate rígido: 190 anteriores + 107 W3 + 9 Git + 9 séries
+        # Gate rígido: 190 anteriores + 107 W3 + 9 Git + 9 séries = 315
         # + 9 rotas aditivas /api/git/* (somente leitura).
         self.assertEqual(len(ROUTES), 315)
         w3 = [route for route in ROUTES if route[1].pattern.startswith("^/api/w3/")]

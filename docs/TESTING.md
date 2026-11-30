@@ -28,7 +28,7 @@ Measured on **2026-11-30** (consolidated suite) with:
 python3 -m unittest discover -s tests -v
 ```
 
-- **4465 tests run: OK (5 skipped)** — 4460 executed and passed; the remaining
+- **4809 tests run: OK (5 skipped)** — 4804 executed and passed; the remaining
   skips depend on optional native/platform tooling (including the PowerShell
   launcher cases; `pwsh`/`powershell` is not installed on this host). The run
   also records a small number of `TemporaryDirectory` cleanup errors under
@@ -151,3 +151,7 @@ contrast rule, as in WCAG. It only reads the page.
 - For parsers, include malformed/truncated fixtures and verify no crash.
 - Report skipped or unavailable checks explicitly; never describe an unrun test
   as passing.
+
+## Offline series modules (ETAPA 003)
+
+The `tests/test_series*.py` suites (273 tests before the Fase B hardening pass) cover the offline time-series inventory, index, validation, integrity seal, rule-based classification, explanation, export, report and manual watch modules. They use synthetic, in-memory events and temporary directories only; no network and no subprocess.

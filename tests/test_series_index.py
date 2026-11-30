@@ -154,6 +154,73 @@ class BuildSeriesIndexTests(unittest.TestCase):
         result = si.build_series_index([{"message": Broken()}])
         self.assertEqual(result.totals["series"], 1)
 
+    def test_people_bearing_provenance_mapping_is_filtered(self) -> None:
+        # R2-01 (BLOCKING): a nested provenance mapping was stringified whole,
+        # leaking people fields through the index document (and HTTP 200 via
+        # POST /api/series/index). Function-level regression only: the API-level
+        # regression is covered by reviewer R2.
+        declared = {
+            "username": "R2_LEAK_USERNAME",
+            "email": "R2_LEAK_EMAIL",
+            "author": "R2_LEAK_AUTHOR",
+            "user\u200bname": "R2_LEAK_ZW_USER",
+            "e\u200dmail": "R2_LEAK_ZW_EMAIL",
+            " author ": "R2_LEAK_PAD_AUTHOR",
+            "EmailAddress": "R2_LEAK_ALIAS_EMAILADDR",
+            "owner_id": "R2_LEAK_OWNERID",
+            "system": "alpha",
+            "source": "beta",
+        }
+        document = si.build_series_index(
+            [{"message": "x", "provenance": declared}]
+        ).value
+        dump = json.dumps(document, ensure_ascii=False)
+        for needle in (
+            "R2_LEAK_USERNAME", "R2_LEAK_EMAIL", "R2_LEAK_AUTHOR",
+            "R2_LEAK_ZW_USER", "R2_LEAK_ZW_EMAIL", "R2_LEAK_PAD_AUTHOR",
+            "R2_LEAK_ALIAS_EMAILADDR", "R2_LEAK_OWNERID",
+            "username", "author", "owner_id", "EmailAddress",
+        ):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, dump)
+        self.assertEqual(
+            document["series"][0]["provenance"], ['{"source":"beta","system":"alpha"}']
+        )
+
+    def test_nested_and_list_provenance_values_are_filtered(self) -> None:
+        declared = {
+            "system": "alpha",
+            "source": [
+                {"channel": "allowed", "username": "LEAK_LIST_USER"},
+                {"provider": "allowed", "email": "LEAK_DEEP_EMAIL"},
+            ],
+            "origin": {"parser": "kept", "owner_id": "LEAK_OWNER"},
+        }
+        self.assertEqual(
+            si._filtered_provenance(declared),
+            {
+                "system": "alpha",
+                "source": [{"channel": "allowed"}, {"provider": "allowed"}],
+                "origin": {"parser": "kept"},
+            },
+        )
+        document = si.build_series_index(
+            [{"message": "y", "provenance": declared}]
+        ).value
+        dump = json.dumps(document, ensure_ascii=False)
+        for needle in ("LEAK_LIST_USER", "LEAK_DEEP_EMAIL", "LEAK_OWNER"):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, dump)
+
+    def test_people_fields_do_not_change_provenance_identity(self) -> None:
+        base = {"system": "alpha", "source": "beta"}
+        polluted = dict(base, username="R2_LEAK_ID_USER", email="R2_LEAK_ID_EMAIL")
+        plain = si.build_series_index([{"message": "z", "provenance": base}]).value
+        spiked = si.build_series_index(
+            [{"message": "z", "provenance": polluted}]
+        ).value
+        self.assertEqual(canonical(plain), canonical(spiked))
+
 
 class QuerySeriesIndexTests(unittest.TestCase):
     def setUp(self) -> None:
