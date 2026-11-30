@@ -597,5 +597,140 @@ class OfflineContractTests(unittest.TestCase):
         self.assertNotIn("boto3", source)
 
 
+class GapClosureTests(unittest.TestCase):
+    """Regression tests for the gaps closed in w10-w3-15a."""
+
+    def test_eslint_keeps_namespaced_security_rules(self):
+        data = [{"filePath": "src/a.js", "messages": [
+            {"ruleId": "@typescript-eslint/no-eval", "severity": 2, "message": "eval"},
+            {"ruleId": "react/no-danger", "severity": 2, "message": "html"},
+            {"ruleId": "no-console", "severity": 1, "message": "log"},
+        ]}]
+        report = import_eslint(data)
+        self.assertEqual(
+            [row["rule_id"] for row in report["findings"]],
+            ["@typescript-eslint/no-eval", "react/no-danger"],
+        )
+
+    def test_baseline_rejects_iso_week_dates(self):
+        with self.assertRaises(ValidationError):
+            create_baseline([], generated_on="2026-W05-1")
+        with self.assertRaises(ValidationError):
+            validate_baseline({"entries": []}, as_of="2026-W05-1")
+        baseline = {"entries": [{
+            "identity": "a", "rule_id": "R", "path": "a.py",
+            "justification": "ok", "has_justification": True,
+            "reviewed_at": "2026-W05-1",
+        }]}
+        report = validate_baseline(baseline, as_of="2026-02-01")
+        self.assertEqual(report["problems"][0]["reasons"], ["invalid_review_date"])
+
+    def test_missing_tags_treats_null_and_blank_as_absent(self):
+        inventory = {"resources": [{
+            "address": "aws_s3_bucket.x", "type": "aws_s3_bucket", "path": "main.tf",
+            "tags": {"Owner": None, "Name": "   ", "CostCenter": "123"},
+        }]}
+        findings = missing_terraform_tags(
+            inventory, {"*": ["Owner"], "aws_s3_bucket": ["Name", "CostCenter"]}
+        )
+        self.assertEqual(findings[0]["missing"], ["Owner", "Name"])
+
+    def test_pulumi_counts_nested_secret_markers(self):
+        data = {"deployment": {"resources": [{
+            "type": "aws:s3:Bucket",
+            "inputs": {"cfg": {"password": {"fn::secret": "hidden"}}, "plain": "public"},
+            "outputs": {"nested": {"value": {"secret": True, "value": "token"}}},
+        }]}}
+        report = import_pulumi_manifest(data)
+        self.assertEqual(report["secret_fields"], {"inputs": 1, "outputs": 1})
+        self.assertNotIn("hidden", repr(report))
+        self.assertNotIn("token", repr(report))
+
+    def test_cloudformation_sub_variable_map_is_not_unresolved(self):
+        template = {
+            "Parameters": {"Env": {"Type": "String"}},
+            "Resources": {"Bucket": {"Type": "AWS::S3::Bucket", "Properties": {
+                "Name": {"Fn::Sub": ["${Env}-${Suffix}", {"Suffix": "dev"}]},
+            }}},
+        }
+        report = analyze_cloudformation(template)
+        self.assertEqual(report["problems"], [])
+        self.assertEqual([ref["name"] for ref in report["references"]], ["Env"])
+
+    def test_cdk_accepts_yaml_template_text(self):
+        template = (
+            "Resources:\n"
+            "  Bucket:\n"
+            "    Type: AWS::S3::Bucket\n"
+            "    Metadata:\n"
+            "      aws:cdk:path: Stack/Bucket/Resource\n"
+        )
+        by_file = {"artifacts": {
+            "Stack": {
+                "type": "aws:cloudformation:stack",
+                "properties": {"templateFile": "Stack.template.json"},
+            },
+            "Asset": {"type": "aws:cdk:asset", "properties": {}},
+        }}
+        report = import_cdk_template(by_file, templates={"Stack.template.json": template})
+        self.assertEqual(report["stack_count"], 1)
+        self.assertEqual(report["resource_count"], 1)
+        self.assertEqual(report["cdk_metadata_count"], 1)
+        inline = {"artifacts": {"Stack": {
+            "type": "aws:cloudformation:stack", "properties": {"template": template},
+        }}}
+        self.assertEqual(import_cdk_template(inline)["resource_count"], 1)
+
+    def test_ansible_unfolds_blocks_and_honours_become_false(self):
+        playbook = """
+        - name: P
+          hosts: all
+          become: true
+          tasks:
+            - name: group
+              block:
+                - name: Inner
+                  copy:
+                    src: a
+                    dest: b
+            - name: No privilege
+              become: false
+              become_user: root
+              command: id
+        """
+        report = analyze_ansible({"site.yml": playbook})
+        self.assertEqual(report["task_count"], 2)
+        self.assertEqual([task["task"] for task in report["privileged_tasks"]], ["Inner"])
+        self.assertTrue(report["privileged_tasks"][0]["inherited"])
+        self.assertEqual(report["privileged_tasks"][0]["module"], "copy")
+
+    def test_requirements_accepts_string_entries(self):
+        requirements = """
+        roles:
+          - geerlingguy.nginx
+          - name: geerlingguy.postgresql
+            version: 1.2.0
+        collections:
+          - community.general
+        """
+        report = inventory_ansible_dependencies({"requirements.yml": requirements})
+        self.assertEqual(report["role_count"], 2)
+        self.assertEqual(report["collection_count"], 1)
+        self.assertEqual(report["roles"][0]["name"], "geerlingguy.nginx")
+        self.assertEqual(report["collections"][0]["name"], "community.general")
+        self.assertEqual(len(report["unpinned"]), 2)
+
+    def test_sarif_core_ids_are_not_duplicated(self):
+        import garbage_intel.code_iac_audit as module
+        import garbage_intel.sarif_code as sarif_module
+
+        for name in ("validate_sarif", "extract_regions", "map_cwe"):
+            with self.subTest(name=name):
+                self.assertTrue(hasattr(sarif_module, name))
+                self.assertNotIn(name, module.__all__)
+                if hasattr(module, name):
+                    self.assertIs(getattr(module, name), getattr(sarif_module, name))
+
+
 if __name__ == "__main__":
     unittest.main()
