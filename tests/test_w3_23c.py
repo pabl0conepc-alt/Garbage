@@ -194,6 +194,20 @@ class ReportPreviewTests(unittest.TestCase):
         clean = ow.report_preview([{"title": "Ok", "blocks": [{"type": "paragraph", "text": "linha"}]}])
         self.assertTrue(clean["ok"])
 
+    def test_page_overflow_and_large_report_alerts(self):
+        preview = ow.report_preview(
+            [{"title": "Longa", "blocks": [{"type": "paragraph", "text": "x" * 150}]}],
+            max_chars_per_page=100,
+        )
+        self.assertIn("page_overflow", [alert["code"] for alert in preview["alerts"]])
+        self.assertFalse(preview["ok"])
+        big = [
+            {"title": f"P{index}", "blocks": [{"type": "paragraph", "text": "x" * 20_000}]}
+            for index in range(101)
+        ]
+        huge = ow.report_preview(big, max_chars_per_page=100_000)
+        self.assertIn("report_too_large", [alert["code"] for alert in huge["alerts"]])
+
 
 class ReferenceTests(unittest.TestCase):
     def test_index_and_navigation(self):
@@ -333,6 +347,32 @@ class LayoutRestoreTests(unittest.TestCase):
         self.assertEqual(snapshot["state"]["density"], "comfortable")
 
 
+class OfflineContractTests(unittest.TestCase):
+    def test_specs_keep_offline_and_non_objective_markers(self):
+        grid = ow.pixel_grid_spec(2, 2)
+        diff = ow.image_diff_spec(2, 2, [(1, 2, 3)] * 4, [(1, 2, 3)] * 4)
+        overlay = ow.map_overlay_spec(-1, -1, 1, 1)
+        conversion = ow.convert_coordinates(
+            {"latitude": 0, "longitude": 0}, "geographic", "utm",
+        )
+        timeline = ow.timeline_view([
+            {"at": "2026-01-05T10:00:00Z", "label": "x"},
+        ])
+        presentation = ow.presentation_spec(
+            [{"fields": {"id": "A-1"}}], allowed_fields=["id"],
+        )
+        settings = ow.language_settings("pt-BR", "en")
+        help_item = ow.contextual_help("pixel-grid")
+        for spec in (grid, diff):
+            self.assertFalse(spec["facial_analysis"])
+        for spec in (grid, diff, overlay, conversion, timeline,
+                     presentation, settings, help_item):
+            self.assertFalse(spec["network"])
+        self.assertFalse(overlay["geocoding"])
+        self.assertFalse(conversion["geocoding"])
+        self.assertIsNone(help_item["url"])
+
+
 class TraceabilityTests(unittest.TestCase):
     def test_ideas_are_unique_and_cover_the_batch(self):
         self.assertEqual(len(ow.IDEAS), 15)
@@ -340,6 +380,35 @@ class TraceabilityTests(unittest.TestCase):
         self.assertIn("G-1135", ow.IDEAS)
         self.assertIn("G-1150", ow.IDEAS)
         self.assertNotIn("G-1149", ow.IDEAS)
+
+    def test_public_api_survives_module_unification(self):
+        public = (
+            "COORDINATE_SYSTEMS", "CaseFact", "DEMO_DATASET", "GLOSSARY",
+            "HELP_TOPICS", "IDEAS", "LAYOUT_DEFAULTS", "LAYOUT_DENSITIES",
+            "LAYOUT_VERSION", "LAYOUT_VIEWS", "MASK_CHAR", "MAX_DIFF_CELLS",
+            "MAX_DIFF_PIXELS", "MAX_GRID_CELLS", "MAX_GRID_TICKS",
+            "MAX_MAP_LINES", "MAX_MASK_PATTERN", "MAX_MASK_RULES",
+            "MAX_REPORT_CHARS", "MAX_REPORT_PAGES", "MAX_SNAPSHOT_CHARS",
+            "MAX_TIMELINE_EVENTS", "MODULE", "PrivateNote", "SCREEN_HELP",
+            "UI_LOCALES", "adjacent_reference", "apply_field_masks",
+            "contextual_help", "convert_coordinates", "field_glossary",
+            "glossary_markdown", "grid_readout", "help_for_screen",
+            "image_diff_spec", "language_settings", "layout_snapshot",
+            "map_overlay_spec", "note_boundary", "pixel_grid_spec",
+            "presentation_safety_report", "presentation_spec",
+            "reference_index", "render_diff_svg", "render_map_overlay_svg",
+            "render_pixel_grid_svg", "report_preview", "restore_layout",
+            "shareable_case_payload", "timeline_view", "timeline_window",
+            "ui_text", "walkthrough_progress", "walkthrough_steps",
+            "with_content_language",
+        )
+        for name in public:
+            self.assertIn(name, ow.__all__)
+            self.assertTrue(hasattr(ow, name))
+        namespace: dict[str, object] = {}
+        exec("from garbage_intel.operator_workbench import *", namespace)
+        for name in public:
+            self.assertIn(name, namespace)
 
 
 if __name__ == "__main__":
