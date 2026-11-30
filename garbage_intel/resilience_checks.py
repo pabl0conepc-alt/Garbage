@@ -1122,6 +1122,15 @@ def read_preserving_state(
     relative_path = Path(relative)
     if relative_path.is_absolute() or ".." in relative_path.parts:
         raise ValueError("relative path must stay inside the volume root")
+    # G-1177: the operator selected one folder as the volume. A symlink inside
+    # it must never turn this read into access to an arbitrary user file.
+    target = volume.root / relative_path
+    try:
+        inside = target.resolve().is_relative_to(volume.root.resolve())
+    except (OSError, RuntimeError):
+        inside = False
+    if not inside or target.is_symlink():
+        raise ValueError("relative path must stay inside the volume root")
     state: dict[str, Any] = {
         "volume": str(volume.root),
         "relative": relative_path.as_posix(),
@@ -1138,7 +1147,6 @@ def read_preserving_state(
         state["error"] = str(exc)
         return GuardedRead(b"", state, "volume-unavailable", False)
 
-    target = volume.root / relative_path
     try:
         handle: BinaryIO = target.open("rb")
     except OSError as exc:
@@ -1465,14 +1473,21 @@ def detect_json_ref_loops(
     Only ``#/...`` pointers into the supplied document are resolved. Remote
     URLs, file paths and absolute pointers are ignored, so the check stays
     offline. Schema keywords such as ``definitions`` are treated as ordinary
-    containers.
+    containers. The walk is iterative: long acyclic chains work up to
+    ``max_depth`` without hitting Python's recursion limit.
     """
 
     max_depth = _int(max_depth, "max_depth", minimum=1, maximum=4096)
     loops: list[dict[str, Any]] = []
     seen_refs: set[str] = set()
-
-    def walk(node: Any, active: frozenset[str], depth: int, path: str) -> None:
+    # Iterative on purpose: a declared max_depth of 4096 must not turn into a
+    # RecursionError on long (but acyclic) $ref chains. Children are pushed in
+    # reverse so the traversal order matches the former recursive walk.
+    stack: list[tuple[Any, frozenset[str], int, str]] = [
+        (document, frozenset(), 0, "root")
+    ]
+    while stack:
+        node, active, depth, path = stack.pop()
         if depth > max_depth:
             raise LimitsError(f"depth limit exceeded: {depth} > {max_depth}")
         if isinstance(node, dict):
@@ -1484,20 +1499,31 @@ def detect_json_ref_loops(
                     if raise_on_loop:
                         raise ReferenceLoopError(path, depth)
                     loops.append(entry)
-                    return
+                    continue
                 try:
                     target = _resolve_pointer(document, _json_pointer_tokens(reference))
                 except (KeyError, ValueError):
-                    return
-                walk(target, active | {reference}, depth + 1, path + " -> " + reference)
-                return
-            for key, item in node.items():
-                walk(item, active, depth + 1, path + "." + _segment(key))
+                    continue
+                stack.append(
+                    (
+                        target,
+                        active | {reference},
+                        depth + 1,
+                        path + " -> " + reference,
+                    )
+                )
+                continue
+            children = [
+                (item, active, depth + 1, path + "." + _segment(key))
+                for key, item in node.items()
+            ]
+            stack.extend(reversed(children))
         elif isinstance(node, list):
-            for index, item in enumerate(node):
-                walk(item, active, depth + 1, path + f"[{index}]")
-
-    walk(document, frozenset(), 0, "root")
+            children = [
+                (item, active, depth + 1, path + f"[{index}]")
+                for index, item in enumerate(node)
+            ]
+            stack.extend(reversed(children))
     return {
         "schema_version": SCHEMA_VERSION,
         "refs": len(seen_refs),
