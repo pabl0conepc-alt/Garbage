@@ -893,17 +893,37 @@ def _hpack_string(data: bytes, offset: int) -> tuple[bytes | None, int, bool] | 
     return (None if huffman else data[offset : offset + length]), offset + length, huffman
 
 
-def _hpack_decode(block: bytes) -> tuple[list[dict], bool]:
-    """Decode the portable HPACK subset (static/dynamic tables, literals).
+def _hpack_entry(index: int, dynamic: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """Resolve an HPACK index against the static/dynamic tables.
+
+    A malformed frame may reference an index beyond the dynamic table; return
+    ``None`` so the caller discards that block instead of raising IndexError
+    (W4-05-05).
+    """
+    table = _HPACK_STATIC_TABLE
+    if index <= 0:
+        return None
+    if index <= len(table):
+        return table[index - 1]
+    position = index - len(table) - 1
+    if position >= len(dynamic):
+        return None
+    return dynamic[position]
+
+
+def _hpack_decode_ex(block: bytes) -> tuple[list[dict], bool, bool]:
+    """Decode HPACK and report whether an invalid table index was seen.
 
     Huffman-coded literal strings are reported as ``None`` values with
     ``huffman=True``: the tool deliberately does not ship a large code table,
-    and never guesses a decoded value from partial bits.
+    and never guesses a decoded value from partial bits.  The third result is
+    ``True`` when a malformed index forced the block to be discarded.
     """
     dynamic: list[tuple[str, str]] = []
     headers: list[dict] = []
     offset = 0
     huffman_seen = False
+    invalid = False
     while offset < len(block) and len(headers) < MAX_HTTP2_HEADERS:
         byte = block[offset]
         if byte & 0x80:  # indexed header field
@@ -913,11 +933,10 @@ def _hpack_decode(block: bytes) -> tuple[list[dict], bool]:
             index, offset = value
             if index == 0:
                 break
-            table = _HPACK_STATIC_TABLE
-            if index > len(table):
-                entry = dynamic[index - len(table) - 1]
-            else:
-                entry = table[index - 1]
+            entry = _hpack_entry(index, dynamic)
+            if entry is None:
+                invalid = True
+                break
             headers.append({"name": entry[0], "value": entry[1], "indexed": True})
         elif byte & 0x40:  # literal with incremental indexing
             value = _hpack_int(block, offset, 6)
@@ -925,8 +944,11 @@ def _hpack_decode(block: bytes) -> tuple[list[dict], bool]:
                 break
             index, offset = value
             if index:
-                table = _HPACK_STATIC_TABLE
-                name = table[index - 1][0] if index <= len(table) else dynamic[index - len(table) - 1][0]
+                entry = _hpack_entry(index, dynamic)
+                if entry is None:
+                    invalid = True
+                    break
+                name = entry[0]
             else:
                 parsed = _hpack_string(block, offset)
                 if parsed is None:
@@ -957,8 +979,11 @@ def _hpack_decode(block: bytes) -> tuple[list[dict], bool]:
                 break
             index, offset = value
             if index:
-                table = _HPACK_STATIC_TABLE
-                name = table[index - 1][0] if index <= len(table) else dynamic[index - len(table) - 1][0]
+                entry = _hpack_entry(index, dynamic)
+                if entry is None:
+                    invalid = True
+                    break
+                name = entry[0]
             else:
                 parsed = _hpack_string(block, offset)
                 if parsed is None:
@@ -973,7 +998,13 @@ def _hpack_decode(block: bytes) -> tuple[list[dict], bool]:
             huffman_seen = huffman_seen or huffman
             text = "" if literal is None else literal.decode("latin-1", errors="replace")
             headers.append({"name": name, "value": _redact(name, text), "indexed": False})
-    return headers, huffman_seen
+    return headers, huffman_seen, invalid
+
+
+def _hpack_decode(block: bytes) -> tuple[list[dict], bool]:
+    """Public subset decoder; malformed indexes are dropped, never raised."""
+    headers, huffman, _invalid = _hpack_decode_ex(block)
+    return headers, huffman
 
 
 def _http2_stream(raw: bytes) -> dict | None:
@@ -1010,7 +1041,14 @@ def _http2_stream(raw: bytes) -> dict | None:
             block = pending[stream_id]
             block.extend(payload)
             if flags & 0x04 or len(block) > MAX_HEADER_BYTES:
-                headers, huffman = _hpack_decode(bytes(block))
+                try:
+                    headers, huffman, invalid = _hpack_decode_ex(bytes(block))
+                except (IndexError, ValueError):
+                    # Defensive: malformed blocks must never abort parsing of
+                    # the whole capture (W4-05-05).
+                    headers, huffman, invalid = [], False, True
+                if invalid:
+                    result["undecodable_blocks"] += 1
                 if len(result["headers"]) + len(headers) <= MAX_HTTP2_HEADERS:
                     result["headers"].extend(
                         {"stream_id": stream_id, **header} for header in headers
@@ -1626,6 +1664,8 @@ def dhcp_transactions(packets: Iterable[tuple]) -> list[dict]:
         if message is None:
             continue
         key = (message["xid"], message["client_mac"])
+        if key not in groups and len(groups) >= MAX_DHCP_TRANSACTIONS:
+            break  # stop before creating an empty (MAX+1)-th group (W4-05-11)
         transaction = groups.setdefault(
             key,
             {
@@ -1636,8 +1676,6 @@ def dhcp_transactions(packets: Iterable[tuple]) -> list[dict]:
                 "messages": [],
             },
         )
-        if len(groups) > MAX_DHCP_TRANSACTIONS:
-            break
         transaction["first_seen"] = min(transaction["first_seen"], timestamp)
         transaction["last_seen"] = max(transaction["last_seen"], timestamp)
         transaction["messages"].append(

@@ -1664,7 +1664,10 @@ def _sanitize_config(value: Any, depth: int = 0) -> Any:
         result: dict[str, Any] = {}
         for name, item in list(value.items())[:MAX_CONFIG_KEYS]:
             key = _text(name, 100)
-            if not key or _norm(key).replace("_", "") in _SENSITIVE_CONFIG_KEYS:
+            # Strip every separator: "API-KEY", "api_key" and "API KEY" must
+            # all resolve to "apikey" before the sensitivity check (W4-05-12).
+            normalized = re.sub(r"[^a-z0-9]", "", _norm(key))
+            if not key or normalized in _SENSITIVE_CONFIG_KEYS:
                 continue
             result[key] = _sanitize_config(item, depth + 1)
         return result
@@ -2783,23 +2786,38 @@ def compare_patch_baseline(
     missing package or a status other than the expected one is drift.
     """
     expected = dict(_mapping(baseline, "baseline"))
-    statuses: dict[str, str] = {}
+    # Keep one status per (package, OS) instead of collapsing every OS into a
+    # single package key: the latter made the verdict depend on input order
+    # (W4-05-09).  A package-level baseline applies to every observed OS.
+    observed: dict[str, dict[str, str]] = {}
     for raw in current:
         item = raw.to_dict() if isinstance(raw, PatchStatus) else dict(_mapping(raw, "patch"))
-        key = f"{item.get('package')}|{item.get('os')}"
-        statuses[key] = str(item.get("status"))
-        statuses[str(item.get("package"))] = str(item.get("status"))
+        package = str(item.get("package"))
+        observed.setdefault(package, {})[str(item.get("os"))] = str(item.get("status"))
     reports: list[BaselineReport] = []
     for group, packages in _mapping(groups, "groups").items():
         compliant: list[str] = []
         drifted: list[str] = []
         for package in _sequence(list(packages), f"groups.{group}"):
             name = _text__w3_13c(package, "package")
-            want = expected.get(name) or expected.get(f"{name}|any")
-            if want is None:
+            generic = expected.get(name) or expected.get(f"{name}|any")
+            specific = {
+                key.split("|", 1)[1]: want
+                for key, want in expected.items()
+                if "|" in key and key.split("|", 1)[0] == name
+                and key.split("|", 1)[1] != "any"
+            }
+            if generic is None and not specific:
                 continue
-            got = statuses.get(name)
-            if got == want:
+            records = observed.get(name, {})
+            if generic is not None:
+                checks = {os_name: generic for os_name in records}
+                checks.update(specific)  # OS-specific baseline overrides
+            else:
+                checks = dict(specific)
+            if not checks:
+                checks = {"any": generic}
+            if records and all(records.get(os_name) == want for os_name, want in checks.items()):
                 compliant.append(name)
             else:
                 drifted.append(name)

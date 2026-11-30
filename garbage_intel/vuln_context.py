@@ -154,6 +154,17 @@ def _unescape_cpe(field: str) -> str:
     return "".join(result)
 
 
+def _escape_cpe(field: str) -> str:
+    """Re-escape separators in a decoded attribute for formatted output.
+
+    Only ``:`` and ``\\`` are structural in the canonical form used here: an
+    escaped colon must stay escaped or the attribute count changes from 11 to
+    12 (W4-05-06).  Other characters are left as supplied by the caller so
+    existing canonical forms remain stable.
+    """
+    return field.replace("\\", "\\\\").replace(":", "\\:")
+
+
 @dataclass(frozen=True)
 class CPEValidation:
     """Result of validating one CPE 2.3 formatted string."""
@@ -229,7 +240,7 @@ class CPEDictionary:
 
 
 def _canonical_cpe(parts: Mapping[str, str]) -> str:
-    return "cpe:2.3:" + ":".join(parts[name] for name in CPE_FIELDS)
+    return "cpe:2.3:" + ":".join(_escape_cpe(parts[name]) for name in CPE_FIELDS)
 
 
 def validate_cpe(value: Any, *, dictionary: CPEDictionary | None = None) -> CPEValidation:
@@ -395,6 +406,40 @@ _CVSS40_ONLY = frozenset(
      "MVA", "MSC", "MSI", "MSA", "AU", "R", "V", "RE"}
 )
 
+# Every metric that accepts a value must have its domain checked, not just the
+# base and impact metrics.  Otherwise values such as MAV:Z / CR:Z survive
+# parsing and explode later inside the level tables (W4-05-04), and E:Z is
+# silently mapped to E:A.  ``X`` is only valid where the FIRST spec allows it.
+_CVSS31_VALUES = {
+    "AV": frozenset("NALP"), "AC": frozenset("LH"),
+    "PR": frozenset("NLH"), "UI": frozenset("NR"), "S": frozenset("UC"),
+    "C": frozenset("HLN"), "I": frozenset("HLN"), "A": frozenset("HLN"),
+    "E": frozenset("XUPFH"), "RL": frozenset("XOTWU"),
+    "RC": frozenset("XURC"), "CR": frozenset("XHML"),
+    "IR": frozenset("XHML"), "AR": frozenset("XHML"),
+    "MAV": frozenset("XNALP"), "MAC": frozenset("XLH"),
+    "MPR": frozenset("XNLH"), "MUI": frozenset("XNR"),
+    "MS": frozenset("XUC"), "MC": frozenset("XHLN"),
+    "MI": frozenset("XHLN"), "MA": frozenset("XHLN"),
+}
+_CVSS40_VALUES = {
+    "AV": frozenset("NALP"), "AC": frozenset("LH"), "AT": frozenset("NP"),
+    "PR": frozenset("NLH"), "UI": frozenset("NPA"),
+    "VC": frozenset("HLN"), "VI": frozenset("HLN"), "VA": frozenset("HLN"),
+    "SC": frozenset("HLN"), "SI": frozenset("SHLN"), "SA": frozenset("SHLN"),
+    "E": frozenset("XAPU"), "CR": frozenset("XHML"),
+    "IR": frozenset("XHML"), "AR": frozenset("XHML"),
+    "MAV": frozenset("XNALP"), "MAC": frozenset("XLH"),
+    "MAT": frozenset("XNP"), "MPR": frozenset("XNLH"),
+    "MUI": frozenset("XNPA"), "MVC": frozenset("XHLN"),
+    "MVI": frozenset("XHLN"), "MVA": frozenset("XHLN"),
+    "MSC": frozenset("XHLN"), "MSI": frozenset("XSHLN"),
+    "MSA": frozenset("XSHLN"),
+    "S": frozenset("XPU"), "AU": frozenset("XNY"),
+    "R": frozenset("XAUI"), "V": frozenset("XDC"),
+    "RE": frozenset("XLMH"),
+}
+
 # Macro-vector scores from the public FIRST cvss-v4-calculator reference
 # implementation (BSD-2-Clause, FIRST / Red Hat and contributors).
 _CVSS40_LOOKUP = {
@@ -503,6 +548,75 @@ _CVSS40_LEVELS = {
     "AR": {"H": 0.0, "M": 0.1, "L": 0.2},
 }
 
+
+# Macro-vector level tables derived from the FIRST CVSS v4.0 specification,
+# Tables 24-29 (https://www.first.org/cvss/v4.0/specification-document).
+# Membership is precomputed for *every* metric combination so scoring is a
+# table lookup instead of an ad-hoc chain of conditions (W4-05-02).  The
+# highest-severity vectors in _CVSS40_MAX_COMPOSED describe only maximal
+# members of a level, not the full set of members.
+def _eq1_level(av: str, pr: str, ui: str) -> int:
+    if av == "N" and pr == "N" and ui == "N":
+        return 0
+    if av != "P" and (av == "N" or pr == "N" or ui == "N"):
+        return 1
+    return 2
+
+
+def _eq2_level(ac: str, at: str) -> int:
+    return 0 if ac == "L" and at == "N" else 1
+
+
+def _eq3_level(vc: str, vi: str, va: str) -> int:
+    if vc == "H" and vi == "H":
+        return 0
+    return 1 if vc == "H" or vi == "H" or va == "H" else 2
+
+
+def _eq4_level(sc: str, si: str, sa: str, msi: str, msa: str) -> int:
+    if msi == "S" or msa == "S":
+        return 0
+    return 1 if sc == "H" or si == "H" or sa == "H" else 2
+
+
+def _eq5_level(e: str) -> int:
+    return {"A": 0, "P": 1, "U": 2}.get(e, 0)
+
+
+def _eq6_level(vc: str, vi: str, va: str, cr: str, ir: str, ar: str) -> int:
+    if (cr == "H" and vc == "H") or (ir == "H" and vi == "H") or (ar == "H" and va == "H"):
+        return 0
+    return 1
+
+
+_CVSS40_EQ1_TABLE = {
+    (av, pr, ui): _eq1_level(av, pr, ui)
+    for av in _CVSS40_LEVELS["AV"] for pr in _CVSS40_LEVELS["PR"]
+    for ui in _CVSS40_LEVELS["UI"]
+}
+_CVSS40_EQ2_TABLE = {
+    (ac, at): _eq2_level(ac, at)
+    for ac in _CVSS40_LEVELS["AC"] for at in _CVSS40_LEVELS["AT"]
+}
+_CVSS40_EQ3_TABLE = {
+    (vc, vi, va): _eq3_level(vc, vi, va)
+    for vc in _CVSS40_LEVELS["VC"] for vi in _CVSS40_LEVELS["VI"]
+    for va in _CVSS40_LEVELS["VA"]
+}
+_CVSS40_EQ4_TABLE = {
+    (sc, si, sa, msi, msa): _eq4_level(sc, si, sa, msi, msa)
+    for sc in _CVSS40_LEVELS["SC"] for si in _CVSS40_LEVELS["SI"]
+    for sa in _CVSS40_LEVELS["SA"] for msi in _CVSS40_LEVELS["SI"]
+    for msa in _CVSS40_LEVELS["SA"]
+}
+_CVSS40_EQ5_TABLE = {e: _eq5_level(e) for e in "APU"}
+_CVSS40_EQ6_TABLE = {
+    (vc, vi, va, cr, ir, ar): _eq6_level(vc, vi, va, cr, ir, ar)
+    for vc in _CVSS40_LEVELS["VC"] for vi in _CVSS40_LEVELS["VI"]
+    for va in _CVSS40_LEVELS["VA"] for cr in _CVSS40_LEVELS["CR"]
+    for ir in _CVSS40_LEVELS["IR"] for ar in _CVSS40_LEVELS["AR"]
+}
+
 # Human-readable names used by G-0607 to display and review each component.
 _CVSS_METRIC_NAMES = {
     "AV": ("Attack Vector", "exploitability"),
@@ -577,7 +691,13 @@ def _cvss31_score(metrics: dict[str, str]) -> float:
 
 
 def _v4_metric(metrics: Mapping[str, str], name: str) -> str:
-    """Resolve a CVSS 4.0 metric value including modified/default rules."""
+    """Resolve a CVSS 4.0 metric value including modified/default rules.
+
+    Per the FIRST specification: a modified metric defaults to its base value
+    when absent or ``X``; ``E:X`` defaults to ``A``; ``CR/IR/AR:X`` default to
+    ``H``; and ``MSI/MSA:X`` default to the corresponding ``SI``/``SA`` value
+    (section 4.2).  The last rule is required for a correct EQ4 level.
+    """
     modified = "M" + name
     if modified in metrics and metrics[modified] != "X":
         return metrics[modified]
@@ -586,42 +706,29 @@ def _v4_metric(metrics: Mapping[str, str], name: str) -> str:
         return "A"
     if name in {"CR", "IR", "AR"} and value == "X":
         return "H"
+    if name in {"MSI", "MSA"} and value == "X":
+        return metrics.get(name[1:], "X")
     return value
 
 
 def _cvss40_macrovector(metrics: Mapping[str, str]) -> str:
+    """Resolve the six equivalence-class levels as FIRST Tables 24-29."""
     av, pr, ui = (_v4_metric(metrics, k) for k in ("AV", "PR", "UI"))
-    if av == "N" and pr == "N" and ui == "N":
-        eq1 = "0"
-    elif (av == "N" or pr == "N" or ui == "N") and av != "P":
-        eq1 = "1"
-    else:
-        eq1 = "2"
     ac, at = (_v4_metric(metrics, k) for k in ("AC", "AT"))
-    eq2 = "0" if ac == "L" and at == "N" else "1"
     vc, vi, va = (_v4_metric(metrics, k) for k in ("VC", "VI", "VA"))
-    if vc == "H" and vi == "H":
-        eq3 = "0"
-    elif vc == "H" or vi == "H" or va == "H":
-        eq3 = "1"
-    else:
-        eq3 = "2"
-    msi, msa = (_v4_metric(metrics, k) for k in ("MSI", "MSA"))
     sc, si, sa = (_v4_metric(metrics, k) for k in ("SC", "SI", "SA"))
-    if msi == "S" or msa == "S":
-        eq4 = "0"
-    elif sc == "H" or si == "H" or sa == "H":
-        eq4 = "1"
-    else:
-        eq4 = "2"
-    eq5 = {"A": "0", "P": "1", "U": "2"}.get(_v4_metric(metrics, "E"), "0")
+    msi, msa = (_v4_metric(metrics, k) for k in ("MSI", "MSA"))
+    e = _v4_metric(metrics, "E")
     cr, ir, ar = (_v4_metric(metrics, k) for k in ("CR", "IR", "AR"))
-    if ((cr == "H" and vc == "H") or (ir == "H" and vi == "H")
-            or (ar == "H" and va == "H")):
-        eq6 = "0"
-    else:
-        eq6 = "1"
-    return eq1 + eq2 + eq3 + eq4 + eq5 + eq6
+    levels = (
+        _CVSS40_EQ1_TABLE[(av, pr, ui)],
+        _CVSS40_EQ2_TABLE[(ac, at)],
+        _CVSS40_EQ3_TABLE[(vc, vi, va)],
+        _CVSS40_EQ4_TABLE[(sc, si, sa, msi, msa)],
+        _CVSS40_EQ5_TABLE.get(e, 0),
+        _CVSS40_EQ6_TABLE[(vc, vi, va, cr, ir, ar)],
+    )
+    return "".join(str(level) for level in levels)
 
 
 def _extract_metric(metric: str, vector: str) -> str:
@@ -700,7 +807,9 @@ def _cvss40_score(metrics: dict[str, str]) -> float:
         if score is not None
     ]
     mean = sum(normalized) / len(normalized) if normalized else 0.0
-    return _round1(max(0.0, min(10.0, value - mean)))
+    # CVSS v4.0 section 7.6 requires Roundup (ceiling to one decimal), not the
+    # half-up rounding used by CVSS v3.1 or by this module's delta helpers.
+    return min(10.0, max(0.0, _roundup(max(0.0, min(10.0, value - mean)))))
 
 
 @dataclass(frozen=True)
@@ -768,13 +877,23 @@ def parse_cvss(value: Any) -> CVSSVector:
                 raise VulnContextError(f"invalid value for {key}: {metrics[key]}")
         if metrics["S"] not in _CVSS31_PR or metrics["PR"] not in _CVSS31_PR[metrics["S"]]:
             raise VulnContextError("invalid Scope/Privileges Required combination")
+        for key, values in _CVSS31_VALUES.items():
+            if key in metrics and metrics[key] not in values:
+                raise VulnContextError(f"invalid value for {key}: {metrics[key]}")
         score = _cvss31_score(metrics)
     else:
         for key in _CVSS40_BASE:
             if metrics[key] not in _CVSS40_BASE[key]:
                 raise VulnContextError(f"invalid value for {key}: {metrics[key]}")
-        for key in ("VC", "VI", "VA", "SC", "SI", "SA"):
+        for key in ("VC", "VI", "VA", "SC"):
             if metrics[key] not in _CVSS40_IMPACT:
+                raise VulnContextError(f"invalid value for {key}: {metrics[key]}")
+        for key in ("SI", "SA"):
+            # Subsystem integrity/availability also accept S ("safety").
+            if metrics[key] not in _CVSS40_VALUES[key]:
+                raise VulnContextError(f"invalid value for {key}: {metrics[key]}")
+        for key, values in _CVSS40_VALUES.items():
+            if key in metrics and metrics[key] not in values:
                 raise VulnContextError(f"invalid value for {key}: {metrics[key]}")
         score = _cvss40_score(metrics)
     contextual = {"E", "CR", "IR", "AR"} & metrics.keys()
@@ -1321,6 +1440,22 @@ def _normalize_product(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value).lower())
 
 
+def _product_identity(value: Any) -> str:
+    """Normalize a product reference (name, PURL or CPE) for VEX joins."""
+    text = str(value or "").strip()
+    if text.startswith("pkg:"):
+        try:
+            return _normalize_product(parse_purl(text).name)
+        except VulnContextError:
+            pass
+    if text.lower().startswith("cpe:2.3:"):
+        try:
+            return _normalize_product(parse_cpe(text)["product"])
+        except VulnContextError:
+            pass
+    return _normalize_product(text)
+
+
 def resolve_fix_status(
     advisories: Iterable[Advisory], cve: Any, product: str
 ) -> dict[str, Any]:
@@ -1514,8 +1649,10 @@ def _build_calendar(
                 "namespace": namespace,
                 "eol_date": record.eol_date,
                 "days_remaining": days,
-                "out_of_maintenance": days < 0,
-                "approaching": 0 <= days <= 180,
+                # On the EOL date itself the product is already out of
+                # maintenance (matches is_end_of_life(), W4-05-10).
+                "out_of_maintenance": days <= 0,
+                "approaching": 0 < days <= 180,
                 "source": record.source,
             })
     entries.sort(key=lambda entry: (entry["eol_date"], entry["product"], entry["version"]))
@@ -1552,17 +1689,20 @@ def compare_inventory_to_advisories(
         conflict_map.setdefault(
             (conflict.cve, _normalize_product(conflict.product)), []
         ).append(conflict)
-    vex_by_cve: dict[str, VEXStatement] = {}
+    # A VEX statement is about a CVE *and a product*: a "not_affected" claim
+    # for one product must never be applied to a different product (W4-05-07).
+    vex_by_key: dict[tuple[str, str], VEXStatement] = {}
     for statement in vex_statements:
         if not isinstance(statement, VEXStatement):
             raise VulnContextError("vex_statements must contain VEXStatement objects")
-        vex_by_cve[statement.vulnerability] = statement
-    eol_entries = _build_calendar(list(eol_records), inventory, reference_date) if eol_records else []
+        vex_by_key[(_product_identity(statement.product), statement.vulnerability)] = statement
+    inventory_items = list(inventory)  # generators must survive both passes (W4-05-08)
+    eol_entries = _build_calendar(list(eol_records), inventory_items, reference_date) if eol_records else []
     eol_lookup = {
         (entry["product"], entry["version"]): entry for entry in eol_entries
     }
     results: list[dict[str, Any]] = []
-    for product, version, namespace in _inventory_versions(inventory):
+    for product, version, namespace in _inventory_versions(inventory_items):
         for advisory in advisory_list:
             if _normalize_product(advisory.product) != _normalize_product(product):
                 continue
@@ -1571,7 +1711,9 @@ def compare_inventory_to_advisories(
                 continue
             fix = resolve_fix_status(advisory_list, advisory.cve, product)
             conflict = conflict_map.get((advisory.cve, _normalize_product(product)), [])
-            vex = vex_by_cve.get(advisory.cve)
+            vex = vex_by_key.get((_product_identity(product), advisory.cve))
+            if vex is None:  # product-agnostic statements remain applicable
+                vex = vex_by_key.get(("", advisory.cve))
             eol = eol_lookup.get((product, version), {})
             results.append({
                 "product": product,
