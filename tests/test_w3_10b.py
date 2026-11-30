@@ -1,7 +1,9 @@
 """W3-10B: auditoria Kubernetes offline (catálogo G-0476 a G-0500)."""
 
 import json
+import re
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from garbage_intel import k8s_audit as k8s
@@ -42,6 +44,7 @@ SERVICE = {
 MALFORMED_FIXTURES = {
     "tab_indent": ("kind: Deployment\n\tspec: {}\n", "tabe"),
     "duplicate_key": ("kind: Pod\nkind: Service\n", "chave duplicada"),
+    "duplicate_flow_key": ("metadata: {name: x, name: y}\n", "chave duplicada"),
     "unclosed_flow": ("kind: Pod\nmetadata: {name: x\n", "não fechada"),
     "bad_flow_map": ("metadata: {name x}\n", "':' esperado"),
     "missing_colon": ("kind Pod\n", "esperado 'chave: valor'"),
@@ -93,6 +96,10 @@ items:
         self.assertEqual(data["list"], ["a", "b", {"key": "value"}])
         self.assertEqual(data["script"], "line1\nline2\n")
         self.assertEqual(docs[1]["metadata"]["name"], "ns1")
+
+    def test_folded_block_scalar(self):
+        docs = k8s.parse_manifests("script: >\n  line1\n  line2\n")
+        self.assertEqual(docs[0]["script"], "line1 line2\n")
 
     def test_parse_json_bytes_and_mapping(self):
         doc = deployment()
@@ -267,6 +274,23 @@ class ServiceAccountTests(unittest.TestCase):
         self.assertEqual(scope["path"], "token")
         self.assertTrue(any("24h" in finding["message"] for finding in result["findings"]))
 
+    def test_g478_direct_service_account_token_volume(self):
+        doc = deployment(
+            pod_spec={
+                "serviceAccountName": "builder",
+                "volumes": [
+                    {
+                        "name": "token",
+                        "serviceAccountToken": {"path": "token", "audience": "api"},
+                    }
+                ],
+            }
+        )
+        result = k8s.audit_service_account_tokens([doc])
+        scope = result["items"][0]["token_volumes"][0]["scope"]
+        self.assertEqual(scope["source"], "serviceAccountToken")
+        self.assertEqual(scope["audience"], "api")
+
     def test_g478_default_account_flagged(self):
         result = k8s.audit_service_account_tokens([deployment()])
         self.assertTrue(any("padrão" in item["message"] for item in result["findings"]))
@@ -398,6 +422,11 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(statuses, ["pinned", "unpinned", "unpinned"])
         self.assertTrue(any("tag mutável" in item["message"] for item in result["findings"]))
 
+    def test_g482_missing_image_is_invalid(self):
+        result = k8s.find_unpinned_images([deployment(container={"image": None})])
+        self.assertEqual(result["counts"]["invalid"], 1)
+        self.assertEqual(result["items"][0]["status"], "invalid")
+
 
 class HelmTests(unittest.TestCase):
     def test_g483_non_secret_values_and_references(self):
@@ -422,6 +451,17 @@ class HelmTests(unittest.TestCase):
         self.assertIn("missing", release["unresolved_values"])
         self.assertNotIn("super-secret", json.dumps(result))
 
+    def test_g483_private_key_values_are_redacted(self):
+        export = {
+            "name": "demo",
+            "values": {"tls.key": "PRIVATE-KEY-MATERIAL", "plain": "ok"},
+        }
+        result = k8s.helm_release_report(export)
+        release = result["releases"][0]
+        self.assertEqual(release["declared_values"], {"plain": "ok"})
+        self.assertIn("tls.key", release["redacted_keys"])
+        self.assertNotIn("PRIVATE-KEY-MATERIAL", json.dumps(result))
+
     def test_g484_chart_diff(self):
         old = {"name": "web", "version": "1.0.0", "templates": {"cm.yaml": "replicas: 1\n"}}
         new = {
@@ -435,6 +475,14 @@ class HelmTests(unittest.TestCase):
         self.assertTrue(any(change["type"] == "metadata" for change in result["changes"]))
         changed = next(change for change in result["changes"] if change["type"] == "changed")
         self.assertTrue(any(line.startswith("+") for line in changed["diff"]))
+
+    def test_g484_value_changes(self):
+        old = {"name": "web", "version": "1.0.0", "values": {"replicas": 1, "gone": True}}
+        new = {"name": "web", "version": "1.0.0", "values": {"replicas": 2, "added": True}}
+        types = [item["type"] for item in k8s.compare_helm_charts(old, new)["changes"]]
+        self.assertIn("value_changed", types)
+        self.assertIn("value_added", types)
+        self.assertIn("value_removed", types)
 
 
 class KustomizeTests(unittest.TestCase):
@@ -594,6 +642,23 @@ class KyvernoTests(unittest.TestCase):
         self.assertEqual(result["counts"]["violations"], 1)
         self.assertTrue(any(item["severity"] == "high" for item in result["findings"]))
 
+    def test_g490_error_results_are_highlighted(self):
+        results = {
+            "results": [
+                {
+                    "policy": "verify",
+                    "namespace": "prod",
+                    "result": "error",
+                    "rule": "engine",
+                    "message": "engine error",
+                }
+            ]
+        }
+        result = k8s.kyverno_report(results)
+        self.assertEqual(result["groups"][0]["error"], 1)
+        self.assertEqual(result["counts"]["violations"], 1)
+        self.assertTrue(any(item["severity"] == "medium" for item in result["findings"]))
+
 
 class CrdTests(unittest.TestCase):
     @staticmethod
@@ -639,6 +704,23 @@ class CrdTests(unittest.TestCase):
         self.assertTrue(any("obrigatório" in detail for detail in details))
         self.assertTrue(any("tipo alterado" in detail for detail in details))
         self.assertTrue(result["counts"]["incompatible"] >= 2)
+
+    def test_g492_removed_property_and_enum_are_incompatible(self):
+        old = self.crd(
+            schema={
+                "type": "object",
+                "properties": {
+                    "size": {"type": "string", "enum": ["s", "m"]},
+                    "legacy": {"type": "string"},
+                },
+            }
+        )
+        new = self.crd(
+            schema={"type": "object", "properties": {"size": {"type": "string", "enum": ["s"]}}}
+        )
+        details = [item["detail"] for item in k8s.compare_crds([old], [new])["incompatible"]]
+        self.assertTrue(any("propriedade removida" in detail for detail in details))
+        self.assertTrue(any("enum removidos" in detail for detail in details))
 
     def test_g492_removed_version_is_incompatible(self):
         old = self.crd("v1")
@@ -728,6 +810,25 @@ class SecretTests(unittest.TestCase):
         self.assertTrue(entry["values_excluded"])
         self.assertNotIn("Y2VydA==", json.dumps(result))
 
+    def test_g494_gateway_certificate_refs_without_values(self):
+        gateway = {
+            "kind": "Gateway",
+            "metadata": {"name": "gw", "namespace": "prod"},
+            "spec": {
+                "listeners": [
+                    {
+                        "name": "https",
+                        "hostname": "web.example.com",
+                        "protocol": "HTTPS",
+                        "tls": {"certificateRefs": [{"name": "gw-tls"}]},
+                    }
+                ]
+            },
+        }
+        result = k8s.tls_secret_inventory([gateway])
+        self.assertEqual(result["references"][0]["secret"], "gw-tls")
+        self.assertTrue(any("não exportado" in item["message"] for item in result["findings"]))
+
     def test_g494_missing_referenced_secret(self):
         ingress = {
             "kind": "Ingress",
@@ -763,6 +864,17 @@ class EtcdTests(unittest.TestCase):
         )
         self.assertEqual(result["counts"]["declared"], 2)
         self.assertEqual(result["findings"], [])
+
+    def test_g496_secret_data_values_are_not_read(self):
+        export = {
+            "kind": "Secret",
+            "metadata": {"name": "etcd-secret"},
+            "data": {"flags": "encryption-provider-config kms"},
+        }
+        result = k8s.etcd_config_audit(export)
+        self.assertEqual(result["declared"]["encryption_flags"], [])
+        self.assertEqual(result["declared"]["encryption_providers"], [])
+        self.assertNotIn("encryption-provider-config kms", json.dumps(result))
 
     def test_g496_missing_checks(self):
         result = k8s.etcd_config_audit({"args": ["--listen-client-urls=http://0.0.0.0:2379"]})
@@ -802,6 +914,18 @@ class CorrelationTests(unittest.TestCase):
         self.assertEqual(item["cpu_peak_millicores"], 900)
         self.assertEqual(item["cpu_baseline_millicores"], 100)
         self.assertEqual(item["cpu_ratio"], 9.0)
+        self.assertTrue(item["correlated"])
+
+    def test_g498_memory_ratio_in_window(self):
+        metrics = {
+            "web": [
+                {"timestamp": "2026-01-01T10:00:00Z", "memory": "50Mi"},
+                {"timestamp": "2026-01-01T10:05:00Z", "memory": "500Mi"},
+            ]
+        }
+        events = [{"timestamp": "2026-01-01T10:04:00Z", "resource": "web", "action": "rollout"}]
+        item = k8s.correlate_metrics_events(metrics, events)["correlations"][0]
+        self.assertEqual(item["memory_ratio"], 10.0)
         self.assertTrue(item["correlated"])
 
     def test_g498_no_metrics_for_event(self):
@@ -851,6 +975,34 @@ class OfflineTests(unittest.TestCase):
         )
         self.assertNotIn("Y2VydA==", payload)
         self.assertNotIn("a2V5", payload)
+
+    def test_all_public_functions_are_offline(self):
+        args = {
+            k8s.compare_resources_with_metrics: ([], {}),
+            k8s.compare_helm_charts: ({}, {}),
+            k8s.validate_gatekeeper: ([], []),
+            k8s.compare_crds: ([], []),
+            k8s.correlate_metrics_events: ({}, []),
+            k8s.collection_checklist: ({},),
+        }
+        with patch("socket.socket", side_effect=AssertionError("rede não permitida")):
+            for name in k8s.__all__:
+                if name == "ManifestParseError":
+                    continue
+                function = getattr(k8s, name)
+                with self.subTest(function=name):
+                    function(*args.get(function, ([],)))
+
+    def test_no_network_file_or_cloud_dependencies(self):
+        source = Path(k8s.__file__).read_text(encoding="utf-8")
+        forbidden = (
+            r"^\s*(?:import|from)\s+(?:socket|subprocess|requests|urllib|http|yaml|kubernetes|httpx)\b",
+            r"(?<![\w.])(?:open|urlopen|popen)\s*\(",
+            r"\b(?:subprocess|requests|urllib|yaml|httpx)\.",
+        )
+        for pattern in forbidden:
+            with self.subTest(pattern=pattern):
+                self.assertIsNone(re.search(pattern, source, re.M))
 
 
 if __name__ == "__main__":
