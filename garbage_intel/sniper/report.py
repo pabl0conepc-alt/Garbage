@@ -258,10 +258,11 @@ def to_html(report: dict[str, Any]) -> bytes:
     types = sorted({node["indicator_type"] for node in report["graph"]["nodes"]})
     out.append("<label>Filtrar tipo <select id=\"type-filter\"><option value=\"\">todos</option>")
     out.extend(f"<option>{_e(kind)}</option>" for kind in types)
+    out.append("</select></label>")
     hidden = graph_subset(report)[2]
     if hidden:
         out.append(f"<p class=\"muted\">{hidden} nós fora do escopo, de baixa relevância ou além do limite de {GRAPH_LIMIT} não aparecem no grafo; todos estão na tabela de indicadores.</p>")
-    out.append(f"</select></label>{_svg(report)}<div id=\"detail\" class=\"muted\">Clique em um nó para ver detalhes. Arraste para mover, role para ampliar. Arestas tracejadas: confiança possível, não verificada ou contraditória.</div>")
+    out.append(f"{_svg(report)}<div id=\"detail\" class=\"muted\">Clique em um nó para ver detalhes. Arraste para mover, role para ampliar. Arestas tracejadas: confiança possível, não verificada ou contraditória.</div>")
     out.append("<h3>Indicadores</h3><div class=\"wrap\"><table><tr><th>Tipo</th><th>Valor</th><th>Prof.</th><th>Status</th><th>Relevância</th><th>Motivo</th></tr>")
     for node in report["graph"]["nodes"]:
         out.append(f"<tr><td>{_e(node['indicator_type'])}</td><td>{_e(node['value'])}</td><td>{node['depth']}</td><td>{_e(NODE_STATUS_LABELS.get(node['status'], node['status']))}</td><td>{node['relevance']:.2f}</td><td>{_e(node['reason'])}</td></tr>")

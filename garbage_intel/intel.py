@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
+from urllib.parse import quote, quote_plus
 
 from .db import (
     _connection,
@@ -645,8 +646,10 @@ def _run_one(
         findings, status, error = [], "error", str(exc)
     except Exception:  # noqa: BLE001 - a connector must never break the run
         findings, status, error = [], "error", "connector failed unexpectedly"
-    if context.api_key and context.api_key in error:
-        error = error.replace(context.api_key, "***")
+    if context.api_key:
+        # The key can appear raw or URL-encoded (it travels in a query string).
+        for form in {context.api_key, quote(context.api_key, safe=""), quote_plus(context.api_key)}:
+            error = error.replace(form, "***")
     return status, findings, error, int((time.monotonic() - started) * 1000)
 
 
