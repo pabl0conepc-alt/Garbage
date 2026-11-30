@@ -408,5 +408,72 @@ class LocalVaultTests(unittest.TestCase):
                 vault.unlock(None)
 
 
+class GapClosureTests(unittest.TestCase):
+    """Regressions for the W10 audit of G-1018..G-1034."""
+
+    PASSWORD = LocalVaultTests.PASSWORD
+
+    def test_vendor_token_with_underscore_separator(self):
+        # G-1028: GitHub/Stripe-style tokens use '_', not only '-'.
+        bare = scan_config_for_secrets("ghp_abcdefghijklmnopqrstuvwxyz1234")
+        self.assertEqual([finding.kind for finding in bare], ["vendor_token"])
+        self.assertEqual(bare[0].label, "")
+        stripe = scan_config_for_secrets("sk_live_9f8e7d6c5b4a3210fedcba")
+        self.assertEqual([finding.kind for finding in stripe], ["vendor_token"])
+        self.assertNotIn("ghp_abcdefgh", repr(bare[0]))
+        self.assertNotIn("ghp_abcdefgh", preview_secret_findings(bare)[0]["value"])
+
+    def test_set_key_preserves_rotation_history(self):
+        # G-1033: replacing a value must not erase creation/rotation metadata.
+        with tempfile.TemporaryDirectory() as temp:
+            vault = LocalKeyVault(Path(temp) / "vault.json")
+            vault.initialize(self.PASSWORD)
+            created = vault.set_key("virustotal", "sk-live-aaaabbbbccccdddd")
+            vault.rotate_key("virustotal", "sk-live-1111222233334444")
+            replaced = vault.set_key("virustotal", "sk-live-5555666677778888")
+            self.assertEqual(replaced.created_at, created.created_at)
+            self.assertEqual(replaced.rotation_count, 1)
+            self.assertIsNotNone(replaced.rotated_at)
+            self.assertEqual(replaced.previous_fingerprint, created.fingerprint)
+            listed = vault.list_credentials()[0]
+            self.assertEqual(listed.rotation_count, 1)
+            self.assertNotIn("sk-live-5555", str(listed.as_dict()))
+
+    def test_summary_counts_all_critical_records(self):
+        # G-1024: the summary limit is not the retention_alerts result limit.
+        records = [
+            {
+                "id": f"r{index:04d}",
+                "kind": "logs",
+                "created_at": iso(FIXED - timedelta(days=100)),
+            }
+            for index in range(600)
+        ]
+        policy = RetentionPolicy(logs_days=1)
+        summary = retention_summary(records, policy, now=FIXED)
+        self.assertEqual(summary["overdue"], 600)
+        self.assertEqual(summary["critical"], 600)
+        self.assertEqual(len(retention_alerts(records, policy, now=FIXED)), 500)
+
+    def test_expired_digest_covers_truncated_entries(self):
+        # G-1019: truncation must not change the proof digest.
+        entries = {
+            f"k{index:03d}": {
+                "data_type": "intel",
+                "created_at": iso(FIXED - timedelta(days=2)),
+                "payload": "raw-payload",
+            }
+            for index in range(5)
+        }
+        policy = CacheExpiryPolicy(default_ttl=10)
+        full = prune_expired_cache(entries, policy, now=FIXED, limit=5)
+        clipped = prune_expired_cache(entries, policy, now=FIXED, limit=2)
+        self.assertFalse(full.truncated)
+        self.assertTrue(clipped.truncated)
+        self.assertEqual(len(clipped.expired), 2)
+        self.assertEqual(clipped.expired_digest, full.expired_digest)
+        self.assertNotIn("raw-payload", str(clipped.as_dict()))
+
+
 if __name__ == "__main__":
     unittest.main()
