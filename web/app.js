@@ -91,6 +91,7 @@ G.NAV = [
     items: [
       { view: "board", label: "Quadro de investigação", tab: "Quadro", icon: "board", module: "investigation-board" },
       { view: "analytics", label: "Painel analítico", tab: "Painel", icon: "chart", module: "analytics" },
+      { view: "series", label: "Séries temporais", tab: "Séries", icon: "chart", module: "analytics" },
       { view: "resolution", label: "Resolução de entidades", tab: "Resolução", icon: "merge", module: "entity-resolution" },
       { view: "geoint", label: "Mapa GEOINT", tab: "GEOINT", icon: "globe", module: "geoint" },
     ],

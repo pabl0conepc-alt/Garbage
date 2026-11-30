@@ -1,7 +1,7 @@
 ---
 id: "T012"
 title: "Series UI wiring"
-status: running
+status: done
 depends_on: "["T011"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -29,6 +29,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] exactly one script tag added to index.html and exactly one additive G.NAV item in app.js
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P12 series UI wiring, node-check and 11 UI asset tests passing
+files_changed: web/views-series.js, web/index.html, web/app.js, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage03-p12.md

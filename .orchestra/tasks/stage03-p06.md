@@ -1,7 +1,7 @@
 ---
 id: "T006"
 title: "Rule-based series classifier"
-status: running
+status: done
 depends_on: "["T001", "T002"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -30,6 +30,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] python3 -m unittest tests.test_series_classifier -v passes
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P06 rule-based series classifier, 28 tests passing
+files_changed: garbage_intel/series_classifier.py, tests/test_series_classifier.py, docs/SERIES_CLASSIFIER.md, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage03-p06.md

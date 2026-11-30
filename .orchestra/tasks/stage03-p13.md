@@ -1,7 +1,7 @@
 ---
 id: "T013"
 title: "Series integration and negative matrix"
-status: running
+status: done
 depends_on: "["T002", "T003", "T004", "T005", "T006", "T007", "T008", "T009", "T010", "T011"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -29,6 +29,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] all files written only under tempfile.TemporaryDirectory; python3 -m unittest tests.test_series_integration -v passes
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P13 series integration and negative matrix, 10 tests passing
+files_changed: tests/test_series_integration.py, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage03-p13.md

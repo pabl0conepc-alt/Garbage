@@ -1,7 +1,7 @@
 ---
 id: "T001"
 title: "Series shared primitives"
-status: running
+status: done
 depends_on: "[]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -30,6 +30,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] at least 12 tests pass in python3 -m unittest tests.test_series_common -v
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P01 series_common primitives, 28 tests passing
+files_changed: garbage_intel/series_common.py, tests/test_series_common.py, docs/SERIES_COMMON.md, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage03-p01.md

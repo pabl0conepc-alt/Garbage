@@ -96,3 +96,17 @@
 - [10:07] ETAPA 002 Fase C complete — 5 reviewers: R1 PASS, R2 PASS/COMPLIANT, R3 PASS, R4 conditional (doc fixes applied), R5 plan validated/corrected.
 - [10:07] Stage 03 decomposed — 14 tasks across 8 waves.
 - [10:08] ETAPA 003 wave 1 — dispatched 14 implementation agents (Anomalias / séries temporais).
+- [10:32] T001 — done. P01 series_common primitives, 28 tests passing
+- [10:32] T005 — done. P05 series integrity hash chain, 24 tests passing
+- [10:32] T006 — done. P06 rule-based series classifier, 28 tests passing
+- [10:33] T007 — done. P07 series explanation flow, 11 tests passing
+- [10:33] T004 — done. P04 series validation, 24 tests passing
+- [10:35] T003 — done. P03 series sidecar index, 24 tests passing
+- [10:35] T008 — done. P08 series export serializers, 24 tests passing
+- [10:36] T009 — done. P09 series report composition, 29 tests passing
+- [10:36] T012 — done. P12 series UI wiring, node-check and 11 UI asset tests passing
+- [10:36] T010 — done. P10 series offline watch, 34 tests passing
+- [10:37] T013 — done. P13 series integration and negative matrix, 10 tests passing
+- [10:38] T002 — done. P02 series catalog, 17 tests passing
+- [10:39] T014 — done. P14 docs/status bookkeeping, 9 Anomalias rows closed (207/348/134/43)
+- [10:40] T011 — done. P11 read-only series API, 20 tests passing

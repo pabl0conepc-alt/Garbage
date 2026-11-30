@@ -1,7 +1,7 @@
 ---
 id: "T003"
 title: "Persistent sidecar series index"
-status: running
+status: done
 depends_on: "["T001", "T002"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -30,6 +30,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] no import of db.py, no SQL, no schema change; python3 -m unittest tests.test_series_index -v passes
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P03 series sidecar index, 24 tests passing
+files_changed: garbage_intel/series_index.py, tests/test_series_index.py, docs/SERIES_INDEX.md, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage03-p03.md

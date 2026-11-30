@@ -43,9 +43,9 @@
     "agent-39-classification.md"
   ],
   "counts": {
-    "existing": 198,
-    "partial": 356,
-    "planned": 135,
+    "existing": 207,
+    "partial": 348,
+    "planned": 134,
     "rejected": 0,
     "needs_research": 43
   },
@@ -136,9 +136,9 @@
         59210,
         59211
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/monitoring.py:146` (`create_monitor`), `:262` (`run_monitor`); `docs/MONITORING_SCHED.md`; `web/views-analytics.js:79` (period selector)",
-      "notes": "Generic scheduled monitoring with between-run diffs exists, but no flow that monitors an anomaly/time-series series as such. Backlog: `.orchestra/input/proposal #59170`.",
+      "status": "existing",
+      "evidence": "`garbage_intel/series_watch.py` (`watch_series`, `due_series_watches`, `write_watch_state`); `tests/test_series_watch.py` (`test_first_run_is_baseline`, `test_changed_run_reports_added_and_removed_series_ids`, `test_one_catch_up_after_missed_slots`)",
+      "notes": "Manual, offline baseline/change tracking of analyst-supplied series at an explicit operator path, with capped history and one catch-up slot; no live monitoring, scheduler, webhook or network.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },
@@ -227,9 +227,9 @@
         58724,
         58725
       ],
-      "status": "planned",
-      "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a time-series classifier; only backlog `proposal #58684` and `docs/implementation/BACKLOG_CLUSTERS.json:160`",
-      "notes": "No classifier for temporal series; `categorise_defender_events`/`classify_flows` are other domains. scikit-learn is deliberately absent (no third-party deps).",
+      "status": "existing",
+      "evidence": "`garbage_intel/series_classifier.py` (`classify_series`, `classify_series_set`); `tests/test_series_classifier.py` (`test_flat_fixture`, `test_spike_fixture`, `test_notes_state_review_lead_and_no_ml_dependency`)",
+      "notes": "Deterministic standard-library rule-based classification (flat, spiky, falling, gappy, rising, insufficient) with reason codes and evidence counts; a lead for analyst review, not attribution, with no scikit-learn.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },
@@ -591,9 +591,9 @@
         58886,
         58887
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/temporal_hunt.py:1313` (`annotate_event`), `:1351` (`review_timezone_divergence`); `garbage_intel/static_triage.py:1210` (anomalies \"com explicação\")",
-      "notes": "Annotation/explanation primitives exist; no dedicated explain-a-series flow tying them together.",
+      "status": "existing",
+      "evidence": "`garbage_intel/series_explain.py` (`explicar`/`explain_series`); `tests/test_series_explain.py` (`test_result_contract_and_provenance`, `test_all_three_primitives_are_composed`, `test_no_causal_claims_from_proximity`)",
+      "notes": "One provenance-carrying explanation flow composing annotation, timezone and anomaly primitives; statements cite their source, inputs are copied and proximity never becomes a causal claim.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },
@@ -682,9 +682,9 @@
         58967,
         58968
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/reporting.py:234,390,659,856` (CSV/HTML/Markdown/JSON); `web/views-analytics.js:108` (`/api/analytics`)",
-      "notes": "Generic export/serialization and analytics data exist; no explicit time-series export artifact.",
+      "status": "existing",
+      "evidence": "`garbage_intel/series_export.py` (`exportar`/`export_series`, `exportar_result`); `tests/test_series_export.py` (`test_round_trip_preserves_series_id_and_provenance`, `test_formula_like_cells_are_prefixed`, `test_people_fields_are_omitted`)",
+      "notes": "Bounded deterministic JSON/CSV/Markdown serializers returning text or bytes only, escaping record content, prefixing formula-like cells and writing no files.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },
@@ -773,9 +773,9 @@
         59048,
         59049
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/reporting.py:390` (`render_html_report`), `:659`, `:856`; `README.md:46` (Reports)",
-      "notes": "Report engine is case-oriented; time-series section selection is not implemented.",
+      "status": "existing",
+      "evidence": "`garbage_intel/series_report.py` (`series_report_sections`, `render_series_report`); `tests/test_series_report.py` (`test_default_has_all_six_sections_and_method_statement`, `test_known_subset_selected_in_canonical_order`)",
+      "notes": "Series-only section selection composing inventory, validation, classification, explanation, integrity and export with a generated method statement; deterministic, escaped and process-local.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },
@@ -864,9 +864,9 @@
         59129,
         59130
       ],
-      "status": "partial",
-      "evidence": "`README.md:49` (FTS5 global search); `garbage_intel/parser_cache.py`; `garbage_intel/workspace.py` search",
-      "notes": "Generic indexing/caching exists; no time-series index keyed by timestamp/signature.",
+      "status": "existing",
+      "evidence": "`garbage_intel/series_index.py` (`build_series_index`, `query_series_index`, `write_index`, `read_index`); `tests/test_series_index.py` (`test_round_trips_byte_identically`, `test_sorted_by_series_id_and_limited`, `test_write_read_round_trip`)",
+      "notes": "Deterministic serializable index keyed by stable series id and signature with provenance kept separate; bounded queries and explicit-path atomic persistence with no database or schema change.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },
@@ -955,9 +955,9 @@
         58400,
         58401
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/temporal_hunt.py:38-59` (`import_plaso_timeline`, `import_timesketch_results`, `record_parser_versions`); `docs/W3_19B.md`",
-      "notes": "Import of timeline data exists; a stable inventory/dedup of series is not exposed as a flow.",
+      "status": "existing",
+      "evidence": "`garbage_intel/series_catalog.py` (`inventory_series`); `tests/test_series_catalog.py` (`test_input_order_does_not_change_series_id_or_catalog_json`, `test_provenance_systems_are_kept_in_separate_entries`, `test_duplicate_native_ids_are_reported`)",
+      "notes": "Stable deduplicated inventory of analyst-supplied events: undated events counted but never fused, provenance systems kept in separate entries and duplicate ids/contents reported; no people fields.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },
@@ -1046,9 +1046,9 @@
         58481,
         58482
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/validation.py:55` (`clean_text`), `:497` (`json_records`); `garbage_intel/temporal_hunt.py:1351` (`review_timezone_divergence`); `garbage_intel/api.py` acquisition preflight `assert_parseable`",
-      "notes": "Generic input validation + timezone review; no series-schema validator with per-record errors.",
+      "status": "existing",
+      "evidence": "`garbage_intel/series_validation.py` (`validate_series`, `series_schema_report`); `tests/test_series_validation.py` (`test_invalid_timestamp_maps_to_documented_code`, `test_aggregates_counts_deterministically`)",
+      "notes": "Per-record schema validation with documented reason codes, deterministic aggregate reporting, bounded truncation and timezone cross-checks; malformed content never raises.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },
@@ -1137,9 +1137,9 @@
         59291,
         59292
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/temporal_hunt.py:1410` (`detect_event_duplicates`); `README.md:21` (hash-chained custody)",
-      "notes": "Dedup/unknown reporting exists; no series-level integrity proof (only generic evidence custody).",
+      "status": "existing",
+      "evidence": "`garbage_intel/series_integrity.py` (`seal_series`, `verify_series_seal`); `tests/test_series_integrity.py` (`test_head_is_stable_across_dict_key_order`, `test_edit_record_finds_first_mismatch_index`)",
+      "notes": "Series-level SHA-256 digest and per-record hash chain with first-mismatch reporting and declared-digest checks; tamper evidence only, not a signature or a trusted timestamp.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },

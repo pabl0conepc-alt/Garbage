@@ -107,6 +107,23 @@ from .git_reporting import (
     git_report_sections,
     track_git,
 )
+# Series surface (ETAPA 003/T011): additive, read-only and offline. These
+# verbs only inspect data supplied in the request; no path is opened, no case
+# or schema is written and no work is scheduled.
+from .series_catalog import inventory_series
+from .series_classifier import classify_series
+from .series_common import (
+    SeriesLimitError,
+    ValidationError as SeriesValidationError,
+    coerce_events,
+    series_id,
+)
+from .series_explain import explain_series
+from .series_export import exportar_result
+from .series_index import build_series_index, query_series_index
+from .series_integrity import seal_series, series_digest, verify_series_seal
+from .series_report import render_series_report, series_report_sections
+from .series_validation import validate_series
 from .parser_cache import CacheKey, ParserCache
 from .modules.cisa_kev import CisaKevError, list_cached, refresh_cisa_kev
 from .modules.file_intel import (
@@ -233,6 +250,9 @@ _STATIC_FILES = {
     # ETAPA 002/T009: Git screen, served only after the module guard passes in
     # the client. The route surface itself is read-only.
     "views-git.js": "text/javascript; charset=utf-8",
+    # ETAPA 003/T011: series screen, driven by the read-only /api/series/*
+    # routes below. No new stylesheet is needed.
+    "views-series.js": "text/javascript; charset=utf-8",
     "board.js": "text/javascript; charset=utf-8",
     "graph.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
@@ -520,6 +540,169 @@ def _git_one_of(payload: dict[str, object], names: tuple[str, ...]) -> str:
     if len(present) != 1:
         raise ValidationError(f"exactly one of {', '.join(names)} is required")
     return present[0]
+
+
+# --- Series read-only HTTP surface (ETAPA 003/T011) ------------------------
+# The nine verbs below are pure functions of the JSON body: they never open a
+# caller-supplied path, write to the case database, change the schema, schedule
+# work or contact the network. ``events`` is the documented field; ``source``
+# is accepted as its alias (the offline modules call the same input "source",
+# and the web screen sends that spelling). Exactly one of them is required.
+# Every field is validated at this boundary before a core verb is called.
+
+_SERIES_MODULE_ID = "analytics"
+_SERIES_EVENT_KEYS = ("events", "source")
+_SERIES_EXPORT_FORMATS = frozenset({"json", "csv", "markdown", "md"})
+_SERIES_REPORT_FORMATS = frozenset({"json", "csv", "markdown"})
+_SERIES_REPORT_SECTIONS = frozenset(
+    {"inventory", "validation", "classification", "explanation", "integrity"}
+)
+_SERIES_INTEGRITY_MODES = frozenset({"digest", "seal", "verify"})
+_SERIES_SCHEMA_FIELDS = frozenset(
+    {"required", "allowed", "timestamp_fields", "id_fields"}
+)
+_SERIES_INDEX_QUERY_FIELDS = frozenset(
+    {"signature", "provenance", "since", "until", "limit"}
+)
+_SERIES_WATCH_STATE_FIELDS = frozenset({"series", "head", "name"})
+_SERIES_MAX_TEXT_CHARS = MAX_BODY_BYTES
+_SERIES_MAX_FIELD_CHARS = 240
+_SERIES_MAX_ITEMS = 500
+_SERIES_MAX_COLUMNS = 64
+
+
+def _series_endpoint(handler):
+    """Use the standard error codes on the whole series surface.
+
+    The core modules raise their own ``ValidationError`` (pinned to the shared
+    class, code ``VALIDATION_ERROR``) and ``SeriesLimitError`` (code
+    ``SERIES_LIMIT_EXCEEDED``). At the HTTP boundary malformed requests keep
+    the standard 400 ``VALIDATION_ERROR`` and oversized sources become the
+    standard 413 ``PAYLOAD_TOO_LARGE``, exactly like the ordinary body cap.
+    A disabled analytics module keeps the existing ``MODULE_DISABLED`` path.
+    """
+
+    @functools.wraps(handler)
+    def wrapped(self, match, query, payload):
+        try:
+            return handler(self, match, query, payload)
+        except SeriesLimitError as error:
+            raise PayloadTooLargeError(
+                str(error),
+                field=getattr(error, "field", None),
+                detail=getattr(error, "kind", None),
+            ) from error
+        except PayloadTooLargeError as error:
+            # A strict core verb may raise the shared oversize error directly;
+            # keep its 413 instead of downgrading it to a validation error.
+            raise PayloadTooLargeError(
+                str(error),
+                field=getattr(error, "field", None),
+                detail=getattr(error, "detail", None),
+            ) from error
+        except SeriesValidationError as error:
+            raise ValidationError(
+                str(error),
+                field=getattr(error, "field", None),
+                detail=getattr(error, "detail", None),
+            ) from error
+
+    return wrapped
+
+
+def _series_int(
+    payload: dict[str, object], key: str, default: int, low: int, high: int
+) -> int:
+    value = payload.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    if not low <= value <= high:
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    return value
+
+
+def _series_number(
+    payload: dict[str, object], key: str, default: float, low: float, high: float
+) -> float:
+    value = payload.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValidationError(f"{key} must be a number between {low} and {high}")
+    number = float(value)
+    if not low <= number <= high or number != number or number in (float("inf"), float("-inf")):
+        raise ValidationError(f"{key} must be a number between {low} and {high}")
+    return number
+
+
+def _series_bool(payload: dict[str, object], key: str, default: bool = False) -> bool:
+    value = payload.get(key, default)
+    if not isinstance(value, bool):
+        raise ValidationError(f"{key} must be a boolean")
+    return value
+
+
+def _series_text(value: object, label: str, limit: int = _SERIES_MAX_FIELD_CHARS) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{label} must be a string")
+    if not value:
+        raise ValidationError(f"{label} must not be empty")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must be at most {limit} characters")
+    return value
+
+
+def _series_choice(value: object, label: str, allowed: frozenset[str]) -> str:
+    if not isinstance(value, str) or value.strip().casefold() not in allowed:
+        raise ValidationError(f"{label} must be one of: {', '.join(sorted(allowed))}")
+    return value.strip().casefold()
+
+
+def _series_string_list(
+    value: object, label: str, limit: int = _SERIES_MAX_ITEMS
+) -> list[str]:
+    if not isinstance(value, list):
+        raise ValidationError(f"{label} must be a list of strings")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must contain at most {limit} items")
+    return [
+        _series_text(item, f"{label}[{index}]", _SERIES_MAX_FIELD_CHARS)
+        for index, item in enumerate(value)
+    ]
+
+
+def _series_one_of(payload: dict[str, object], names: tuple[str, ...], label: str) -> str:
+    present = [name for name in names if name in payload]
+    if len(present) != 1:
+        raise ValidationError(f"exactly one of {', '.join(names)} is required for {label}")
+    return present[0]
+
+
+def _series_source(payload: dict[str, object]) -> object:
+    """Validate the event container carried by a series request."""
+    field = _series_one_of(payload, _SERIES_EVENT_KEYS, "events")
+    value = payload[field]
+    if isinstance(value, (list, dict)):
+        return value
+    if isinstance(value, str):
+        return _series_text(value, field, _SERIES_MAX_TEXT_CHARS)
+    raise ValidationError(f"{field} must be a list, a JSON object or JSON text")
+
+
+def _series_jsonable(result: object) -> object:
+    """Project a core verb result onto plain JSON values."""
+    if hasattr(result, "as_dict"):
+        return result.as_dict()
+    if result is None or isinstance(result, (dict, list, str, int, float, bool)):
+        return result
+    raise ValidationError("series verb returned an unsupported result type")
+
+
+def _series_content(value: object) -> str:
+    """Rendered exports and reports cross JSON as text, never as raw bytes."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if isinstance(value, str):
+        return value
+    raise ValidationError("series renderer returned an unsupported content type")
 
 
 # --- W3 consolidated HTTP surface -----------------------------------------
@@ -3474,6 +3657,348 @@ class RequestHandler(BaseHTTPRequestHandler):
             ),
         )
 
+    # --- Series read-only routes (ETAPA 003/T011) ---------------------------
+    # Cada rota começa pelo guarda de módulo "analytics" e devolve apenas o
+    # resultado das funções puras das séries. Nenhuma rota escreve no banco,
+    # aceita caminhos, agenda trabalho ou acessa a rede.
+
+    @_series_endpoint
+    def api_series_inventory(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(payload, {"events", "source"}, "series inventory fields")
+        self._json(200, _series_jsonable(inventory_series(_series_source(payload))))
+
+    @_series_endpoint
+    def api_series_validate(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"events", "source", "provenance", "schema", "max_issues"},
+            "series validate fields",
+        )
+        kwargs: dict[str, object] = {}
+        if "provenance" in payload:
+            kwargs["source"] = _series_text(
+                payload["provenance"], "provenance", _SERIES_MAX_FIELD_CHARS
+            )
+        if "schema" in payload:
+            schema = payload["schema"]
+            if not isinstance(schema, dict) or len(schema) > len(_SERIES_SCHEMA_FIELDS):
+                raise ValidationError("schema must be a JSON object of known schema fields")
+            _reject_unknown_fields(schema, _SERIES_SCHEMA_FIELDS, "series schema fields")
+            kwargs["schema"] = {
+                name: _series_string_list(value, f"schema.{name}", 64)
+                for name, value in schema.items()
+            }
+        if "max_issues" in payload:
+            kwargs["max_issues"] = _series_int(payload, "max_issues", 500, 1, 500)
+        self._json(
+            200,
+            _series_jsonable(validate_series(_series_source(payload), **kwargs)),
+        )
+
+    @_series_endpoint
+    def api_series_classify(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {
+                "events", "source", "bucket_seconds", "window", "threshold",
+                "min_count", "min_samples", "gap_factor", "series_id_value",
+            },
+            "series classify fields",
+        )
+        kwargs: dict[str, object] = {}
+        for name, default, low, high in (
+            ("bucket_seconds", 3600, 1, 604_800),
+            ("window", 3, 1, 30),
+            ("min_count", 1, 1, 1000),
+            ("min_samples", 4, 1, 20_000),
+        ):
+            if name in payload:
+                kwargs[name] = _series_int(payload, name, default, low, high)
+        for name, default, low, high in (
+            ("threshold", 2.0, 1.0, 1000.0),
+            ("gap_factor", 3.0, 1.0, 1000.0),
+        ):
+            if name in payload:
+                kwargs[name] = _series_number(payload, name, default, low, high)
+        if "series_id_value" in payload:
+            kwargs["series_id_value"] = _series_text(
+                payload["series_id_value"], "series_id_value", 200
+            )
+        result = classify_series(_series_source(payload), **kwargs)
+        self._json(200, _series_jsonable(result))
+
+    @_series_endpoint
+    def api_series_explain(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {
+                "events", "source", "provenance", "annotations", "annotated_at",
+                "bucket_seconds", "window", "threshold", "max_statements",
+                "max_evidence_refs",
+            },
+            "series explain fields",
+        )
+        kwargs: dict[str, object] = {}
+        if "provenance" in payload:
+            kwargs["source"] = _series_text(
+                payload["provenance"], "provenance", _SERIES_MAX_FIELD_CHARS
+            )
+        if "annotations" in payload:
+            annotations = payload["annotations"]
+            if not isinstance(annotations, (list, dict)) or len(annotations) > _SERIES_MAX_ITEMS:
+                raise ValidationError(
+                    "annotations must be a JSON object or a list of at most "
+                    f"{_SERIES_MAX_ITEMS} annotations"
+                )
+            kwargs["annotations"] = annotations
+        if "annotated_at" in payload:
+            kwargs["annotated_at"] = _series_text(
+                payload["annotated_at"], "annotated_at", 128
+            )
+        if "bucket_seconds" in payload:
+            kwargs["bucket_seconds"] = _series_int(payload, "bucket_seconds", 3600, 1, 604_800)
+        if "window" in payload:
+            kwargs["window"] = _series_int(payload, "window", 3, 1, 30)
+        if "threshold" in payload:
+            kwargs["threshold"] = _series_number(payload, "threshold", 2.0, 1.0, 1000.0)
+        if "max_statements" in payload:
+            kwargs["max_statements"] = _series_int(payload, "max_statements", 300, 1, 300)
+        if "max_evidence_refs" in payload:
+            kwargs["max_evidence_refs"] = _series_int(
+                payload, "max_evidence_refs", 500, 1, 500
+            )
+        self._json(
+            200,
+            _series_jsonable(explain_series(_series_source(payload), **kwargs)),
+        )
+
+    @_series_endpoint
+    def api_series_export(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {
+                "events", "source", "format", "columns", "max_records",
+                "max_columns", "max_bytes", "max_text", "strict",
+            },
+            "series export fields",
+        )
+        file_format = _series_choice(
+            payload.get("format", "json"), "format", _SERIES_EXPORT_FORMATS
+        )
+        kwargs: dict[str, object] = {
+            "max_records": _series_int(payload, "max_records", 2000, 1, 2000),
+            "max_columns": _series_int(payload, "max_columns", 64, 1, 64),
+            "max_bytes": _series_int(payload, "max_bytes", 4 * 1024 * 1024, 1, 4 * 1024 * 1024),
+            "max_text": _series_int(payload, "max_text", 100_000, 1, 100_000),
+            "strict": _series_bool(payload, "strict"),
+        }
+        if "columns" in payload:
+            kwargs["columns"] = _series_string_list(
+                payload["columns"], "columns", _SERIES_MAX_COLUMNS
+            )
+        result = exportar_result(_series_source(payload), format=file_format, **kwargs)
+        data = dict(result.as_dict())
+        data["content"] = _series_content(data.get("content", ""))
+        self._json(200, data)
+
+    @_series_endpoint
+    def api_series_report(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"events", "source", "sections", "format", "max_items"},
+            "series report fields",
+        )
+        sections = payload.get("sections")
+        if sections is not None:
+            if isinstance(sections, str):
+                sections = _series_text(sections, "sections", 4096)
+            else:
+                sections = _series_string_list(sections, "sections", 8)
+        file_format = _series_choice(
+            payload.get("format", "json"), "format", _SERIES_REPORT_FORMATS
+        )
+        max_items = _series_int(payload, "max_items", 100, 1, 100)
+        events = _series_source(payload)
+        report = series_report_sections(events, sections=sections, max_items=max_items)
+        content = render_series_report(
+            events, sections=sections, format=file_format, report=report,
+            max_items=max_items,
+        )
+        self._json(
+            200,
+            {
+                "format": file_format,
+                "content": _series_content(content),
+                "report": _series_jsonable(report),
+            },
+        )
+
+    @_series_endpoint
+    def api_series_integrity(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"events", "source", "seal", "declared_digest", "algorithm", "mode"},
+            "series integrity fields",
+        )
+        events = _series_source(payload)
+        mode = _series_choice(
+            payload.get("mode", "verify" if ("seal" in payload or "declared_digest" in payload) else "seal"),
+            "mode",
+            _SERIES_INTEGRITY_MODES,
+        )
+        if mode == "verify":
+            if "seal" not in payload and "declared_digest" not in payload:
+                raise ValidationError("seal or declared_digest is required when mode is verify")
+            kwargs: dict[str, object] = {}
+            if "declared_digest" in payload:
+                kwargs["declared_digest"] = _series_text(
+                    payload["declared_digest"], "declared_digest", 200
+                )
+            self._json(
+                200,
+                _series_jsonable(verify_series_seal(events, payload.get("seal"), **kwargs)),
+            )
+            return
+        algorithm = payload.get("algorithm", "sha256")
+        if not isinstance(algorithm, str) or algorithm.strip().casefold() != "sha256":
+            raise ValidationError("algorithm must be sha256")
+        digest = series_digest(events, algorithm="sha256")
+        if mode == "digest":
+            self._json(200, {"format": "series-digest", "digest": digest})
+            return
+        self._json(200, _series_jsonable(seal_series(events, algorithm="sha256")))
+
+    @_series_endpoint
+    def api_series_index(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(payload, {"events", "source", "query"}, "series index fields")
+        index = build_series_index(_series_source(payload))
+        result: dict[str, object] = {"index": _series_jsonable(index)}
+        if "query" in payload:
+            filters = payload["query"]
+            if not isinstance(filters, dict):
+                raise ValidationError("query must be a JSON object")
+            _reject_unknown_fields(filters, _SERIES_INDEX_QUERY_FIELDS, "series index query fields")
+            kwargs: dict[str, object] = {}
+            if "signature" in filters:
+                kwargs["signature"] = _series_text(filters["signature"], "query.signature", 256)
+            if "provenance" in filters:
+                value = filters["provenance"]
+                kwargs["provenance"] = (
+                    _series_text(value, "query.provenance", 256)
+                    if isinstance(value, str)
+                    else _series_string_list(value, "query.provenance", 64)
+                )
+            if "since" in filters:
+                kwargs["since"] = _series_text(filters["since"], "query.since", 128)
+            if "until" in filters:
+                kwargs["until"] = _series_text(filters["until"], "query.until", 128)
+            if "limit" in filters:
+                kwargs["limit"] = _series_int(filters, "limit", 50, 1, 1000)
+            result["query"] = _series_jsonable(query_series_index(index, **kwargs))
+        self._json(200, result)
+
+    @_series_endpoint
+    def api_series_watch(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        """Compare an in-memory watch state with the supplied series.
+
+        The offline watch module persists to an explicit operator path. HTTP
+        callers are never allowed to name a path, so this route performs only
+        the read-only baseline/change computation and returns no state file.
+        """
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {
+                "events", "source", "state", "name", "max_diff", "notes",
+            },
+            "series watch fields",
+        )
+        max_diff = _series_int(payload, "max_diff", 500, 1, 500)
+        if "name" in payload:
+            _series_text(payload["name"], "name", 200)
+        if "notes" in payload:
+            _series_string_list(payload["notes"], "notes", 50)
+        events = _series_source(payload)
+        records = coerce_events(events)
+        inventory = _series_jsonable(inventory_series(records))
+        raw_series = inventory.get("series", []) if isinstance(inventory, dict) else []
+        current: list[str] = sorted(
+            {
+                entry["series_id"]
+                for entry in raw_series
+                if isinstance(entry, dict)
+                and isinstance(entry.get("series_id"), str)
+                and entry["series_id"]
+            }
+        )
+        previous: list[str] = []
+        state = payload.get("state")
+        if state is not None:
+            if not isinstance(state, dict):
+                raise ValidationError("state must be a JSON object")
+            _reject_unknown_fields(state, _SERIES_WATCH_STATE_FIELDS, "series watch state fields")
+            if "series" in state:
+                previous = _series_string_list(state["series"], "state.series", max_diff)
+            if "head" in state:
+                _series_text(state["head"], "state.head", 200)
+            if "name" in state:
+                _series_text(state["name"], "state.name", 200)
+        before, after = set(previous), set(current)
+        added = sorted(after - before)[:max_diff]
+        removed = sorted(before - after)[:max_diff]
+        status = "baseline" if state is None else "changed" if added or removed else "unchanged"
+        self._json(
+            200,
+            {
+                "format": "series-watch",
+                "status": status,
+                "series_id": series_id(records),
+                "head": series_digest(records),
+                "baseline": previous[:max_diff],
+                "current": current[:max_diff],
+                "added": added,
+                "removed": removed,
+                "valid": True,
+                "issues": [],
+                "notes": [
+                    "Offline comparison only: no watch state file was written.",
+                    "A classification is a lead for review, not an attribution.",
+                ],
+                "totals": {
+                    "series": len(current),
+                    "added": len(added),
+                    "removed": len(removed),
+                    "truncated": len(current) > max_diff,
+                },
+            },
+        )
+
     # 107 aliases estáticos; nenhum handler é escolhido por nome do cliente.
     def _w3_route_handler(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
@@ -4192,6 +4717,18 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
     ("POST", re.compile(r"^/api/git/report$"), "api_git_report", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/git/index$"), "api_git_index", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/git/track$"), "api_git_track", MAX_BODY_BYTES),
+    # Series read-only surface (ETAPA 003/T011). All nine verbs take the
+    # event snapshot in the JSON body, keep the ordinary 1 MiB body cap and
+    # gate on the analytics module; none of them mutates case or schema state.
+    ("POST", re.compile(r"^/api/series/inventory$"), "api_series_inventory", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/validate$"), "api_series_validate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/classify$"), "api_series_classify", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/explain$"), "api_series_explain", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/export$"), "api_series_export", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/report$"), "api_series_report", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/integrity$"), "api_series_integrity", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/index$"), "api_series_index", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/watch$"), "api_series_watch", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/w3/acquisition/catalog$"), "api_w3_acquisition_catalog", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/preflight$"), "api_w3_acquisition_preflight", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/inspect$"), "api_w3_acquisition_inspect", MAX_BODY_BYTES),

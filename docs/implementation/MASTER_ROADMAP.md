@@ -4,32 +4,22 @@
 - Backlog: 59,292 proposals = 732 distinct capabilities x 81 surface variants.
 - Stage 01: audited by 39 agents, verified by 10 debug agents, reviewed by 5 reviewers.
 - Stage 02 (ETAPA 002): Git domain closed offline — 24 capabilities moved to `existing`; evidence and function/test matrix in [docs/GIT_REPOSITORY.md](../GIT_REPOSITORY.md).
+- Stage 03 (ETAPA 003): Anomalias domain closed offline — 9 capabilities moved to `existing`; evidence and function/test matrix in [docs/SERIES_ANALYSIS.md](../SERIES_ANALYSIS.md).
 - Debug corrections applied: 20; R3 downgrades applied: 7
 
 ## Status
 
 | Status | Capabilities | Backlog proposals covered |
 |---|---:|---:|
-| existing | 198 | 16038 |
-| partial | 356 | 28836 |
-| planned | 135 | 10935 |
+| existing | 207 | 16767 |
+| partial | 348 | 28188 |
+| planned | 134 | 10854 |
 | rejected | 0 | 0 |
 | needs_research | 43 | 3483 |
 
 ## Implementation queue (grouped by domain)
 
 Ordered by domain so each stage assigns non-overlapping file scopes.
-
-### Anomalias (9 open capabilities)
-- [partial] Anomalias — acompanhar séries temporais
-- [planned] Anomalias — classificar séries temporais
-- [partial] Anomalias — explicar séries temporais
-- [partial] Anomalias — exportar séries temporais
-- [partial] Anomalias — gerar relatório séries temporais
-- [partial] Anomalias — indexar séries temporais
-- [partial] Anomalias — inventariar séries temporais
-- [partial] Anomalias — validar séries temporais
-- [partial] Anomalias — verificar integridade séries temporais
 
 ### Artefatos Windows (12 open capabilities)
 - [partial] Artefatos Windows — acompanhar Prefetch/Amcache/LNK
@@ -679,3 +669,9 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
   open-capability queue above. Each row cites a real offline function and a
   real test; see the matrix in [docs/GIT_REPOSITORY.md](../GIT_REPOSITORY.md).
   No live Git operation, attribution or people data is claimed.
+- **Anomalias (9)** — the nine open temporal-series capabilities are now
+  `existing` in `FEATURE_STATUS.json` and have been removed from the
+  open-capability queue above; the three previously existing Anomalias rows
+  keep their citations. Each row cites a real offline function and a real
+  test; see the matrix in [docs/SERIES_ANALYSIS.md](../SERIES_ANALYSIS.md).
+  No live monitoring, attribution or people data is claimed.

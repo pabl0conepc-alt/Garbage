@@ -1,0 +1,265 @@
+"""Tests for the persistent sidecar series index (ETAPA 003, P03)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from garbage_intel import series_index as si
+from garbage_intel.series_common import MAX_INDEX_BYTES, Result, ValidationError
+
+
+def sample_events() -> list[dict[str, object]]:
+    return [
+        {
+            "event_id": 1,
+            "timestamp": "2026-01-01T00:00:00Z",
+            "provenance": "alpha",
+            "message": "first",
+        },
+        {
+            "event_id": 2,
+            "timestamp": "2026-01-02T00:00:00Z",
+            "provenance": "beta",
+            "message": "first",
+        },
+        {
+            "event_id": 3,
+            "timestamp": "2026-01-03T00:00:00Z",
+            "provenance": "alpha",
+            "message": "second",
+        },
+        {
+            "event_id": 4,
+            "timestamp": "2026-01-04T00:00:00Z",
+            "provenance": "gamma",
+            "message": "third",
+        },
+    ]
+
+
+def canonical(document: object) -> str:
+    return json.dumps(document, sort_keys=True, ensure_ascii=False)
+
+
+class BuildSeriesIndexTests(unittest.TestCase):
+    def test_round_trips_byte_identically(self) -> None:
+        result = si.build_series_index(sample_events())
+        first = canonical(result.value)
+        rebuilt = si.build_series_index(sample_events())
+        self.assertEqual(first, canonical(rebuilt.value))
+        self.assertEqual(first, canonical(json.loads(json.dumps(result.value))))
+
+    def test_input_order_does_not_change_the_document(self) -> None:
+        events = sample_events()
+        forward = si.build_series_index(events).value
+        backward = si.build_series_index(list(reversed(events))).value
+        self.assertEqual(canonical(forward), canonical(backward))
+        ids = [entry["series_id"] for entry in forward["series"]]
+        self.assertEqual(ids, sorted(ids))
+
+    def test_input_is_not_mutated(self) -> None:
+        events = sample_events()
+        snapshot = copy.deepcopy(events)
+        si.build_series_index(events)
+        self.assertEqual(events, snapshot)
+
+    def test_json_text_and_bytes_are_equivalent(self) -> None:
+        events = sample_events()
+        expected = canonical(si.build_series_index(events).value)
+        text = json.dumps(events)
+        self.assertEqual(canonical(si.build_series_index(text).value), expected)
+        self.assertEqual(canonical(si.build_series_index(text.encode("utf-8")).value), expected)
+
+    def test_provenance_is_kept_separate_and_sorted(self) -> None:
+        document = si.build_series_index(sample_events()).value
+        combined = next(
+            entry for entry in document["series"] if entry["event_count"] == 2
+        )
+        self.assertEqual(combined["provenance"], ["alpha", "beta"])
+        self.assertEqual(document["totals"]["series"], 3)
+
+    def test_signature_ignores_provenance_and_native_ids(self) -> None:
+        events = [
+            {"id": 1, "provenance": "a", "message": "same"},
+            {"id": 999, "provenance": "b", "message": "same"},
+        ]
+        document = si.build_series_index(events).value
+        self.assertEqual(document["totals"]["series"], 1)
+        self.assertEqual(document["series"][0]["event_count"], 2)
+
+    def test_skipped_and_truncated_are_counted(self) -> None:
+        events: list[object] = [42, None, "not-an-event"] + [
+            {"id": index, "message": "bulk", "timestamp": "2026-01-01T00:00:00Z"}
+            for index in range(si.MAX_EVENTS + 1)
+        ]
+        result = si.build_series_index(events)
+        self.assertEqual(result.totals["skipped"], 3)
+        self.assertTrue(result.totals["truncated"])
+        self.assertLessEqual(result.totals["events"], si.MAX_EVENTS)
+
+    def test_bad_source_type_raises_type_error(self) -> None:
+        with self.assertRaises(TypeError):
+            si.build_series_index(42)
+
+    def test_contract_primitives_are_used(self) -> None:
+        self.assertEqual(si.MAX_INDEX_BYTES, MAX_INDEX_BYTES)
+        self.assertIs(si.ValidationError, ValidationError)
+        self.assertTrue(issubclass(si.IndexResult, Result))
+        self.assertTrue(issubclass(si.SeriesLimitError, ValidationError))
+
+    def test_no_database_or_sql_in_module(self) -> None:
+        source = Path(si.__file__).read_text(encoding="utf-8")
+        lowered = source.lower()
+        for marker in ("sqlite", "select ", "insert ", "create table"):
+            self.assertNotIn(marker, lowered)
+        self.assertNotIn("from .db", source)
+        self.assertNotIn("import db", source)
+
+
+class QuerySeriesIndexTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.index = si.build_series_index(sample_events()).value
+
+    def test_sorted_by_series_id_and_limited(self) -> None:
+        result = si.query_series_index(self.index, limit=2)
+        ids = [entry["series_id"] for entry in result.value]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(ids, sorted(ids))
+        self.assertEqual(result.totals["returned"], 2)
+        self.assertEqual(len(result), 2)
+
+    def test_signature_filter(self) -> None:
+        signature = self.index["series"][0]["signature"]
+        result = si.query_series_index(self.index, signature=signature)
+        self.assertEqual([entry["signature"] for entry in result.value], [signature])
+
+    def test_provenance_filter(self) -> None:
+        alpha = [
+            entry["series_id"]
+            for entry in self.index["series"]
+            if "alpha" in entry["provenance"]
+        ]
+        result = si.query_series_index(self.index, provenance="alpha")
+        self.assertEqual([entry["series_id"] for entry in result.value], sorted(alpha))
+        multi = si.query_series_index(self.index, provenance=["beta", "gamma"])
+        self.assertEqual(multi.totals["matched"], 2)
+
+    def test_time_filters(self) -> None:
+        since = "2026-01-02T00:00:00Z"
+        until = "2026-01-03T00:00:00Z"
+        result = si.query_series_index(self.index, since=since, until=until)
+        expected = sorted(
+            entry["series_id"]
+            for entry in self.index["series"]
+            if entry["last_seen"] >= "2026-01-02T00:00:00.000000Z"
+            and entry["first_seen"] <= "2026-01-03T00:00:00.000000Z"
+        )
+        self.assertEqual([entry["series_id"] for entry in result.value], expected)
+
+    def test_invalid_query_arguments(self) -> None:
+        with self.assertRaises(ValidationError):
+            si.query_series_index(self.index, limit=0)
+        with self.assertRaises(ValidationError):
+            si.query_series_index(self.index, provenance=42)
+        with self.assertRaises(ValidationError):
+            si.query_series_index(self.index, since="not-a-timestamp")
+        with self.assertRaises(ValidationError):
+            si.query_series_index({"schema": "wrong"})
+
+
+class PersistenceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.index = si.build_series_index(sample_events())
+
+    def tearDown(self) -> None:
+        outside = self.root.parent / f"outside-{self.root.name}.json"
+        try:
+            outside.unlink()
+        except OSError:
+            pass
+        self.directory.cleanup()
+
+    def test_write_read_round_trip(self) -> None:
+        written = si.write_index(self.index, "series.json", self.root)
+        self.assertEqual(Path(written.value), self.root / "series.json")
+        loaded = si.read_index("series.json", self.root)
+        self.assertEqual(canonical(loaded.value), canonical(self.index.value))
+        self.assertEqual(written.totals["bytes"], (self.root / "series.json").stat().st_size)
+        leftovers = list(self.root.glob(".series-index-*.tmp"))
+        self.assertEqual(leftovers, [])
+
+    def test_nested_path_inside_directory_is_allowed(self) -> None:
+        si.write_index(self.index, "nested/series.json", self.root)
+        loaded = si.read_index("nested/series.json", self.root)
+        self.assertEqual(canonical(loaded.value), canonical(self.index.value))
+
+    def test_write_uses_atomic_replace(self) -> None:
+        target = self.root / "series.json"
+        target.write_text("old", encoding="utf-8")
+        with patch("garbage_intel.series_index.os.replace", wraps=os.replace) as spy:
+            si.write_index(self.index, "series.json", self.root)
+        spy.assert_called_once()
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), self.index.value)
+
+    def test_write_refuses_paths_outside_directory(self) -> None:
+        outside = self.root.parent / f"outside-{self.root.name}.json"
+        with self.assertRaises(ValidationError):
+            si.write_index(self.index, outside, self.root)
+        with self.assertRaises(ValidationError):
+            si.write_index(self.index, "../escaped.json", self.root)
+        self.assertFalse(outside.exists())
+
+    def test_read_refuses_paths_outside_directory(self) -> None:
+        with self.assertRaises(ValidationError):
+            si.read_index("../series.json", self.root)
+
+    def test_write_refuses_symlink_escape(self) -> None:
+        outside = self.root.parent / f"outside-{self.root.name}.json"
+        outside.write_text("{}", encoding="utf-8")
+        link = self.root / "linked.json"
+        link.symlink_to(outside)
+        with self.assertRaises(ValidationError):
+            si.write_index(self.index, link, self.root)
+        with self.assertRaises(ValidationError):
+            si.read_index(link, self.root)
+
+    def test_read_rejects_oversized_file(self) -> None:
+        target = self.root / "huge.json"
+        with target.open("wb") as handle:
+            handle.truncate(MAX_INDEX_BYTES + 1)
+        with self.assertRaises(ValidationError):
+            si.read_index("huge.json", self.root)
+
+    def test_read_rejects_malformed_documents(self) -> None:
+        for name, payload in (
+            ("broken.json", "{not json"),
+            ("wrong.json", json.dumps({"schema": "other", "series": [], "totals": {}})),
+            ("missing.json", json.dumps({"schema": si.INDEX_SCHEMA})),
+            ("duplicate.json", json.dumps(self._duplicate_ids())),
+        ):
+            with self.subTest(name=name):
+                (self.root / name).write_text(payload, encoding="utf-8")
+                with self.assertRaises(ValidationError):
+                    si.read_index(name, self.root)
+
+    def test_read_rejects_missing_file(self) -> None:
+        with self.assertRaises(ValidationError):
+            si.read_index("absent.json", self.root)
+
+    @staticmethod
+    def _duplicate_ids() -> dict[str, object]:
+        document = copy.deepcopy(si.build_series_index([{"message": "x"}]).value)
+        document["series"].append(copy.deepcopy(document["series"][0]))
+        return document
+
+
+if __name__ == "__main__":
+    unittest.main()

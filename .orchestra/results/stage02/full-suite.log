@@ -81,3 +81,138 @@ garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
 garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
 garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
 garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/deletion_audit.py:196: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f312886aa70>
+  (row["connector_id"], row["query_type"], row["query_value"])
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+garbage-api: "GET / HTTP/1.1" 200 -
+garbage-api: "GET / HTTP/1.1" 200 -
+garbage-api: "GET /api/health HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/entities HTTP/1.1" 201 -
+garbage-api: "POST /api/entities HTTP/1.1" 201 -
+garbage-api: "POST /api/investigations/bcc75d1b-fdae-4b2a-b2e7-2eef50a0dc59/entities HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/bcc75d1b-fdae-4b2a-b2e7-2eef50a0dc59/entities HTTP/1.1" 200 -
+garbage-api: "POST /api/relationships HTTP/1.1" 201 -
+garbage-api: "GET /api/graph?investigation_id=bcc75d1b-fdae-4b2a-b2e7-2eef50a0dc59 HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/bcc75d1b-fdae-4b2a-b2e7-2eef50a0dc59/evidence HTTP/1.1" 201 -
+garbage-api: "POST /api/evidence/21c3a376-c071-41ca-981c-1741b500975c/verify HTTP/1.1" 200 -
+garbage-api: "GET /api/evidence/21c3a376-c071-41ca-981c-1741b500975c/download HTTP/1.1" 200 -
+garbage-api: "POST /api/evidence/21c3a376-c071-41ca-981c-1741b500975c/notes HTTP/1.1" 201 -
+garbage-api: "GET /api/evidence/21c3a376-c071-41ca-981c-1741b500975c/custody HTTP/1.1" 200 -
+garbage-api: "GET /api/search?q=example HTTP/1.1" 200 -
+garbage-api: "POST /api/monitors HTTP/1.1" 201 -
+garbage-api: "POST /api/monitors/4ac85f42-649c-4122-8026-6d5ed4c0fa5b/run HTTP/1.1" 201 -
+garbage-api: "POST /api/monitors/4ac85f42-649c-4122-8026-6d5ed4c0fa5b/run HTTP/1.1" 201 -
+garbage-api: "GET /api/notifications?unread=1 HTTP/1.1" 200 -
+garbage-api: "POST /api/notifications/read HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/bcc75d1b-fdae-4b2a-b2e7-2eef50a0dc59/report HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/bcc75d1b-fdae-4b2a-b2e7-2eef50a0dc59/export?format=html&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/bcc75d1b-fdae-4b2a-b2e7-2eef50a0dc59/export?format=markdown&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/bcc75d1b-fdae-4b2a-b2e7-2eef50a0dc59/export?format=json&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/bcc75d1b-fdae-4b2a-b2e7-2eef50a0dc59/export?format=csv&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/bcc75d1b-fdae-4b2a-b2e7-2eef50a0dc59/package HTTP/1.1" 200 -
+garbage-api: "POST /api/cases/import HTTP/1.1" 200 -
+garbage-api: "POST /api/cases/import HTTP/1.1" 201 -
+garbage-api: "GET /api/investigations/df40c106-5104-4604-8040-06a635e6edba/report HTTP/1.1" 200 -
+garbage-api: "GET /api/evidence/8d452455-6fd0-41a4-be7f-534a51aaa7cb/download HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/bcc75d1b-fdae-4b2a-b2e7-2eef50a0dc59/archive HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/intelligence/files HTTP/1.1" 201 -
+garbage-api: "GET /api/intelligence/files?investigation_id=89110e16-d014-4427-8e36-82229c88f6ae HTTP/1.1" 200 -
+garbage-api: "GET /api/intelligence/files/b11a22dc-a1d5-4ce5-b2b0-0b777d877f57 HTTP/1.1" 200 -
+garbage-api: "POST /api/intelligence/files HTTP/1.1" 409 -
+garbage-api: "POST /api/intelligence/files HTTP/1.1" 400 -
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f3128869300>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f312886bd30>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f3128868310>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f3128869c60>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f312886b970>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f312886ab60>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+garbage-api: "POST /api/git/inventory HTTP/1.1" 400 -
+garbage-api: "POST /api/git/validate HTTP/1.1" 400 -
+garbage-api: "POST /api/git/compare HTTP/1.1" 400 -
+garbage-api: "POST /api/git/integrity HTTP/1.1" 400 -
+garbage-api: "POST /api/git/explain HTTP/1.1" 400 -
+garbage-api: "POST /api/git/export HTTP/1.1" 400 -
+garbage-api: "POST /api/git/report HTTP/1.1" 400 -
+garbage-api: "POST /api/git/index HTTP/1.1" 400 -
+garbage-api: "POST /api/git/track HTTP/1.1" 400 -
+garbage-api: "POST /api/git/inventory HTTP/1.1" 413 -
+garbage-api: "POST /api/git/compare HTTP/1.1" 200 -
+garbage-api: "POST /api/git/compare HTTP/1.1" 200 -
+garbage-api: "POST /api/git/compare HTTP/1.1" 200 -
+garbage-api: "POST /api/git/compare HTTP/1.1" 400 -
+garbage-api: "POST /api/git/report HTTP/1.1" 400 -
+garbage-api: "POST /api/git/export HTTP/1.1" 400 -
+garbage-api: "POST /api/git/integrity HTTP/1.1" 400 -
+garbage-api: "POST /api/git/explain HTTP/1.1" 400 -
+garbage-api: "POST /api/git/inventory HTTP/1.1" 409 -
+garbage-api: "POST /api/git/validate HTTP/1.1" 409 -
+garbage-api: "POST /api/git/compare HTTP/1.1" 409 -
+garbage-api: "POST /api/git/integrity HTTP/1.1" 409 -
+garbage-api: "POST /api/git/explain HTTP/1.1" 409 -
+garbage-api: "POST /api/git/export HTTP/1.1" 409 -
+garbage-api: "POST /api/git/report HTTP/1.1" 409 -
+garbage-api: "POST /api/git/index HTTP/1.1" 409 -
+garbage-api: "POST /api/git/track HTTP/1.1" 409 -
+garbage-api: "POST /api/git/explain HTTP/1.1" 200 -
+garbage-api: "POST /api/git/report HTTP/1.1" 200 -
+garbage-api: "POST /api/git/report HTTP/1.1" 400 -
+garbage-api: "POST /api/git/export HTTP/1.1" 200 -
+garbage-api: "POST /api/git/export HTTP/1.1" 400 -
+garbage-api: "POST /api/git/index HTTP/1.1" 200 -
+garbage-api: "POST /api/git/index HTTP/1.1" 200 -
+garbage-api: "POST /api/git/index HTTP/1.1" 400 -
+garbage-api: "POST /api/git/inventory HTTP/1.1" 200 -
+garbage-api: "POST /api/git/inventory HTTP/1.1" 200 -
+garbage-api: "POST /api/git/inventory HTTP/1.1" 400 -
+garbage-api: "POST /api/git/inventory HTTP/1.1" 400 -
+garbage-api: "POST /api/git/inventory HTTP/1.1" 400 -
+garbage-api: "POST /api/git/inventory HTTP/1.1" 400 -
+garbage-api: "POST /api/git/inventory HTTP/1.1" 413 -
+garbage-api: "POST /api/git/validate HTTP/1.1" 413 -
+garbage-api: "POST /api/git/compare HTTP/1.1" 413 -
+garbage-api: "POST /api/git/integrity HTTP/1.1" 413 -
+garbage-api: "POST /api/git/explain HTTP/1.1" 413 -
+garbage-api: "POST /api/git/export HTTP/1.1" 413 -
+garbage-api: "POST /api/git/report HTTP/1.1" 413 -
+garbage-api: "POST /api/git/index HTTP/1.1" 413 -
+garbage-api: "POST /api/git/track HTTP/1.1" 413 -
+garbage-api: "POST /api/git/inventory HTTP/1.1" 200 -
+garbage-api: "POST /api/git/validate HTTP/1.1" 200 -
+garbage-api: "POST /api/git/compare HTTP/1.1" 200 -
+garbage-api: "POST /api/git/integrity HTTP/1.1" 200 -
+garbage-api: "POST /api/git/explain HTTP/1.1" 200 -
+garbage-api: "POST /api/git/export HTTP/1.1" 200 -
+garbage-api: "POST /api/git/report HTTP/1.1" 200 -
+garbage-api: "POST /api/git/index HTTP/1.1" 200 -
+garbage-api: "POST /api/git/track HTTP/1.1" 200 -
+garbage-api: "POST /api/git/track HTTP/1.1" 200 -
+garbage-api: "POST /api/git/track HTTP/1.1" 200 -
+garbage-api: "POST /api/git/validate HTTP/1.1" 200 -
+garbage-api: "POST /api/git/integrity HTTP/1.1" 200 -
+garbage-api: "POST /api/git/integrity HTTP/1.1" 200 -
+garbage-api: "GET /api/intel/connectors HTTP/1.1" 200 -
+garbage-api: "GET /api/intel/detect?value=evil%5B.%5Dexample HTTP/1.1" 200 -
+garbage-api: "POST /api/intel/runs HTTP/1.1" 201 -
+garbage-api: "GET /api/intel/runs/0e3a6284-6f09-4015-a3af-83178d880147 HTTP/1.1" 200 -
+garbage-api: "GET /api/intel/runs HTTP/1.1" 200 -
+garbage-api: "POST /api/intel/runs HTTP/1.1" 400 -
+garbage-api: "POST /api/intel/runs HTTP/1.1" 400 -
+garbage-api: "GET /api/intel/runs/00000000-0000-0000-0000-000000000000 HTTP/1.1" 404 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/intel/runs/0e3a6284-6f09-4015-a3af-83178d880147/record HTTP/1.1" 201 -
+garbage-api: "POST /api/intel/runs/0e3a6284-6f09-4015-a3af-83178d880147/record HTTP/1.1" 400 -

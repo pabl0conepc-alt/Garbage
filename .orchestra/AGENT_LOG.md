@@ -74,3 +74,17 @@
 | 002 | B | D08 | — | done — citations synced |
 | 002 | B | D04 | — | done — count guards fixed |
 | 002 | C | R1-R5 | — | done — 3 PASS, 1 conditional fixed, 1 plan validated |
+| 002 | A | 01 | T001 | done — P01 series_common primitives, 28 tests passing |
+| 002 | A | 05 | T005 | done — P05 series integrity hash chain, 24 tests passing |
+| 002 | A | 06 | T006 | done — P06 rule-based series classifier, 28 tests passing |
+| 002 | A | 07 | T007 | done — P07 series explanation flow, 11 tests passing |
+| 002 | A | 04 | T004 | done — P04 series validation, 24 tests passing |
+| 002 | A | 03 | T003 | done — P03 series sidecar index, 24 tests passing |
+| 002 | A | 08 | T008 | done — P08 series export serializers, 24 tests passing |
+| 002 | A | 09 | T009 | done — P09 series report composition, 29 tests passing |
+| 002 | A | 12 | T012 | done — P12 series UI wiring, node-check and 11 UI asset tests passing |
+| 002 | A | 10 | T010 | done — P10 series offline watch, 34 tests passing |
+| 002 | A | 13 | T013 | done — P13 series integration and negative matrix, 10 tests passing |
+| 002 | A | 02 | T002 | done — P02 series catalog, 17 tests passing |
+| 002 | A | 14 | T014 | done — P14 docs/status bookkeeping, 9 Anomalias rows closed (207/348/134/43) |
+| 002 | A | 11 | T011 | done — P11 read-only series API, 20 tests passing |
