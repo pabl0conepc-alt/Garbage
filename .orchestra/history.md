@@ -94,3 +94,5 @@
 - [10:03] R4 (ETAPA 002 review) — 4 doc defects fixed; 12 citations refreshed; awaiting measured suite count.
 - [10:06] R3 (ETAPA 002 review) — PASS; low peel-after-comment defect fixed in git_refs.
 - [10:07] ETAPA 002 Fase C complete — 5 reviewers: R1 PASS, R2 PASS/COMPLIANT, R3 PASS, R4 conditional (doc fixes applied), R5 plan validated/corrected.
+- [10:07] Stage 03 decomposed — 14 tasks across 8 waves.
+- [10:08] ETAPA 003 wave 1 — dispatched 14 implementation agents (Anomalias / séries temporais).
