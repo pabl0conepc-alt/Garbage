@@ -285,8 +285,13 @@ def _file_in(root: Path, relative: str) -> Path:
         candidate.resolve().relative_to(root)
     except ValueError as exc:
         raise AcquisitionPlanningError("path escapes the package directory") from exc
-    if candidate.is_symlink():
-        raise AcquisitionPlanningError("symlinks are not accepted in a package")
+    # Check every component: a symlinked parent directory was previously
+    # accepted even though the documented package policy rejects symlinks.
+    prefix = root
+    for part in PurePosixPath(relative).parts:
+        prefix = prefix / part
+        if prefix.is_symlink():
+            raise AcquisitionPlanningError("symlinks are not accepted in a package")
     return candidate
 
 
@@ -1393,6 +1398,7 @@ class MountAuthorization:
     read_only: bool
     allowed: bool
     reasons: tuple[str, ...]
+    mount_point: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -1404,6 +1410,7 @@ class MountAuthorization:
             "read_only": self.read_only,
             "allowed": self.allowed,
             "reasons": list(self.reasons),
+            "mount_point": self.mount_point,
         }
 
 
@@ -1457,6 +1464,7 @@ def authorize_mount(
         read_only,
         not reasons,
         tuple(reasons),
+        request.mount_point,
     )
 
 
@@ -1506,13 +1514,34 @@ def build_mount_record(
     *,
     recorded_at: str | None = None,
 ) -> MountRecord:
-    """Build the G-0045 record after a successful policy decision."""
+    """Build the G-0045 record after a successful policy decision.
+
+    The request must be the one that was authorised: otherwise a record could
+    contain a command that the policy never approved (including write-capable
+    options).
+    """
     if not isinstance(authorization, MountAuthorization):
         raise AcquisitionPlanningError("authorization must be a MountAuthorization")
-    if not authorization.allowed:
-        raise AcquisitionPlanningError("cannot record a refused mount")
+    if not authorization.allowed or not authorization.read_only:
+        raise AcquisitionPlanningError("cannot record a refused or writable mount")
+    if not isinstance(request, MountRequest):
+        raise AcquisitionPlanningError("request must be a MountRequest")
     if not isinstance(tool, ApprovedMountTool):
         raise AcquisitionPlanningError("tool must be an ApprovedMountTool")
+    if request.image_sha256 != authorization.image_sha256:
+        raise AcquisitionPlanningError("request does not match the authorized image")
+    if request.tool_name != authorization.tool_name or tool.name != authorization.tool_name:
+        raise AcquisitionPlanningError("request does not match the authorized tool")
+    if tool.version != authorization.tool_version:
+        raise AcquisitionPlanningError("tool version does not match the authorization")
+    if request.options != authorization.options:
+        raise AcquisitionPlanningError("request options differ from the authorized options")
+    if request.mount_point != authorization.mount_point:
+        raise AcquisitionPlanningError("mount point differs from the authorized mount point")
+    if tool.read_only_flag not in request.options or any(
+        option in MOUNT_WRITE_TOKENS for option in request.options
+    ):
+        raise AcquisitionPlanningError("only the authorized read-only command may be recorded")
     return MountRecord(
         authorization.authorization_id,
         authorization.image_sha256,
@@ -1686,12 +1715,19 @@ class ValidationCopy:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "case_id", _identifier(self.case_id, "case_id"))
-        object.__setattr__(self, "source_sha256", _digest(self.source_sha256, "source_sha256"))
-        object.__setattr__(self, "copy_sha256", _digest(self.copy_sha256, "copy_sha256"))
+        # The digest length must follow the declared algorithm; a sha512 copy
+        # was previously rejected because _digest defaulted to sha256.
+        algorithm = _algorithm(self.algorithm)
+        object.__setattr__(
+            self, "source_sha256", _digest(self.source_sha256, "source_sha256", algorithm)
+        )
+        object.__setattr__(
+            self, "copy_sha256", _digest(self.copy_sha256, "copy_sha256", algorithm)
+        )
         object.__setattr__(
             self, "size_bytes", _integer(self.size_bytes, "size_bytes", 0, MAX_BYTES)
         )
-        object.__setattr__(self, "algorithm", _algorithm(self.algorithm))
+        object.__setattr__(self, "algorithm", algorithm)
         object.__setattr__(self, "created_at", _timestamp(self.created_at, "created_at"))
         if not self.independent:
             raise AcquisitionPlanningError("a validation copy must be independently read")
@@ -1871,6 +1907,7 @@ class ExportReceiptCheck:
     extra: tuple[str, ...]
     mismatched: tuple[str, ...]
     manifest_matches: bool
+    duplicates: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -1879,6 +1916,7 @@ class ExportReceiptCheck:
             "extra": list(self.extra),
             "mismatched": list(self.mismatched),
             "manifest_matches": self.manifest_matches,
+            "duplicates": list(self.duplicates),
         }
 
 
@@ -1893,6 +1931,13 @@ def verify_export_receipt(
         raise AcquisitionPlanningError("observed_items must be ExportItem instances")
     expected = {item.relative_path: item for item in receipt.items}
     actual = {item.relative_path: item for item in observed}
+    seen: set[str] = set()
+    duplicates_list: list[str] = []
+    for item in observed:
+        if item.relative_path in seen and item.relative_path not in duplicates_list:
+            duplicates_list.append(item.relative_path)
+        seen.add(item.relative_path)
+    duplicates = tuple(sorted(duplicates_list))
     missing = tuple(sorted(set(expected) - set(actual)))
     extra = tuple(sorted(set(actual) - set(expected)))
     mismatched_list: list[str] = []
@@ -1902,8 +1947,10 @@ def verify_export_receipt(
             mismatched_list.append(path)
     payload = [item.as_dict() for item in receipt.items]
     manifest_matches = _canonical_sha256(payload) == receipt.manifest_sha256
-    ok = not (missing or extra or mismatched_list) and manifest_matches
-    return ExportReceiptCheck(ok, missing, extra, tuple(mismatched_list), manifest_matches)
+    ok = not (missing or extra or mismatched_list or duplicates) and manifest_matches
+    return ExportReceiptCheck(
+        ok, missing, extra, tuple(mismatched_list), manifest_matches, duplicates
+    )
 
 
 def render_export_receipt(receipt: ExportReceipt) -> str:
@@ -2098,11 +2145,13 @@ def verify_package(
             mismatched.append(relative)
     unexpected: list[str] = []
     for base, directories, filenames in os.walk(root, followlinks=False):
-        directories[:] = sorted(
-            folder
-            for folder in directories
-            if not (Path(base) / folder).is_symlink()
+        linked_dirs = sorted(
+            folder for folder in directories if (Path(base) / folder).is_symlink()
         )
+        directories[:] = sorted(set(directories) - set(linked_dirs))
+        for folder in linked_dirs:
+            relative = (Path(base) / folder).relative_to(root).as_posix()
+            issues.append("unexpected symlink skipped: " + relative)
         for filename in sorted(filenames):
             try:
                 relative = (Path(base) / filename).relative_to(root).as_posix()
@@ -2137,10 +2186,17 @@ module, so it works on any machine with Python 3.
 """
 import hashlib
 import json
+import os
 import pathlib
+import re
 import sys
 
 NAME = "acquisition-manifest.json"
+IGNORED = {NAME, "verify.py"}
+MAX_ITEMS = 2048
+MAX_PATH = 4096
+DRIVE = re.compile(r"^[A-Za-z]:")
+
 root = pathlib.Path(__file__).resolve().parent
 path = root / NAME
 if not path.is_file():
@@ -2154,41 +2210,91 @@ except (OSError, ValueError) as exc:
 if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
     print("unsupported manifest")
     sys.exit(2)
-entries = manifest.get("files", [])
-if not isinstance(entries, list):
+entries = manifest.get("files")
+if not isinstance(entries, list) or len(entries) > MAX_ITEMS:
     print("invalid file list")
     sys.exit(2)
+
+
+def safe_target(relative):
+    if (not isinstance(relative, str) or not relative
+            or len(relative) > MAX_PATH or chr(0) in relative
+            or chr(92) in relative or DRIVE.match(relative)):
+        return None
+    parts = relative.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    target = root.joinpath(*parts)
+    for index in range(1, len(parts)):
+        if root.joinpath(*parts[:index]).is_symlink():
+            return None
+    try:
+        target.resolve(strict=False).relative_to(root)
+    except (OSError, ValueError):
+        return None
+    if target.is_symlink():
+        return None
+    return target
+
+
 checked = 0
 problems = 0
+listed = set()
 for item in entries:
     if not isinstance(item, dict):
         print("invalid entry")
         problems += 1
         continue
     relative = item.get("path", "")
-    if not isinstance(relative, str) or not relative or chr(92) in relative:
-        print("unsafe path")
+    target = safe_target(relative)
+    if target is None:
+        print("unsafe path: " + str(relative))
         problems += 1
         continue
-    target = (root / relative).resolve()
-    if target.parent != root and root not in target.parents:
-        print("unsafe path: " + relative)
+    if relative in listed:
+        print("duplicate entry: " + relative)
         problems += 1
         continue
+    listed.add(relative)
     if not target.is_file():
         print("missing: " + relative)
         problems += 1
         continue
     digest = hashlib.sha256()
     size = 0
-    with target.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            size += len(chunk)
-            digest.update(chunk)
+    try:
+        with target.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                size += len(chunk)
+                digest.update(chunk)
+    except OSError:
+        print("unreadable: " + relative)
+        problems += 1
+        continue
     if size != item.get("size_bytes") or digest.hexdigest() != item.get("sha256"):
         print("mismatch: " + relative)
         problems += 1
     checked += 1
+
+for base, directories, filenames in os.walk(root, followlinks=False):
+    linked = sorted(folder for folder in directories
+                    if (pathlib.Path(base) / folder).is_symlink())
+    directories[:] = sorted(set(directories) - set(linked))
+    for folder in linked:
+        relative = (pathlib.Path(base) / folder).relative_to(root).as_posix()
+        print("unexpected symlink: " + relative)
+        problems += 1
+    for filename in sorted(filenames):
+        entry = pathlib.Path(base) / filename
+        relative = entry.relative_to(root).as_posix()
+        if relative in listed or relative in IGNORED:
+            continue
+        if entry.is_symlink():
+            print("unexpected symlink: " + relative)
+        else:
+            print("unexpected: " + relative)
+        problems += 1
+
 print("checked " + str(checked) + " file(s); " + str(problems) + " problem(s)")
 sys.exit(1 if problems else 0)
 '''
