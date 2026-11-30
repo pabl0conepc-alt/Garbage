@@ -253,13 +253,30 @@ def _dedup(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted({value for value in values if value}))
 
 
+def _canonical_config_key(name: Any) -> str:
+    """Fold separators so ``api-key`` and ``api_key`` share one canonical name."""
+    return re.sub(r"[-_\s]", "", _norm(name))
+
+
+# Composite names such as ``auth-token`` are sensitive even though the token
+# itself is not a field name of its own.
+_SENSITIVE_CONFIG_CANONICAL = frozenset(
+    _canonical_config_key(key) for key in _SENSITIVE_CONFIG_KEYS
+)
+_SENSITIVE_CONFIG_PARTS = (
+    "password", "passwd", "pwd", "secret", "token", "credential", "cookie",
+    "apikey", "accesskey", "privatekey", "sessionkey", "connectionstring",
+    "authorization",
+)
+
+
 
 # ---------------------------------------------------------------------------
 # G-0618 / G-0619 -- fix evidence and backports
 
 
 def classify_fix(text: Any) -> str:
-    """Classify a fix from *reported evidence*, never from versions alone.
+    """Classify a fix from *reported evidence*, never from versions alone (G-0618).
 
     ``backport`` requires an explicit backport/cherry-pick marker in the
     evidence text; ``upgrade``, ``patch`` and ``version-only`` describe what
@@ -280,7 +297,7 @@ def classify_fix(text: Any) -> str:
 
 @dataclass(frozen=True)
 class FixEvidence(_Record):
-    """Proof that a fix was applied to a package for an advisory."""
+    """Proof that a fix was applied to a package for an advisory (G-0619)."""
 
     package: str
     advisory: str
@@ -318,7 +335,7 @@ def _evidence_text(record: Any) -> str:
     return " ".join(part for part in parts if part)
 
 def detect_backports(advisories: Any, *, fixes: Any = ()) -> tuple[FixEvidence, ...]:
-    """Find backported fixes in advisory records and explicit fix records.
+    """Find backported fixes in advisory records and explicit fix records (G-0618).
 
     An advisory contributes only when it carries explicit fix evidence (a
     ``fix``/``fixes``/``fix_evidence`` entry, or ``evidence``/``note`` text).
@@ -380,7 +397,7 @@ def detect_backports(advisories: Any, *, fixes: Any = ()) -> tuple[FixEvidence, 
     return tuple(found[:MAX_ITEMS])
 
 class FixEvidenceStore:
-    """In-memory index of applied fixes keyed by (package, advisory)."""
+    """In-memory index of applied fixes keyed by (package, advisory) (G-0619)."""
 
     def __init__(self) -> None:
         self._items: dict[tuple[str, str], list[FixEvidence]] = defaultdict(list)
@@ -457,6 +474,8 @@ def record_fix_evidence(
 
 @dataclass(frozen=True)
 class DependencyNode(_Record):
+    """A node of the asset/component/CVE/advisory/fix map (G-0620)."""
+
     kind: str
     key: str
     label: str
@@ -464,12 +483,16 @@ class DependencyNode(_Record):
 
 @dataclass(frozen=True)
 class DependencyEdge(_Record):
+    """A directed relation between two dependency-map nodes (G-0620)."""
+
     source: tuple[str, str]
     target: tuple[str, str]
     relation: str
 
 @dataclass(frozen=True)
 class DependencyMap(_Record):
+    """Graph of dependency nodes and edges (G-0620)."""
+
     nodes: tuple[DependencyNode, ...]
     edges: tuple[DependencyEdge, ...]
 
@@ -482,7 +505,7 @@ class DependencyMap(_Record):
         )
 
     def paths(self, start: tuple[str, str], target: tuple[str, str]) -> tuple[tuple[tuple[str, str], ...], ...]:
-        """Bounded DFS paths; cycles stop at the first revisit."""
+        """Bounded DFS paths; cycles stop at the first revisit (G-0620)."""
         if start not in self.node_index() or target not in self.node_index():
             return ()
         result: list[tuple[tuple[str, str], ...]] = []
@@ -517,7 +540,7 @@ def build_dependency_map(
     advisories: Any = (),
     fixes: Any = (),
 ) -> DependencyMap:
-    """Link asset -> component -> CVE -> advisory -> fix without I/O.
+    """Link asset -> component -> CVE -> advisory -> fix without I/O (G-0620).
 
     Accepted records are mappings (or records with ``get``) with flexible
     field names; see :func:`_field`. Embedded ``components`` on an asset and
@@ -693,6 +716,8 @@ def _component_parent_map(document: Any, components: list[Any]) -> dict[str, str
 
 @dataclass(frozen=True)
 class ReachableFinding(_Record):
+    """A finding resolved to an SBOM component and path (G-0621)."""
+
     component: str
     cve: str
     advisory: str
@@ -702,6 +727,8 @@ class ReachableFinding(_Record):
 
 @dataclass(frozen=True)
 class ReachabilityReport(_Record):
+    """Reachable/unreachable findings and components absent from the SBOM (G-0621)."""
+
     reachable: tuple[ReachableFinding, ...]
     unreachable: tuple[ReachableFinding, ...]
     missing_components: tuple[str, ...]
@@ -712,7 +739,7 @@ def analyze_reachability(
     *,
     scope_of: Mapping[str, str] | None = None,
 ) -> ReachabilityReport:
-    """Split findings into SBOM-reachable and not-reachable by dependency path.
+    """Split findings into SBOM-reachable and not-reachable by dependency path (G-0621).
 
     ``document`` may be a :class:`~garbage_intel.sbom.SbomDocument`, a mapping
     with ``components``/``dependencies`` or a plain list of components. Parent
@@ -784,7 +811,7 @@ def analyze_reachability(
     )
 
 def reachable_vulnerabilities(document: Any, findings: Any = (), **kwargs: Any) -> tuple[ReachableFinding, ...]:
-    """Only the findings reachable through an SBOM dependency path."""
+    """Only the findings reachable through an SBOM dependency path (G-0621)."""
     return analyze_reachability(document, findings, **kwargs).reachable
 
 
@@ -795,6 +822,8 @@ def reachable_vulnerabilities(document: Any, findings: Any = (), **kwargs: Any) 
 
 @dataclass(frozen=True)
 class ScopeDecision(_Record):
+    """Declared dependency scope with its supporting evidence (G-0622)."""
+
     component: str
     scope: str
     evidence: str
@@ -819,7 +848,7 @@ _SCOPE_WORDS = {
 }
 
 def classify_scope(component: Any) -> ScopeDecision:
-    """Classify a dependency scope from declared evidence only.
+    """Classify a dependency scope from declared evidence only (G-0622).
 
     Looked at, in order: explicit ``scope``/``classifier`` fields, Maven
     scopes, purl qualifiers, npm ``dev`` flags and source groups. A name that
@@ -836,6 +865,8 @@ def classify_scope(component: Any) -> ScopeDecision:
         name, value = _norm(part[0]), _norm(part[1])
         if name in ("scope", "type", "classifier", "dev") and value in _SCOPE_WORDS:
             return ScopeDecision(ref, _SCOPE_WORDS[value], f"purl:{name}={value}", "explicit")
+        if name == "dev" and value in ("true", "1", "yes"):
+            return ScopeDecision(ref, "development", f"purl:dev={value}", "explicit")
     properties = _field(component, "properties", default=[])
     for prop in _items(properties):
         name = _norm(_field(prop, "name", "key"))
@@ -859,7 +890,7 @@ def classify_scope(component: Any) -> ScopeDecision:
     return ScopeDecision(ref, "unknown", "", "unknown")
 
 def scope_report(document: Any) -> dict[str, ScopeDecision]:
-    """Classify every component of a document, keyed by component reference."""
+    """Classify every component of a document, keyed by component reference (G-0622)."""
     result: dict[str, ScopeDecision] = {}
     for index, component in enumerate(_sbom_components(document)):
         decision = classify_scope(component)
@@ -873,7 +904,7 @@ def scope_report(document: Any) -> dict[str, ScopeDecision]:
 
 
 def version_range_key(value: Any) -> str:
-    """Canonical version-range label used in duplicate fingerprints.
+    """Canonical version-range label used in duplicate fingerprints (G-0623).
 
     A plain version becomes ``=version``. Mappings/tuples with ``min``/``max``
     become ``>=min,<max`` (maximum exclusive unless ``max_inclusive``/``lte``
@@ -902,6 +933,8 @@ def version_range_key(value: Any) -> str:
 
 @dataclass(frozen=True)
 class FindingGroup(_Record):
+    """Duplicate findings sharing one fingerprint (G-0623)."""
+
     fingerprint: str
     rule: str
     asset: str
@@ -913,7 +946,7 @@ class FindingGroup(_Record):
     severities: tuple[str, ...]
 
 def group_findings(findings: Any, *, include_singles: bool = False) -> tuple[FindingGroup, ...]:
-    """Group duplicates without merging away their original records.
+    """Group duplicates without merging away their original records (G-0623).
 
     The fingerprint is rule + asset + component + version range. Findings are
     kept as members in input order and their ``raw_ref`` values are preserved
@@ -959,6 +992,8 @@ def group_findings(findings: Any, *, include_singles: bool = False) -> tuple[Fin
 
 @dataclass(frozen=True)
 class TriageDecision(_Record):
+    """One justified decision in a finding's triage history (G-0624)."""
+
     finding_id: str
     decision: str
     reason: str
@@ -968,6 +1003,8 @@ class TriageDecision(_Record):
 
 @dataclass(frozen=True)
 class QueueItem(_Record):
+    """Current triage state and decision history for a finding (G-0624)."""
+
     finding_id: str
     state: str
     enqueued_at: str
@@ -984,7 +1021,7 @@ def _stamp(value: Any = None) -> str:
     return moment.isoformat()
 
 class TriageQueue:
-    """In-memory queue; decisions append to a per-finding audit history."""
+    """In-memory queue; decisions append to a per-finding audit history (G-0624)."""
 
     def __init__(self) -> None:
         self._items: dict[str, QueueItem] = {}
@@ -1075,6 +1112,8 @@ class TriageQueue:
 
 @dataclass(frozen=True)
 class TemporaryException(_Record):
+    """Time-limited exception with an owner label and reason (G-0625)."""
+
     finding_id: str
     owner: str
     reason: str
@@ -1095,7 +1134,7 @@ class TemporaryException(_Record):
         return (expires - _day(_reference(reference))).days
 
 class ExceptionRegistry:
-    """Temporary exceptions kept in memory; no owner is ever contacted."""
+    """Temporary exceptions kept in memory; no owner is ever contacted (G-0625/G-0626)."""
 
     def __init__(self) -> None:
         self._items: dict[str, list[TemporaryException]] = defaultdict(list)
@@ -1153,7 +1192,7 @@ class ExceptionRegistry:
     def flags(
         self, reference: Any = None, *, finding_ids: Iterable[str] | None = None
     ) -> tuple[ReviewFlag, ...]:
-        """Visual markers for expired exceptions during manual case review."""
+        """Visual markers for expired exceptions during manual case review (G-0626)."""
         wanted = None if finding_ids is None else {_text(item) for item in finding_ids}
         result: list[ReviewFlag] = []
         for item in self.expired(reference):
@@ -1177,6 +1216,8 @@ class ExceptionRegistry:
 
 @dataclass(frozen=True)
 class ReviewFlag(_Record):
+    """Visual marker for an expired exception in case review (G-0626)."""
+
     finding_id: str
     level: str
     label: str
@@ -1187,7 +1228,7 @@ class ReviewFlag(_Record):
 def flags_for_case_review(
     registry: ExceptionRegistry, finding_ids: Iterable[str], reference: Any = None
 ) -> tuple[ReviewFlag, ...]:
-    """Expired-exception markers for the findings shown in a case review."""
+    """Expired-exception markers for the findings shown in a case review (G-0626)."""
     return registry.flags(reference, finding_ids=finding_ids)
 
 
@@ -1197,7 +1238,7 @@ def flags_for_case_review(
 
 
 def vulnerability_age(first_seen: Any, *, reference: Any = None) -> int | None:
-    """Days since the first documented observation; unknown when undated.
+    """Days since the first documented observation; unknown when undated (G-0627).
 
     A date in the future relative to ``reference`` is not a documented past
     observation, so it yields ``None`` instead of a negative age.
@@ -1223,13 +1264,15 @@ def _age_bucket(days: int) -> str:
 
 @dataclass(frozen=True)
 class AgeEntry(_Record):
+    """Age and bucket for one documented finding (G-0627)."""
+
     finding_id: str
     first_seen: str
     age_days: int | None
     bucket: str
 
 def age_report(findings: Any, *, reference: Any = None) -> tuple[AgeEntry, ...]:
-    """Age every finding that carries a documented first observation."""
+    """Age every finding that carries a documented first observation (G-0627)."""
     result: list[AgeEntry] = []
     for record in _items(findings):
         identifier = _text(_field(record, "id", "finding_id", "rule", "rule_id", "cve"))
@@ -1269,13 +1312,15 @@ _DURATION_PAIRS = (
 
 @dataclass(frozen=True)
 class Timeline(_Record):
+    """Stage timestamps, measured intervals and warnings (G-0628)."""
+
     finding_id: str
     stages: dict[str, str]
     durations: dict[str, int | None]
     warnings: tuple[str, ...]
 
 def lifecycle_timeline(record: Any) -> Timeline:
-    """Measure intervals from timestamps present in an imported record.
+    """Measure intervals from timestamps present in an imported record (G-0628).
 
     Only the four documented stages are read. Missing stages give ``None``
     durations, and a negative interval is reported as ``out_of_order`` rather
@@ -1307,7 +1352,7 @@ def lifecycle_timeline(record: Any) -> Timeline:
     return Timeline(identifier, stages, durations, tuple(sorted(warnings)))
 
 def summarize_timelines(timelines: Any) -> dict[str, dict[str, int | None]]:
-    """Median/min/max per interval over timelines that have a measurement."""
+    """Median/min/max per interval over timelines that have a measurement (G-0628)."""
     result: dict[str, dict[str, int | None]] = {}
     for name, _, _ in _DURATION_PAIRS:
         values = [
@@ -1331,6 +1376,8 @@ def summarize_timelines(timelines: Any) -> dict[str, dict[str, int | None]]:
 
 @dataclass(frozen=True)
 class RecurringEntry(_Record):
+    """Recurrence statistics for one package/family (G-0629)."""
+
     package: str
     family: str
     occurrences: int
@@ -1342,7 +1389,7 @@ class RecurringEntry(_Record):
 def recurring_report(
     findings: Any, *, families: Mapping[str, str] | None = None, min_occurrences: int = 2
 ) -> tuple[RecurringEntry, ...]:
-    """Packages whose findings recur across scans, assets or observations."""
+    """Packages whose findings recur across scans, assets or observations (G-0629)."""
     if min_occurrences < 2:
         raise VulnLifecycleError("min_occurrences must be at least 2")
     family_map = {_norm(name): _text(value) for name, value in (families or {}).items()}
@@ -1385,6 +1432,8 @@ def recurring_report(
 
 @dataclass(frozen=True)
 class VersionObservation(_Record):
+    """One documented status of a finding at a version (G-0630)."""
+
     finding_id: str
     asset: str
     component: str
@@ -1394,6 +1443,8 @@ class VersionObservation(_Record):
 
 @dataclass(frozen=True)
 class Reappearance(_Record):
+    """Present -> absent -> present sequence after a version update (G-0630)."""
+
     finding_id: str
     asset: str
     component: str
@@ -1424,7 +1475,7 @@ def _observation(record: Any) -> VersionObservation:
 def reappearing_findings(
     observations: Any, *, require_version_change: bool = True
 ) -> tuple[Reappearance, ...]:
-    """Find present -> absent -> present sequences for the same finding.
+    """Find present -> absent -> present sequences for the same finding (G-0630).
 
     ``version`` is compared as a reported label, not as a semantic version:
     any different string counts as an update. Records are ordered by their
@@ -1478,6 +1529,8 @@ def reappearing_findings(
 
 @dataclass(frozen=True)
 class StateChange(_Record):
+    """One explained difference between two scanner runs (G-0631)."""
+
     finding_id: str
     state: str
     explanation: str
@@ -1486,6 +1539,8 @@ class StateChange(_Record):
 
 @dataclass(frozen=True)
 class ScanComparison(_Record):
+    """Added/removed/changed findings between two scanner runs (G-0631)."""
+
     previous_count: int
     current_count: int
     added: tuple[StateChange, ...]
@@ -1516,7 +1571,7 @@ def _scan_brief(record: Any) -> dict[str, Any]:
     }
 
 def compare_scans(previous: Any, current: Any) -> ScanComparison:
-    """Explain how findings differ between two runs, field by field.
+    """Explain how findings differ between two runs, field by field (G-0631).
 
     Only observable fields are compared. Severity changes are reported using
     the documented order; a stable finding is ``unchanged`` when none of the
@@ -1568,6 +1623,8 @@ def compare_scans(previous: Any, current: Any) -> ScanComparison:
 
 @dataclass(frozen=True)
 class CoverageGap(_Record):
+    """An inventoried asset without adequate scanner coverage (G-0632)."""
+
     asset: str
     reason: str
     last_seen: str
@@ -1591,7 +1648,7 @@ def coverage_report(
     reference: Any = None,
     stale_after_days: int | None = None,
 ) -> dict[str, Any]:
-    """Coverage statistics and gaps for assets present in the inventory."""
+    """Coverage statistics and gaps for assets present in the inventory (G-0632)."""
     if stale_after_days is not None and stale_after_days < 1:
         raise VulnLifecycleError("stale_after_days must be a positive integer")
     scanned_keys: set[str] = set()
@@ -1637,7 +1694,7 @@ def coverage_report(
     }
 
 def coverage_gaps(inventory: Any, **kwargs: Any) -> tuple[CoverageGap, ...]:
-    """Only the assets without scanner coverage (and optionally stale ones)."""
+    """Only the assets without scanner coverage (and optionally stale ones) (G-0632)."""
     return coverage_report(inventory, **kwargs)["gaps"]
 
 
@@ -1648,6 +1705,8 @@ def coverage_gaps(inventory: Any, **kwargs: Any) -> tuple[CoverageGap, ...]:
 
 @dataclass(frozen=True)
 class ScannerRun(_Record):
+    """Version, safe configuration and identity of one scanner import (G-0633)."""
+
     tool: str
     version: str
     config: dict[str, Any]
@@ -1664,7 +1723,10 @@ def _sanitize_config(value: Any, depth: int = 0) -> Any:
         result: dict[str, Any] = {}
         for name, item in list(value.items())[:MAX_CONFIG_KEYS]:
             key = _text(name, 100)
-            if not key or _norm(key).replace("_", "") in _SENSITIVE_CONFIG_KEYS:
+            canonical = _canonical_config_key(key)
+            if not key or canonical in _SENSITIVE_CONFIG_CANONICAL or any(
+                part in canonical for part in _SENSITIVE_CONFIG_PARTS
+            ):
                 continue
             result[key] = _sanitize_config(item, depth + 1)
         return result
@@ -1677,7 +1739,7 @@ def _sanitize_config(value: Any, depth: int = 0) -> Any:
     return ""
 
 class ImportLedger:
-    """In-memory record of each import's scanner version and safe config."""
+    """In-memory record of each import's scanner version and safe config (G-0633)."""
 
     def __init__(self) -> None:
         self._runs: list[ScannerRun] = []
@@ -1692,6 +1754,7 @@ class ImportLedger:
         imported_at: Any = None,
         source: str = "",
     ) -> ScannerRun:
+        """Record one import, stripping secrets from the configuration (G-0633)."""
         tool_name = _text(tool)
         if not tool_name:
             raise VulnLifecycleError("a scanner tool name is required")
@@ -1734,7 +1797,7 @@ class ImportLedger:
         return len(self._runs)
 
 def record_import(ledger: ImportLedger, **kwargs: Any) -> ScannerRun:
-    """Convenience wrapper around :meth:`ImportLedger.record`."""
+    """Convenience wrapper around :meth:`ImportLedger.record` (G-0633)."""
     return ledger.record(**kwargs)
 
 
@@ -1747,6 +1810,8 @@ ECOSYSTEMS = ("npm", "pypi", "maven", "go", "cargo", "gem", "nuget")
 
 @dataclass(frozen=True)
 class DependencyRecord(_Record):
+    """One normalised dependency from an offline analysis (G-0634)."""
+
     ecosystem: str
     name: str
     version: str
@@ -1778,7 +1843,7 @@ def _npm_scope(meta: Any) -> str:
     return "production"
 
 def import_npm_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
-    """Read ``package-lock.json`` or ``npm ls --json`` without running npm."""
+    """Read ``package-lock.json`` or ``npm ls --json`` without running npm (G-0634)."""
     rows: list[DependencyRecord] = []
     if isinstance(data, Mapping) and "packages" in data:
         packages = data.get("packages")
@@ -1819,7 +1884,7 @@ def import_npm_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRe
     return tuple(rows)
 
 def import_pypi_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
-    """Read ``pip list --format=json`` or ``pipdeptree --json`` output."""
+    """Read ``pip list --format=json`` or ``pipdeptree --json`` output (G-0634)."""
     rows: list[DependencyRecord] = []
     for item in _items(data):
         if not isinstance(item, Mapping):
@@ -1845,7 +1910,7 @@ _MAVEN_COORD = re.compile(
 _MAVEN_SCOPES = {"test": "test", "provided": "build", "system": "build", "runtime": "production", "compile": "production"}
 
 def import_maven_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
-    """Read ``dependency:tree`` text (or structured JSON) offline."""
+    """Read ``dependency:tree`` text (or structured JSON) offline (G-0634)."""
     rows: list[DependencyRecord] = []
     if isinstance(data, str):
         stack: dict[int, str] = {}
@@ -1887,7 +1952,7 @@ def import_maven_dependencies(data: Any, *, asset: str = "") -> tuple[Dependency
     return tuple(rows)
 
 def import_go_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
-    """Read ``go list -m -json`` objects or ``go.mod`` require lines."""
+    """Read ``go list -m -json`` objects or ``go.mod`` require lines (G-0634)."""
     rows: list[DependencyRecord] = []
     objects: list[Any] = []
     if isinstance(data, str):
@@ -1934,7 +1999,7 @@ def import_go_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRec
     return tuple(rows)
 
 def import_cargo_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
-    """Read ``Cargo.lock`` text or ``cargo metadata`` JSON packages/resolve."""
+    """Read ``Cargo.lock`` text or ``cargo metadata`` JSON packages/resolve (G-0634)."""
     rows: list[DependencyRecord] = []
     if isinstance(data, str):
         current: dict[str, str] = {}
@@ -1974,7 +2039,7 @@ def import_cargo_dependencies(data: Any, *, asset: str = "") -> tuple[Dependency
     return tuple(rows)
 
 def import_gem_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
-    """Read the ``GEM``/``specs`` section of a ``Gemfile.lock`` or JSON rows."""
+    """Read the ``GEM``/``specs`` section of a ``Gemfile.lock`` or JSON rows (G-0634)."""
     rows: list[DependencyRecord] = []
     if isinstance(data, str):
         in_specs = False
@@ -1999,7 +2064,7 @@ def import_gem_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRe
     return tuple(rows)
 
 def import_nuget_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
-    """Read ``packages.lock.json`` dependency maps."""
+    """Read ``packages.lock.json`` dependency maps (G-0634)."""
     rows: list[DependencyRecord] = []
     if not isinstance(data, Mapping):
         return rows
@@ -2029,7 +2094,10 @@ def _detect_ecosystem(data: Any) -> str:
             return "gem"
         if "[INFO]" in data and _MAVEN_COORD.search(data):
             return "maven"
-        if "require (" in data or re.search(r'"(?:Path|Module)"\s*:', data):
+        if (
+            re.search(r"^\s*require\s+(?:\(\s*$|\S+\s+\S+)", data, re.MULTILINE)
+            or re.search(r'"(?:Path|Module)"\s*:', data)
+        ):
             return "go"
         if _MAVEN_COORD.search(data):
             return "maven"
@@ -2038,10 +2106,22 @@ def _detect_ecosystem(data: Any) -> str:
         except (TypeError, ValueError) as exc:
             raise VulnLifecycleError("cannot detect the dependency analysis format") from exc
     if isinstance(data, Mapping):
-        if "packages" in data and "dev" in str(data.get("packages"))[:2000]:
-            return "npm"
+        # Cargo metadata uses a *list* of packages; npm lockfiles use a mapping
+        # keyed by install path. Check the shape before looking at field names:
+        # a Cargo package called ``dev-dep`` must not be routed to npm.
         if "resolve" in data or ("packages" in data and isinstance(data.get("packages"), list)):
             return "cargo"
+        if "packages" in data and isinstance(data.get("packages"), Mapping):
+            packages = data["packages"]
+            sample = next(
+                (value for value in packages.values() if isinstance(value, Mapping)), {}
+            )
+            if (
+                "lockfileVersion" in data
+                or any("node_modules/" in key for key in packages)
+                or any(key in sample for key in ("resolved", "integrity", "requires", "dev"))
+            ):
+                return "npm"
         if "dependencies" in data and isinstance(data.get("dependencies"), Mapping):
             # NuGet nests packages under a framework name; npm nests them
             # directly under "dependencies".
@@ -2084,7 +2164,7 @@ _IMPORTERS = {
 def import_dependency_analysis(
     data: Any, *, ecosystem: str = "auto", asset: str = ""
 ) -> tuple[DependencyRecord, ...]:
-    """Normalise a dependency analysis from any supported language.
+    """Normalise a dependency analysis from any supported language (G-0634).
 
     ``ecosystem`` accepts one of :data:`ECOSYSTEMS` or ``auto`` (detection by
     document shape). Each adapter is independent: none of them invokes an
