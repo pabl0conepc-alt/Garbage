@@ -428,10 +428,13 @@ def _pncp(context: ConnectorContext) -> list[Finding]:
     findings: list[Finding] = []
     for row in rows[:20]:
         supplier_kind = _text(row.get("tipoPessoa"), 4).upper()
+        supplier_number = _digits(_text(row.get("niFornecedor"), 20))
         # Individuals (PF) who supply the State keep their name and CPF out of
-        # Sniper; companies (PJ) are public suppliers.
-        supplier = _text(row.get("nomeRazaoSocialFornecedor"), 200) if supplier_kind != "PF" else "pessoa física (omitido)"
-        supplier_id = _text(row.get("niFornecedor"), 20) if supplier_kind != "PF" else ""
+        # Sniper; companies (PJ) are public suppliers. Anything not clearly a
+        # company (foreign, unknown kind, an 11-digit CPF) is treated as a person.
+        company = supplier_kind == "PJ" or (not supplier_kind and len(supplier_number) == 14)
+        supplier = _text(row.get("nomeRazaoSocialFornecedor"), 200) if company else "pessoa física ou não identificada (omitido)"
+        supplier_id = _text(row.get("niFornecedor"), 20) if company else ""
         number = _text(row.get("numeroControlePNCP"), 60)
         findings.append(
             Finding(

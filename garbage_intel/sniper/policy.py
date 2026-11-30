@@ -14,6 +14,8 @@ import json
 import re
 from typing import Any
 
+from ..modules.intel_br_connectors import cpf_valid
+
 ROLE_MAILBOXES = frozenset({
     "abuse", "security", "noc", "hostmaster", "postmaster", "webmaster", "admin", "info", "contact",
     "contato", "support", "suporte", "help", "privacy", "dpo", "legal", "press", "imprensa", "sales",
@@ -23,6 +25,12 @@ ROLE_MAILBOXES = frozenset({
 _EMAIL = re.compile(r"\b([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9.-]+\.[A-Za-z]{2,24})\b")
 _PHONE = re.compile(r"(?<![\w/.:-])(?:\+?\d{1,3}[\s.-]?)?\(?\d{2,3}\)?[\s.-]?9?\d{4}[\s.-]?\d{4}(?![\w/.-])")
 _CPF = re.compile(r"(?<!\d)(\d{3}\.\d{3}\.\d{3}-\d{2})(?!\d)")
+# An unformatted CPF is any 11-digit run whose check digits are right; a
+# random 11-digit number passes about once in a hundred, and is then redacted
+# too (failing closed).
+_BARE_CPF = re.compile(r"(?<![\d.\-/])(\d{11})(?![\d.\-/])")
+# Keys whose values are phone numbers, and the vCard/URI forms RDAP uses.
+_PHONE_KEY = re.compile(r"(phone|telefone|fone|celular|mobile|whatsapp|fax|(^|_)tel($|_))", re.IGNORECASE)
 REDACTED = "[omitido: dado pessoal]"
 
 
@@ -53,7 +61,7 @@ def classify_value(value: str, root_value: str) -> tuple[bool, str]:
         return True, ""
     if _EMAIL.fullmatch(text.strip()) and not is_role_address(text):
         return False, "e-mail de pessoa (não institucional) encontrado no resultado"
-    if _CPF.search(text):
+    if _CPF.search(text) or any(cpf_valid(match.group(1)) for match in _BARE_CPF.finditer(text)):
         if _digits(text) == _digits(root_value):
             return True, ""
         return False, "CPF de terceiro encontrado no resultado"
@@ -90,22 +98,47 @@ def redact_data(data: dict[str, Any], root_value: str) -> tuple[dict[str, Any], 
         reasons.append("telefone omitido dos dados brutos")
         return REDACTED
 
-    def redact_strings(value: Any) -> Any:
-        # Phones are redacted inside strings only: a numeric JSON field must
-        # stay a number, otherwise the whole raw record would be unreadable.
-        if isinstance(value, str):
-            return _PHONE.sub(phone, value)
+    def keep_root(item: Any) -> bool:
+        digits = _digits(str(item))
+        return bool(root_digits) and len(root_digits) >= 8 and digits.endswith(root_digits[-8:])
+
+    def whole_phone(item: Any) -> Any:
+        if keep_root(item):
+            return item
+        reasons.append("telefone omitido dos dados brutos")
+        return REDACTED
+
+    def bare_cpf(digits: str) -> str:
+        if not cpf_valid(digits) or digits == root_digits:
+            return digits
+        reasons.append("CPF omitido dos dados brutos")
+        return REDACTED
+
+    def redact_strings(value: Any, key: str = "") -> Any:
+        # Walked value by value so the JSON stays valid: phone fields, tel:
+        # URIs, vCard tel entries, phones inside text and unformatted CPFs.
         if isinstance(value, dict):
-            return {key: redact_strings(item) for key, item in value.items()}
+            return {name: redact_strings(item, str(name)) for name, item in value.items()}
         if isinstance(value, list):
-            return [redact_strings(item) for item in value]
+            if len(value) >= 2 and value[0] == "tel" and isinstance(value[-1], str) and value[-1].strip():
+                return [*value[:-1], whole_phone(value[-1])]
+            return [redact_strings(item, key) for item in value]
+        if isinstance(value, str):
+            if value.strip().lower().startswith("tel:") or (key and _PHONE_KEY.search(key) and any(char.isdigit() for char in value)):
+                return whole_phone(value)
+            return _BARE_CPF.sub(lambda match: bare_cpf(match.group(1)), _PHONE.sub(phone, value))
+        if isinstance(value, int) and not isinstance(value, bool):
+            if key and _PHONE_KEY.search(key):
+                return whole_phone(value)
+            if len(str(value)) == 11 and bare_cpf(str(value)) == REDACTED:
+                return REDACTED
         return value
 
     original = json.dumps(data, ensure_ascii=False, sort_keys=True)
     text = json.dumps(redact_strings(data), ensure_ascii=False, sort_keys=True)
     text = _CPF.sub(cpf, _EMAIL.sub(email, text))
     if text == original:
-        return data, []
+        return data, sorted(set(reasons))
     try:
         return json.loads(text), sorted(set(reasons))
     except ValueError:
