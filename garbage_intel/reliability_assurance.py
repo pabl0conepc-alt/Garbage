@@ -68,6 +68,31 @@ def _bounded_int(name: str, value: int, maximum: int, minimum: int = 0) -> int:
     return value
 
 
+def _source_text(source: str | Path) -> str:
+    """Return source code from a caller-supplied path or literal text.
+
+    The public helpers below document ``str | Path`` inputs; callers following
+    that contract with a filename as a plain string used to get an empty AST
+    (and, for the API report, a false "compatible" verdict). A short single-line
+    string naming an existing file is now read from disk, while any other
+    string is still treated as literal source text. Never guesses or downloads
+    anything: only the exact path handed by the caller is opened.
+    """
+
+    if isinstance(source, Path):
+        return source.read_text(encoding="utf-8")
+    if isinstance(source, str):
+        if "\n" not in source and "\r" not in source and len(source) <= 4096:
+            try:
+                candidate = Path(source)
+                if candidate.is_file():
+                    return candidate.read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                pass
+        return source
+    raise TypeError("source must be a string or a Path")
+
+
 # ---------------------------------------------------------------------------
 # G-1186: deterministic fuzz harness for header/structure parsers
 # ---------------------------------------------------------------------------
@@ -105,7 +130,7 @@ class FuzzCase:
 
 
 def make_fuzz_cases(seed: int = 1186, count: int = 32, size: int = 512) -> tuple[FuzzCase, ...]:
-    """Build deterministic metadata for synthetic header-mutation cases.
+    """Build deterministic metadata for synthetic header-mutation cases (G-1186).
 
     No file is read and no real sample is used: every case is defined by a
     magic prefix, a size and an integer seed.
@@ -131,7 +156,7 @@ def make_fuzz_cases(seed: int = 1186, count: int = 32, size: int = 512) -> tuple
 
 
 def fuzz_payload(case: FuzzCase) -> bytes:
-    """Rebuild one bounded payload from a :class:`FuzzCase`."""
+    """Rebuild one bounded synthetic payload from a :class:`FuzzCase` (G-1186)."""
 
     if not isinstance(case, FuzzCase):
         raise TypeError("case must be a FuzzCase")
@@ -167,7 +192,7 @@ def fuzz_parsers(
     cases: Sequence[FuzzCase] | None = None,
     max_seconds: float = 2.0,
 ) -> dict[str, Any]:
-    """Run pure parser callables against synthetic cases and record outcomes.
+    """Run pure parser callables against synthetic cases and record outcomes (G-1186).
 
     Only exception class names and short, sanitised messages are retained. The
     time budget is checked cooperatively between cases; a parser that hangs
@@ -260,7 +285,7 @@ class CrashRecord:
 
 
 class CrashCorpus:
-    """In-memory corpus of deterministic, minimized crash reproducers.
+    """In-memory corpus of deterministic, minimized crash reproducers (G-1187).
 
     Records can be exported to JSON so a test module can keep a static corpus
     without embedding real-world samples. All byte strings are bounded.
@@ -513,7 +538,7 @@ STATIC_ANALYSIS_PLAN: tuple[dict[str, str], ...] = (
 
 
 def sanitizer_plan(profile: str = "asan+ubsan") -> dict[str, Any]:
-    """Return an executable-as-data sanitizer build plan; never runs a command."""
+    """Return an executable-as-data sanitizer build plan (G-1188); never runs a command."""
 
     flags = _SANITIZER_FLAGS.get(profile)
     if flags is None:
@@ -548,7 +573,7 @@ def sanitizer_plan(profile: str = "asan+ubsan") -> dict[str, Any]:
 def build_tool_inventory(
     available: Mapping[str, str | None] | None = None,
 ) -> dict[str, Any]:
-    """Report which curated build tools are present, without invoking them."""
+    """Report which curated build tools are present (G-1191), without invoking them."""
 
     if available is not None and not isinstance(available, Mapping):
         raise TypeError("available must be a mapping or None")
@@ -603,7 +628,7 @@ def release_toolchain_report(
 
 
 def ci_assurance_plan(profile: str = "asan+ubsan") -> dict[str, Any]:
-    """Describe sanitizer and static-analysis CI steps as inert data."""
+    """Describe sanitizer and static-analysis CI steps as inert data (G-1189/G-1190)."""
 
     sanitized = sanitizer_plan(profile)
     return {
@@ -620,7 +645,7 @@ def ci_assurance_plan(profile: str = "asan+ubsan") -> dict[str, Any]:
 
 
 def check_ci_config(text: str | Path, profile: str = "asan+ubsan") -> dict[str, Any]:
-    """Statically check that CI configuration text includes the planned steps."""
+    """Statically check that CI configuration text includes the planned steps (G-1189/G-1190)."""
 
     plan = sanitizer_plan(profile)
     if isinstance(text, Path):
@@ -668,7 +693,7 @@ _INTERNAL_ROOTS = frozenset({"__main__", "garbage_intel", "web", "native", "tool
 
 
 def inspect_zipapp(path: str | Path, max_bytes: int = MAX_ARCHIVE_BYTES) -> dict[str, Any]:
-    """Validate a zipapp for a clean, network-free environment without running it.
+    """Validate a zipapp for a clean, network-free environment without running it (G-1194).
 
     This checks CRC, archive paths, a self-contained import graph and an
     embedded ``MANIFEST.sha256`` when present. It never extracts to disk,
@@ -723,11 +748,13 @@ def inspect_zipapp(path: str | Path, max_bytes: int = MAX_ARCHIVE_BYTES) -> dict
                 for module in _import_modules(node):
                     if module not in sys.stdlib_module_names and module not in _INTERNAL_ROOTS:
                         third_party.add(module)
-            for node in tree.body:
+            for node in ast.walk(tree):
                 for module in _import_modules(node):
                     if module in _NETWORK_MODULES:
                         network_imports.add(f"{info.filename}:{module}")
 
+        if network_imports:
+            issues.append("network imports: " + ", ".join(sorted(network_imports)))
         if third_party:
             issues.append("third-party imports: " + ", ".join(sorted(third_party)))
 
@@ -788,7 +815,7 @@ _PROBE_SOURCE = "VALUE = 1185\n"
 
 
 def check_install_paths(profiles: Sequence[str] | None = None) -> dict[str, Any]:
-    """Probe importability from awkward paths, including restricted mode.
+    """Probe importability from awkward paths, including restricted mode (G-1195).
 
     All writes happen inside a temporary directory created with a spaced
     prefix; the tiny probe module is generated by this function.
@@ -845,7 +872,7 @@ def check_install_paths(profiles: Sequence[str] | None = None) -> dict[str, Any]
 
 
 def upgrade_matrix(versions: Sequence[int] | None = None) -> dict[str, Any]:
-    """Build each released schema prefix and upgrade it to the current schema.
+    """Build each released schema prefix and upgrade it to the current schema (G-1196).
 
     A prefix is constructed by actually applying the first ``version``
     migrations on a temporary SQLite file; ``db.initialize()`` then applies the
@@ -939,6 +966,10 @@ def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
         if index >= offset:
             text += _default_text(defaults[index - offset])
         parts.append(text)
+        if arguments.posonlyargs and index == len(arguments.posonlyargs) - 1:
+            # Keep the "/" separator in the fingerprint: otherwise turning a
+            # positional-only parameter into a regular one is invisible.
+            parts.append("/")
     if arguments.vararg:
         parts.append("*" + arguments.vararg.arg + _annotation_text(arguments.vararg.annotation))
     elif arguments.kwonlyargs:
@@ -952,15 +983,9 @@ def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
 
 
 def extract_api_surface(source: str | Path) -> dict[str, str]:
-    """Extract public module functions/classes and signatures via AST only."""
+    """Extract public module functions/classes and signatures via AST only (G-1197)."""
 
-    if isinstance(source, Path):
-        text = source.read_text(encoding="utf-8")
-    elif isinstance(source, str):
-        text = source
-    else:
-        raise TypeError("source must be a string or a Path")
-    tree = ast.parse(text)
+    tree = ast.parse(_source_text(source))
     surface: dict[str, str] = {}
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
@@ -996,6 +1021,12 @@ def compare_api_surfaces(
     issues.extend(f"changed: {name}" for name in changed)
     if change == "patch":
         issues.extend(f"added: {name}" for name in added)
+    if ok:
+        verdict = "allowed"
+    elif change == "patch" and not breaking:
+        verdict = "requires-minor-bump"
+    else:
+        verdict = "requires-major-bump"
     return {
         "schema_version": 1,
         "change": change,
@@ -1004,7 +1035,7 @@ def compare_api_surfaces(
         "changed": changed,
         "issues": issues,
         "ok": ok,
-        "verdict": "allowed" if ok else "requires-major-bump",
+        "verdict": verdict,
     }
 
 
@@ -1051,20 +1082,14 @@ def _expression_text(node: ast.AST | None, constants: Mapping[str, str]) -> str:
 
 
 def extract_routes(source: str | Path) -> list[dict[str, str]]:
-    """Extract routes from a ``ROUTES`` table and decorators, statically.
+    """Extract routes from a ``ROUTES`` table and decorators, statically (G-1198).
 
     Patterns such as ``rf"^/api/items/{_ID_PATTERN}$"`` are resolved from
     module-level string constants; unresolved pieces become ``*``. No module is
     imported and no handler is called.
     """
 
-    if isinstance(source, Path):
-        text = source.read_text(encoding="utf-8")
-    elif isinstance(source, str):
-        text = source
-    else:
-        raise TypeError("source must be a string or a Path")
-    tree = ast.parse(text)
+    tree = ast.parse(_source_text(source))
     constants: dict[str, str] = {}
     for node in tree.body:
         target: ast.expr | None = None
@@ -1232,7 +1257,7 @@ def compare_benchmark_snapshots(
     time_tolerance: float = 0.20,
     peak_tolerance: float = 0.20,
 ) -> dict[str, Any]:
-    """Compare two snapshots and report time/memory regressions."""
+    """Compare two snapshots and report time/memory regressions (G-1199)."""
 
     if any(
         isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0
@@ -1248,14 +1273,23 @@ def compare_benchmark_snapshots(
         after_time = float(new[key]["median_seconds"])
         before_peak = float(old[key]["peak_bytes"])
         after_peak = float(new[key]["peak_bytes"])
-        time_delta = (after_time - before_time) / before_time if before_time else 0.0
-        peak_delta = (after_peak - before_peak) / before_peak if before_peak else 0.0
+        # A zero (or nonsensical negative) baseline is not a free pass: a real
+        # measurement appearing where none existed is itself a regression.
+        reasons: list[str] = []
+        if before_time <= 0 < after_time:
+            reasons.append("no usable baseline time")
+        if before_peak <= 0 < after_peak:
+            reasons.append("no usable baseline peak")
+        time_delta = (after_time - before_time) / before_time if before_time > 0 else 0.0
+        peak_delta = (after_peak - before_peak) / before_peak if before_peak > 0 else 0.0
         entry = {
             "key": key,
             "time_delta": round(time_delta, 6),
             "peak_delta": round(peak_delta, 6),
         }
-        if time_delta > time_tolerance or peak_delta > peak_tolerance:
+        if reasons:
+            entry["reasons"] = reasons
+        if reasons or time_delta > time_tolerance or peak_delta > peak_tolerance:
             entry["kind"] = "regression"
             regressions.append(entry)
         elif time_delta < -time_tolerance or peak_delta < -peak_tolerance:
@@ -1363,7 +1397,7 @@ MEMORY_PROFILES = {"standard": STANDARD_PROFILE, "economy": ECONOMY_PROFILE}
 
 
 def memory_profile(name: str = "economy") -> MemoryProfile:
-    """Return a frozen preset; no global setting is changed."""
+    """Return a frozen preset (G-1200); no global setting is changed."""
 
     if name not in MEMORY_PROFILES:
         raise ValueError(f"unknown memory profile: {_clean_text(name, 40)!r}")
@@ -1371,7 +1405,7 @@ def memory_profile(name: str = "economy") -> MemoryProfile:
 
 
 def profile_limits(profile: MemoryProfile) -> Any:
-    """Translate a profile into ``parser_limits.Limits`` for explicit callers."""
+    """Translate a profile into ``parser_limits.Limits`` for explicit callers (G-1200)."""
 
     from .parser_limits import Limits
 
@@ -1387,7 +1421,7 @@ def profile_limits(profile: MemoryProfile) -> Any:
 
 
 def profile_settings(profile: MemoryProfile) -> dict[str, Any]:
-    """Return opt-in cache/parallelism settings for a caller to apply."""
+    """Return opt-in cache/parallelism settings for a caller to apply (G-1200)."""
 
     if not isinstance(profile, MemoryProfile):
         raise TypeError("profile must be a MemoryProfile")
@@ -1400,7 +1434,9 @@ def profile_settings(profile: MemoryProfile) -> dict[str, Any]:
 
 
 def economy_for_ram(total_mb: int) -> MemoryProfile:
-    """Suggest a profile from an explicitly declared RAM size."""
+    """Suggest a profile from an explicitly declared RAM size (G-1200)."""
 
-    total_mb = _bounded_int("total_mb", total_mb, 1024 * 1024, 128)
+    # Any positive amount is meaningful: a 64 MB budget must still suggest the
+    # economy profile instead of being rejected as an invalid request.
+    total_mb = _bounded_int("total_mb", total_mb, 1024 * 1024, 1)
     return ECONOMY_PROFILE if total_mb < 2048 else STANDARD_PROFILE
