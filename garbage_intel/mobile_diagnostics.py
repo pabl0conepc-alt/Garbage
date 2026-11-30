@@ -1088,7 +1088,10 @@ def parse_security_log(text: str) -> dict[str, Any]:
 
 _PEM_CERT = re.compile(r"-----BEGIN CERTIFICATE-----")
 _PEM_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9 ]{1,30} )?PRIVATE KEY-----")
-_FINGERPRINT_LINE = re.compile(
+# Distinct name: the crash-report parser already owns ``_FINGERPRINT_LINE``.
+# Reusing that name here silently shadowed the build-fingerprint pattern and
+# made ``parse_android_crash_report`` always return ``fingerprint=None``.
+_CERT_FINGERPRINT_LINE = re.compile(
     r"\b(?:SHA-?256|SHA-?1|SHA1|fingerprint)\b\s*[:=]?\s*([0-9A-Fa-f: ]{16,160})", re.IGNORECASE
 )
 _VALIDITY_LINE = re.compile(r"\bValid (?:from|until)\s*[:\s]\s*([A-Za-z0-9 :,+/-]{4,80})", re.IGNORECASE)
@@ -1106,7 +1109,7 @@ def audit_certificate_inventory(text: str) -> dict[str, Any]:
     fingerprints: list[str] = []
     validity: list[str] = []
     algorithms: dict[str, int] = {}
-    for match in _FINGERPRINT_LINE.finditer(text):
+    for match in _CERT_FINGERPRINT_LINE.finditer(text):
         hex_value = re.sub(r"[^0-9A-Fa-f]", "", match.group(1))
         if len(hex_value) >= 16 and hex_value not in fingerprints and len(fingerprints) < MAX_ITEMS:
             fingerprints.append(hex_value[:128])
@@ -1710,17 +1713,27 @@ def _domain_label(value: object) -> str:
     return text if _DOMAIN.fullmatch(text) else REDACTED
 
 
-def _manifest_summary(connection: sqlite3.Connection) -> dict[str, int]:
-    files = connection.execute("SELECT COUNT(*) FROM Files").fetchone()[0]
+def _query_rows(
+    connection: sqlite3.Connection, sql: str, params: tuple[object, ...] = ()
+) -> list[tuple[Any, ...]]:
+    """Run a read-only query; an unusable schema yields no rows, never an exception."""
     try:
-        domains = connection.execute("SELECT COUNT(*) FROM Domains").fetchone()[0]
+        return list(connection.execute(sql, params))
     except sqlite3.Error:
-        domains = 0
-    encrypted = 0
-    for flags in connection.execute("SELECT flags FROM Files LIMIT ?", (MAX_ENTRIES,)):
-        if isinstance(flags[0], int) and flags[0] & 0x2:
-            encrypted += 1
-    return {"files": int(files), "domains": int(domains), "encrypted_items": encrypted}
+        return []
+
+
+def _manifest_summary(connection: sqlite3.Connection) -> dict[str, Any]:
+    files_rows = _query_rows(connection, "SELECT COUNT(*) FROM Files")
+    domain_rows = _query_rows(connection, "SELECT COUNT(*) FROM Domains")
+    flags_rows = _query_rows(connection, "SELECT flags FROM Files LIMIT ?", (MAX_ENTRIES,))
+    encrypted = sum(1 for (flags,) in flags_rows if isinstance(flags, int) and flags & 0x2)
+    return {
+        "files": int(files_rows[0][0]) if files_rows else 0,
+        "domains": int(domain_rows[0][0]) if domain_rows else 0,
+        "encrypted_items": encrypted,
+        "readable": bool(files_rows),
+    }
 
 
 def _load_plist(path: Path) -> dict[str, Any]:
@@ -1761,13 +1774,18 @@ def inspect_local_ios_backup(path: str | Path) -> dict[str, Any]:
     model = pick(info, "ProductType", keybag.get("ProductType"))
     encrypted = bool(pick(status, "IsEncrypted", "Encrypted", info.get("IsEncrypted")))
     warnings: list[str] = []
-    summary = {"files": 0, "domains": 0, "encrypted_items": 0}
+    summary: dict[str, Any] = {
+        "files": 0, "domains": 0, "encrypted_items": 0, "readable": False
+    }
     if manifest.is_file():
         try:
             with closing(_open_manifest(manifest)) as connection:
                 summary = _manifest_summary(connection)
         except ValidationError:
             warnings.append("Manifest.db could not be read")
+        else:
+            if not summary["readable"]:
+                warnings.append("Manifest.db has no readable Files table")
     else:
         warnings.append("Manifest.db is missing")
 
@@ -1855,14 +1873,15 @@ def find_encrypted_backup_items(path: str | Path) -> dict[str, Any]:
     total = 0
     encrypted = 0
     with closing(_open_manifest(target)) as connection:
-        for domain, flags in connection.execute("SELECT domain, flags FROM Files LIMIT ?", (MAX_ENTRIES,)):
-            total += 1
-            label = _domain_label(domain)
-            bucket = by_domain.setdefault(label, {"files": 0, "encrypted": 0})
-            bucket["files"] += 1
-            if isinstance(flags, int) and flags & 0x2:
-                bucket["encrypted"] += 1
-                encrypted += 1
+        rows = _query_rows(connection, "SELECT domain, flags FROM Files LIMIT ?", (MAX_ENTRIES,))
+    for domain, flags in rows:
+        total += 1
+        label = _domain_label(domain)
+        bucket = by_domain.setdefault(label, {"files": 0, "encrypted": 0})
+        bucket["files"] += 1
+        if isinstance(flags, int) and flags & 0x2:
+            bucket["encrypted"] += 1
+            encrypted += 1
 
     return {
         "total_files": total,
@@ -1885,16 +1904,19 @@ def catalog_backup_domains(path: str | Path) -> dict[str, Any]:
         target = target / "Manifest.db"
     domains: dict[str, int] = {}
     with closing(_open_manifest(target)) as connection:
-        try:
-            for (domain,) in connection.execute("SELECT domain FROM Domains LIMIT ?", (MAX_ENTRIES,)):
-                domains.setdefault(_domain_label(domain), 0)
-        except sqlite3.Error:
-            pass
-        for domain, count in connection.execute(
-            "SELECT domain, COUNT(*) FROM Files GROUP BY domain LIMIT ?", (MAX_ENTRIES,)
-        ):
-            label = _domain_label(domain)
-            domains[label] = domains.get(label, 0) + int(count)
+        domain_rows = _query_rows(
+            connection, "SELECT domain FROM Domains LIMIT ?", (MAX_ENTRIES,)
+        )
+        file_rows = _query_rows(
+            connection,
+            "SELECT domain, COUNT(*) FROM Files GROUP BY domain LIMIT ?",
+            (MAX_ENTRIES,),
+        )
+    for (domain,) in domain_rows:
+        domains.setdefault(_domain_label(domain), 0)
+    for domain, count in file_rows:
+        label = _domain_label(domain)
+        domains[label] = domains.get(label, 0) + int(count)
 
     result = [
         {"domain": label, "file_count": count}
