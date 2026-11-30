@@ -225,14 +225,21 @@ def _offsets(value: Any) -> list[int]:
             continue
     return sorted(found)[:MAX_OFFSETS]
 
-def _flatten_strings(value: Any, depth: int = 0) -> list[Any]:
-    """Coleta entradas de strings de um JSON floss sem decodificar nada."""
+def _flatten_strings(value: Any, depth: int = 0,
+                     truncated: list[bool] | None = None) -> list[Any]:
+    """Coleta entradas de strings de um JSON floss sem decodificar nada.
+
+    ``truncated`` registra quando um limite de itens foi aplicado, para que o
+    relatório final avise em vez de esconder a perda de dados.
+    """
     if depth > 5:
         return []
     if isinstance(value, list):
         result: list[Any] = []
+        if len(value) > MAX_STRINGS and truncated is not None:
+            truncated[0] = True
         for item in value[:MAX_STRINGS]:
-            result.extend(_flatten_strings(item, depth + 1))
+            result.extend(_flatten_strings(item, depth + 1, truncated))
         return result
     if isinstance(value, dict):
         if any(key in value for key in ("value", "string", "text")):
@@ -240,25 +247,30 @@ def _flatten_strings(value: Any, depth: int = 0) -> list[Any]:
         result: list[Any] = []
         for key in ("strings", "extracted", "decoded", "ascii", "utf16", "utf8", "result"):
             if key in value:
-                result.extend(_flatten_strings(value[key], depth + 1))
+                result.extend(_flatten_strings(value[key], depth + 1, truncated))
         if result:
             return result
         # Dicionário simples de categoria -> lista de entradas.
         for item in value.values():
-            result.extend(_flatten_strings(item, depth + 1))
+            result.extend(_flatten_strings(item, depth + 1, truncated))
+        if len(result) > MAX_STRINGS and truncated is not None:
+            truncated[0] = True
         return result[:MAX_STRINGS]
     return []
 
 def import_floss_json(data: Any) -> dict[str, Any]:
-    """Importa um relatório floss fornecido pelo operador, sem rodar o floss.
+    """G-0804: Importa um relatório floss fornecido pelo operador, sem rodar o floss.
 
     Strings e offsets são lidos do JSON. Quando o relatório não informa um
     offset, a lista fica vazia — nenhum offset é inventado.
     """
     document = _document(data, "floss")
     warnings: list[str] = []
-    raw_items = _flatten_strings(document)
+    truncated: list[bool] = [False]
+    raw_items = _flatten_strings(document, truncated=truncated)
     if len(raw_items) > MAX_STRINGS:
+        truncated[0] = True
+    if truncated[0]:
         warnings.append(f"strings truncadas a {MAX_STRINGS} itens")
     strings: list[dict[str, Any]] = []
     for raw in raw_items[:MAX_STRINGS]:
@@ -300,7 +312,7 @@ def import_floss_json(data: Any) -> dict[str, Any]:
 def associate_offsets_with_sections(
     imported: dict[str, Any], sections: Any
 ) -> dict[str, Any]:
-    """Rotula offsets do floss com seções declaradas pelo analista.
+    """G-0804: Rotula offsets do floss com seções declaradas pelo analista.
 
     ``sections`` é uma lista de ``{"name", "start", "end"}`` (inteiros ou
     ``0x...``). Nenhum arquivo é lido; apenas os números fornecidos são
@@ -392,7 +404,7 @@ def _classify_one(raw: Any) -> dict[str, Any]:
     }
 
 def classify_strings(items: Any) -> dict[str, Any]:
-    """Classifica strings **textuais** pela codificação identificada.
+    """G-0805: Classifica strings **textuais** pela codificação identificada.
 
     A função só aceita texto (ou o resultado de :func:`import_floss_json`).
     bytes são rejeitados: decodificar um payload executável não é uma operação
@@ -441,7 +453,7 @@ PACKER_SIGNATURES: tuple[dict[str, str], ...] = (
 )
 
 def separate_packer_marker(marker: dict[str, Any]) -> dict[str, Any]:
-    """Deixa explícito que um marcador identificado não é um veredito."""
+    """G-0807: Deixa explícito que um marcador identificado não é um veredito."""
     if not isinstance(marker, dict):
         raise ValidationError("marker must be an object")
     return {
@@ -455,7 +467,7 @@ def separate_packer_marker(marker: dict[str, Any]) -> dict[str, Any]:
     }
 
 def detect_packer_markers(data: Any) -> dict[str, Any]:
-    """Procura marcadores de packer conhecidos em bytes já fornecidos.
+    """G-0806: Procura marcadores de packer conhecidos em bytes já fornecidos.
 
     É uma busca de assinatura: não há extração, descompactação, desofuscação
     nem execução. Marcadores sobrepostos ou repetidos são agrupados por nome.
@@ -558,7 +570,7 @@ def _import_sample_metadata(data: Any, default_source: str) -> dict[str, Any]:
     }
 
 def import_malwarebazaar_metadata(data: Any) -> dict[str, Any]:
-    """Importa metadados do MalwareBazaar **copiados pelo operador**.
+    """G-0808: Importa metadados do MalwareBazaar **copiados pelo operador**.
 
     A entrada precisa conter ``reference``: sem essa referência fornecida,
     nada é importado. Nenhuma consulta, download ou resolução de URL é
@@ -572,7 +584,7 @@ def import_malwarebazaar_metadata(data: Any) -> dict[str, Any]:
     return result
 
 def import_public_sample_metadata(data: Any) -> dict[str, Any]:
-    """Importa metadados públicos de amostras já presentes no relatório.
+    """G-0809: Importa metadados públicos de amostras já presentes no relatório.
 
     Aceita qualquer fonte declarada no campo ``source``; a ausência dele usa
     ``public-sample-source``. Arquivos nunca são baixados automaticamente.
@@ -603,7 +615,7 @@ def _digest_pair(value: Any) -> tuple[str | None, str | None]:
 
 def fuzzy_distance_report(left: Any, right: Any, *, tlsh_max_distance: int = 50,
                           ssdeep_min_score: int = 1) -> dict[str, Any]:
-    """Exibe distâncias TLSH/ssdeep com limites, parâmetros e ressalvas.
+    """G-0811: Exibe distâncias TLSH/ssdeep com limites, parâmetros e ressalvas.
 
     Reusa :mod:`garbage_intel.modules.fuzzy_hash` (sem reimplementar os
     algoritmos). Digests inválidos viram ``error`` em vez de quebrar o
@@ -658,7 +670,7 @@ def fuzzy_distance_report(left: Any, right: Any, *, tlsh_max_distance: int = 50,
 # G-0812 — famílias disfarçadas pela extensão, via magic bytes
 
 MAGIC_SIGNATURES: tuple[dict[str, str], ...] = (
-    {"family": "pe", "label": "PE/COFF (MZ)", "pattern": "MZ", "offset": "0"},
+    {"family": "pe", "label": "PE/COFF (MZ)", "pattern": "4d5a", "offset": "0"},
     {"family": "elf", "label": "ELF", "pattern": "7f454c46", "offset": "0"},
     {"family": "macho", "label": "Mach-O 32-bit LE", "pattern": "cefaedfe", "offset": "0"},
     {"family": "macho", "label": "Mach-O 32-bit BE", "pattern": "feedface", "offset": "0"},
@@ -715,7 +727,7 @@ _EXTENSION_FAMILIES: dict[str, frozenset[str]] = {
 }
 
 def detect_magic_family(data: Any) -> dict[str, Any]:
-    """Identifica famílias por magic bytes em bytes fornecidos em memória."""
+    """G-0812: Identifica famílias por magic bytes em bytes fornecidos em memória."""
     payload = _bytes(data)
     detected: list[dict[str, Any]] = []
     for signature in MAGIC_SIGNATURES:
@@ -744,7 +756,7 @@ def detect_magic_family(data: Any) -> dict[str, Any]:
     }
 
 def audit_declared_extensions(items: Any) -> dict[str, Any]:
-    """Compara extensão declarada com a família detectada em cada item.
+    """G-0812: Compara extensão declarada com a família detectada em cada item.
 
     ``items`` é uma lista de ``{"name": str, "data": bytes}``. Nenhum caminho é
     aberto; somente os bytes e o nome fornecidos são usados.
@@ -1052,7 +1064,7 @@ def _version_details(blob: bytes, warnings: list[str]) -> dict[str, Any] | None:
     return version
 
 def parse_pe_resources(data: Any) -> dict[str, Any]:
-    """Lê recursos RT_VERSION (16) e RT_MANIFEST (24) de um PE em memória.
+    """G-0813: Lê recursos RT_VERSION (16) e RT_MANIFEST (24) de um PE em memória.
 
     O XML do manifest **não é analisado nem carregado**: apenas presença,
     tamanho e hash são registrados. Strings de versão são metadados declarados,
@@ -1122,7 +1134,7 @@ def parse_pe_resources(data: Any) -> dict[str, Any]:
 
 
 def extract_build_metadata(data: Any) -> dict[str, Any]:
-    """Extrai metadados de build declarados, sem inferir data de criação.
+    """G-0814: Extrai metadados de build declarados, sem inferir data de criação.
 
     Aceita bytes de um PE ou um dicionário de metadados já coletado. O campo
     ``creation_date_inferred`` é sempre ``False``.
@@ -1195,7 +1207,7 @@ def _epoch(value: Any) -> int | None:
     return int(parsed.timestamp())
 
 def analyze_timestamp_anomalies(timestamps: Any, *, as_of: Any = None) -> dict[str, Any]:
-    """Sinaliza anomalias estruturais em timestamps, com explicação.
+    """G-0815: Sinaliza anomalias estruturais em timestamps, com explicação.
 
     ``as_of`` é uma referência fornecida pelo analista (epoch ou ISO). Sem ela,
     a checagem "futuro" não é feita e isso fica registrado em
@@ -1267,7 +1279,7 @@ def analyze_timestamp_anomalies(timestamps: Any, *, as_of: Any = None) -> dict[s
 
 
 def parse_pe_imports(data: Any) -> dict[str, Any]:
-    """Lista DLLs e funções importadas de um PE em memória (somente leitura).
+    """G-0816: Lista DLLs e funções importadas de um PE em memória (somente leitura).
 
     Nenhuma biblioteca é carregada e nenhum endereço é chamado. Ordinais são
     mantidos como números, sem resolução para nomes.
@@ -1387,9 +1399,11 @@ SENSITIVE_API_CATEGORIES: dict[str, tuple[str, ...]] = {
     ),
 }
 
-_API_TO_CATEGORY = {
-    name.casefold(): category
-    for category, names in SENSITIVE_API_CATEGORIES.items()
+_API_TO_CATEGORIES: dict[str, tuple[str, ...]] = {
+    name.casefold(): tuple(
+        category for category, names in SENSITIVE_API_CATEGORIES.items() if name in names
+    )
+    for names in SENSITIVE_API_CATEGORIES.values()
     for name in names
 }
 
@@ -1427,7 +1441,7 @@ def _imported_api_rows(imports: Any) -> list[dict[str, Any]]:
     return rows
 
 def classify_sensitive_imports(imports: Any) -> dict[str, Any]:
-    """Agrupa APIs importadas por categorias documentadas.
+    """G-0816: Agrupa APIs importadas por categorias documentadas.
 
     Aceita a saída de :func:`parse_pe_imports` ou uma lista fornecida. Cada
     entrada sensível recebe ``is_indicator_only=True``: presença de API é
@@ -1437,22 +1451,24 @@ def classify_sensitive_imports(imports: Any) -> dict[str, Any]:
     matches: list[dict[str, Any]] = []
     for row in rows:
         name = row["name"]
-        category = _API_TO_CATEGORY.get(name.casefold()) if name else None
-        if category is None:
+        categories = _API_TO_CATEGORIES.get(name.casefold(), ()) if name else ()
+        if not categories:
             continue
         matches.append(
             {
                 "name": name,
                 "dll": row["dll"],
                 "ordinal": row["ordinal"],
-                "category": category,
+                "category": categories[0],
+                "categories": list(categories),
                 "is_indicator_only": True,
                 "is_confirmation": False,
             }
         )
     groups: dict[str, list[str]] = {key: [] for key in SENSITIVE_API_CATEGORIES}
     for match in matches:
-        groups[match["category"]].append(match["name"])
+        for category in match["categories"]:
+            groups[category].append(match["name"])
     return {
         "matches": matches,
         "groups": {key: sorted(set(value)) for key, value in groups.items() if value},
@@ -1498,7 +1514,7 @@ DLL_SUBSYSTEMS: dict[str, str] = {
 }
 
 def group_apis_by_subsystem(imports: Any) -> dict[str, Any]:
-    """Agrupa importações por subsistema Windows e funcionalidade declarada.
+    """G-0817: Agrupa importações por subsistema Windows e funcionalidade declarada.
 
     A funcionalidade vem das categorias documentadas em
     :func:`classify_sensitive_imports`; DLLs desconhecidas ficam em
@@ -1506,7 +1522,7 @@ def group_apis_by_subsystem(imports: Any) -> dict[str, Any]:
     """
     rows = _imported_api_rows(imports)
     sensitive = {
-        (match["dll"].casefold(), match["name"].casefold()): match["category"]
+        (match["dll"].casefold(), match["name"].casefold()): tuple(match["categories"])
         for match in classify_sensitive_imports(rows)["matches"]
     }
     by_subsystem: dict[str, dict[str, Any]] = {}
@@ -1514,13 +1530,14 @@ def group_apis_by_subsystem(imports: Any) -> dict[str, Any]:
     for row in rows:
         dll = row["dll"]
         subsystem = DLL_SUBSYSTEMS.get(dll.casefold())
-        category = sensitive.get((dll.casefold(), row["name"].casefold()))
+        categories = sensitive.get((dll.casefold(), row["name"].casefold()), ())
         if subsystem is None:
             ungrouped.append(
                 {
                     "dll": dll,
                     "name": row["name"],
-                    "declared_functionality": category,
+                    "declared_functionality": categories[0] if categories else None,
+                    "declared_functionalities": list(categories),
                     "reason": "dll_sem_subsistema_documentado",
                 }
             )
@@ -1530,7 +1547,7 @@ def group_apis_by_subsystem(imports: Any) -> dict[str, Any]:
         )
         group["dlls"].add(dll)
         group["apis"].append(row["name"])
-        if category:
+        for category in categories:
             group["functionalities"].add(category)
 
     subsystems: dict[str, Any] = {}
