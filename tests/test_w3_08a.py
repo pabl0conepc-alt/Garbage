@@ -1,6 +1,7 @@
 """Tests for document container inspection (G-0354..G-0375)."""
 
 import io
+import re
 import unittest
 import zipfile
 
@@ -155,11 +156,11 @@ def ooxml_package(extra=None):
     return make_zip(entries)
 
 
-def odf_package():
+def odf_package(*, mimetype_compression=zipfile.ZIP_STORED):
     entries = {
         "mimetype": (
             b"application/vnd.oasis.opendocument.text",
-            zipfile.ZIP_STORED,
+            mimetype_compression,
         ),
         "META-INF/manifest.xml": (
             b'<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">'
@@ -223,6 +224,15 @@ class PdfGraphTests(unittest.TestCase):
         result = pdf_orphan_objects(b"no pdf at all")
         self.assertFalse(result["final_xref_found"])
         self.assertEqual(result["orphan_objects"], [])
+
+    def test_physical_objects_are_not_called_orphans_without_xref(self):
+        raw = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"
+        result = pdf_orphan_objects(raw)
+        self.assertFalse(result["final_xref_found"])
+        self.assertEqual(result["physical_object_count"], 1)
+        self.assertEqual(result["orphan_objects"], [])
+        self.assertEqual(result["orphan_count"], 0)
+        self.assertTrue(any("not asserted" in item for item in result["issues"]))
 
     def test_object_tree_depth_and_text(self):
         data = simple_pdf()
@@ -323,6 +333,20 @@ class PdfSignatureTests(unittest.TestCase):
         result = pdf_signatures(signed_pdf(bad_range=True))
         self.assertFalse(result["signatures"][0]["byte_range_valid"])
         self.assertTrue(result["signatures"][0]["byte_range_issues"])
+
+    def test_byte_range_gap_must_contain_contents_not_any_dictionary(self):
+        data = bytearray(signed_pdf())
+        marker = re.search(rb"\[\d{10} \d{10} \d{10} \d{10}\]", bytes(data))
+        self.assertIsNotNone(marker)
+        catalog_start = data.find(b"<< /Type /Catalog")
+        catalog_end = data.find(b">>", catalog_start) + 2
+        self.assertGreater(catalog_end, catalog_start)
+        ranges = (0, catalog_start, catalog_end, len(data) - catalog_end)
+        replacement = "[{:010d} {:010d} {:010d} {:010d}]".format(*ranges).encode("ascii")
+        data[marker.start() : marker.end()] = replacement
+        signature = pdf_signatures(bytes(data))["signatures"][0]
+        self.assertFalse(signature["byte_range_valid"])
+        self.assertTrue(any("/Contents" in item for item in signature["byte_range_issues"]))
 
 
 class PdfAttachmentTests(unittest.TestCase):
@@ -459,6 +483,28 @@ class ClassificationTest(unittest.TestCase):
     def test_odf_zip_refinement(self):
         result = classify_bytes(odf_package(), filename="report.odt")
         self.assertEqual(result["kind"], "odf")
+
+    def test_ooxml_declaration_and_extension_mismatches_are_reported(self):
+        result = classify_bytes(
+            ooxml_package(), declared_mime="text/plain", filename="notes.txt"
+        )
+        self.assertEqual(result["kind"], "ooxml")
+        self.assertFalse(result["consistent"])
+        self.assertIn("declared MIME differs from signature", result["issues"])
+        self.assertIn("extension differs from signature", result["issues"])
+
+    def test_odf_media_type_mismatch_is_reported(self):
+        result = classify_bytes(odf_package(), filename="report.ods")
+        self.assertFalse(result["consistent"])
+        self.assertIn("extension differs from signature", result["issues"])
+
+    def test_specific_ooxml_declaration_stays_consistent(self):
+        result = classify_bytes(
+            ooxml_package(),
+            declared_mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            filename="report.docx",
+        )
+        self.assertTrue(result["consistent"], result["issues"])
 
     def test_invalid_input(self):
         with self.assertRaises(ValidationError):
@@ -612,6 +658,14 @@ class ODFTests(unittest.TestCase):
         broken = odf_package_checks(make_zip({"mimetype": b"application/pdf", "content.xml": b"x"}))
         self.assertFalse(broken["valid"])
         self.assertIn("manifest", " ".join(broken["issues"]).lower())
+
+    def test_compressed_mimetype_invalidates_package(self):
+        result = odf_package_checks(
+            odf_package(mimetype_compression=zipfile.ZIP_DEFLATED)
+        )
+        self.assertFalse(result["mimetype_stored"])
+        self.assertFalse(result["valid"])
+        self.assertIn("uncompressed", " ".join(result["issues"]).lower())
 
 
 if __name__ == "__main__":

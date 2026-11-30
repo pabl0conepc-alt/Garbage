@@ -875,7 +875,9 @@ def pdf_orphan_objects(data: bytes | bytearray | memoryview) -> dict[str, Any]:
     pdf = _analyze_pdf(_coerce(data))
     live = set(pdf.revisions[-1]["object_ids"]) if pdf.revisions else set()
     physical = set(pdf.objects)
-    orphans = sorted(physical - live)
+    # Sem cadeia de xref válida não há conjunto de objetos vivos confiável:
+    # afirmar que todo objeto físico é órfão seria uma conclusão infundada.
+    orphans = sorted(physical - live) if pdf.revisions else []
     reached: set[int] = set()
     truncated = [False]
     root = _deref(pdf, pdf.trailer.get("Root"))
@@ -883,6 +885,9 @@ def pdf_orphan_objects(data: bytes | bytearray | memoryview) -> dict[str, Any]:
     unreachable = sorted(physical - reached)
     orphan_ids, orphan_truncated = _bounded(orphans)
     unreachable_ids, unreachable_truncated = _bounded(unreachable)
+    issues = list(pdf.issues)
+    if not pdf.revisions:
+        issues.append("no valid xref chain; orphan objects are not asserted")
     return {
         "revision_count": len(pdf.revisions),
         "final_xref_found": bool(pdf.revisions),
@@ -895,7 +900,7 @@ def pdf_orphan_objects(data: bytes | bytearray | memoryview) -> dict[str, Any]:
         "unreachable_count": len(unreachable),
         "unreachable_truncated": unreachable_truncated,
         "traversal_truncated": truncated[0],
-        "issues": list(pdf.issues),
+        "issues": issues,
         "limitations": [
             "Objetos comprimidos em /ObjStm não são contados como objetos físicos.",
             "Um PDF sem xref válida produz final_xref_found=false; nenhum órfão é afirmado.",
@@ -1217,6 +1222,14 @@ def pdf_signatures(data: bytes | bytearray | memoryview) -> dict[str, Any]:
             if isinstance(byte_range, (list, tuple))
             else []
         )
+        contents = dictionary.get("Contents")
+        blob = b""
+        if isinstance(contents, bytes):
+            blob = contents
+        elif isinstance(contents, Ref):
+            target = pdf.objects.get(contents.num)
+            if target is not None and target.stream is not None:
+                blob = target.stream
         reasons: list[str] = []
         if len(ranges) != 4:
             reasons.append("ByteRange must contain exactly four integers")
@@ -1231,18 +1244,18 @@ def pdf_signatures(data: bytes | bytearray | memoryview) -> dict[str, Any]:
             gap = raw[start_a + length_a : start_b]
             if b"<" not in gap or b">" not in gap:
                 reasons.append("gap between ByteRange intervals lacks the /Contents hex placeholder")
+            elif isinstance(contents, bytes) and blob:
+                # O intervalo excluído deve conter o próprio /Contents, não
+                # apenas qualquer par de colchetes (ex.: um dicionário).
+                compact = re.sub(rb"\s+", b"", gap).lower()
+                head = blob[:64].hex().encode("ascii")
+                tail = blob[-64:].hex().encode("ascii")
+                if head not in compact or tail not in compact:
+                    reasons.append("gap does not contain the /Contents hex string")
             if start_b + length_b > len(raw):
                 reasons.append("ByteRange extends past end of file")
             if any(value < 0 for value in ranges):
                 reasons.append("negative ByteRange value")
-        contents = dictionary.get("Contents")
-        blob = b""
-        if isinstance(contents, bytes):
-            blob = contents
-        elif isinstance(contents, Ref):
-            target = pdf.objects.get(contents.num)
-            if target is not None and target.stream is not None:
-                blob = target.stream
         declared = _pdf_date(dictionary.get("M"))
         times = _signature_times(blob)
         certificates = _extract_certificates(blob)
@@ -1752,15 +1765,24 @@ def classify_bytes(
     issues: list[str] = []
     if detected == "application/octet-stream":
         issues.append("magic signature not recognized")
-    if declared_mime:
-        base_declared = declared_mime.split(";", 1)[0].strip().lower()
-        if base_declared != detected and not (
-            kind in {"ooxml", "odf", "epub"} and detected.startswith("application/vnd")
-        ):
-            issues.append("declared MIME differs from signature")
-    if extension and expected and expected != detected and not (
-        kind in {"ooxml", "odf", "epub"} and detected.startswith("application/vnd")
-    ):
+
+    def compatible(candidate: str | None) -> bool:
+        if not candidate:
+            return False
+        base = candidate.split(";", 1)[0].strip().lower()
+        if base == detected:
+            return True
+        # Uma assinatura OOXML genérica cobre os MIME types específicos do
+        # Office; ODF e EPUB, por outro lado, exigem correspondência exata.
+        return (
+            kind == "ooxml"
+            and detected == "application/vnd.openxmlformats-officedocument"
+            and base.startswith(detected + ".")
+        )
+
+    if declared_mime and not compatible(declared_mime):
+        issues.append("declared MIME differs from signature")
+    if extension and expected and not compatible(expected):
         issues.append("extension differs from signature")
     if kind == "zip" and extension == ".zip":
         issues.append("ZIP signature with generic .zip extension may hide an Office/ODF package")
@@ -2189,8 +2211,11 @@ def odf_package_checks(data: bytes | bytearray | memoryview) -> dict[str, Any]:
         issues.append("manifest media types disagree with known extensions")
     if mimetype_text is None:
         issues.append("mimetype entry is missing")
-    elif root_media and mimetype_text != root_media:
-        issues.append("mimetype entry differs from manifest root media type")
+    else:
+        if "mimetype" in container.names and container.compressed.get("mimetype") is not False:
+            issues.append("mimetype entry is not stored uncompressed")
+        if root_media and mimetype_text != root_media:
+            issues.append("mimetype entry differs from manifest root media type")
     if missing_required:
         issues.append("required ODF parts are missing")
     return {
