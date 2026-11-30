@@ -27,7 +27,44 @@ G-0627 vulnerability age; G-0628 stage timing; G-0629 recurrence report;
 G-0630 reappearance after version change; G-0631 scan comparison; G-0632
 scanner coverage gaps; G-0633 scanner version/config ledger; G-0634 dependency
 analysis import from distinct languages.
-"""
+
+Unified offline implementations from:
+- w3_13c
+Offline vulnerability lifecycle analysis (catalogue area 13, G-0635..G-0650).
+
+The module turns advisory data, scanner findings and patch inventories into
+deterministic, in-memory decisions.  It is deliberately self-contained: it
+uses only the standard library, performs no network I/O, reads no credentials,
+touches no database and executes nothing from the data it inspects.  Every
+entry point accepts plain dictionaries/JSON and returns plain dataclasses or
+dictionaries, so callers can persist or render the result however they like.
+
+Coverage (one function group per catalogue idea):
+
+====================  =========================================================
+Idea                  Entry point
+====================  =========================================================
+G-0635                :func:`parse_ghsa`
+G-0636                :func:`import_osv`, :func:`validate_affected_range`
+G-0637                :func:`native_identifier`
+G-0638                :func:`classify_matches`
+G-0639                :func:`version_status`, :func:`needs_manual_review`
+G-0640                :func:`apply_filters`
+G-0641                :func:`remediation_plan`
+G-0642                :func:`breaking_change_risk`
+G-0643                :func:`record_regression_test`
+G-0644                :func:`import_patch_status`
+G-0645                :func:`compare_patch_baseline`
+G-0646                :func:`coverage_matrix`
+G-0647                :func:`register_false_positive`, :func:`is_valid`
+G-0648                :func:`reevaluate_exceptions`
+G-0649                :func:`export_vex`, :func:`export_cdx_vdr`
+G-0650                :func:`build_fixtures`, :func:`validate_fixtures`
+====================  =========================================================
+
+Nothing here is authoritative about the outside world: advisories and patch
+statuses are taken at face value from the caller's own documents.  Ambiguous
+version matches are never guessed — they are flagged for manual review."""
 
 from __future__ import annotations
 
@@ -35,83 +72,22 @@ import copy
 import hashlib
 import json
 import re
+
+from .errors import ValidationError
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timezone
 from statistics import median
-from typing import Any, Iterable, Iterator, Mapping
-
-from .errors import ValidationError
-
-__all__ = [
-    "VulnLifecycleError",
-    "BACKPORT_MARKERS",
-    "SCOPES",
-    "SEVERITY_ORDER",
-    "TIMELINE_STAGES",
-    "FixEvidence",
-    "FixEvidenceStore",
-    "classify_fix",
-    "detect_backports",
-    "record_fix_evidence",
-    "DependencyNode",
-    "DependencyEdge",
-    "DependencyMap",
-    "build_dependency_map",
-    "ReachableFinding",
-    "ReachabilityReport",
-    "analyze_reachability",
-    "reachable_vulnerabilities",
-    "ScopeDecision",
-    "classify_scope",
-    "scope_report",
-    "FindingGroup",
-    "version_range_key",
-    "group_findings",
-    "TriageDecision",
-    "QueueItem",
-    "TriageQueue",
-    "DECISIONS",
-    "TemporaryException",
-    "ExceptionRegistry",
-    "ReviewFlag",
-    "flags_for_case_review",
-    "vulnerability_age",
-    "AgeEntry",
-    "age_report",
-    "Timeline",
-    "lifecycle_timeline",
-    "summarize_timelines",
-    "RecurringEntry",
-    "recurring_report",
-    "VersionObservation",
-    "Reappearance",
-    "reappearing_findings",
-    "StateChange",
-    "ScanComparison",
-    "compare_scans",
-    "CoverageGap",
-    "coverage_report",
-    "coverage_gaps",
-    "ScannerRun",
-    "ImportLedger",
-    "record_import",
-    "DependencyRecord",
-    "ECOSYSTEMS",
-    "import_dependency_analysis",
-    "import_npm_dependencies",
-    "import_pypi_dependencies",
-    "import_maven_dependencies",
-    "import_go_dependencies",
-    "import_cargo_dependencies",
-    "import_gem_dependencies",
-    "import_nuget_dependencies",
-]
+from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 MAX_ITEMS = 10_000
+
 MAX_TEXT = 500
+
 MAX_DETAIL = 2_000
+
 MAX_DEPTH = 32
+
 MAX_CONFIG_KEYS = 100
 
 SEVERITY_ORDER = {
@@ -122,7 +98,9 @@ SEVERITY_ORDER = {
     "high": 4,
     "critical": 5,
 }
+
 SCOPES = ("production", "development", "test", "build", "unknown")
+
 DECISIONS = (
     "needs_review",
     "accepted",
@@ -132,6 +110,7 @@ DECISIONS = (
     "verified",
     "reopened",
 )
+
 # Textual proof of a backport. A version comparison is deliberately absent:
 # a lower/higher version by itself says nothing about how a fix was applied.
 BACKPORT_MARKERS = (
@@ -145,6 +124,7 @@ BACKPORT_MARKERS = (
     "portada para",
     "retroport",
 )
+
 _SENSITIVE_CONFIG_KEYS = frozenset(
     {
         "password", "passwd", "pwd", "secret", "token", "apikey", "api_key",
@@ -153,16 +133,16 @@ _SENSITIVE_CONFIG_KEYS = frozenset(
         "cookie", "sessionkey", "session_key", "connectionstring",
     }
 )
+
 _SECRET_TEXT = re.compile(
     r"(?i)\b(?:bearer\s+[A-Za-z0-9._~+/=-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}"
     r"|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,})"
 )
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 class VulnLifecycleError(ValidationError):
     """Malformed, unsupported or oversized lifecycle input."""
-
 
 class _Record:
     """Read helpers shared by every result record of this module."""
@@ -193,7 +173,6 @@ class _Record:
         except KeyError:
             return default
 
-
 def _text(value: Any, limit: int = MAX_TEXT) -> str:
     """Short plain text; containers never become strings and bools are dropped."""
     if isinstance(value, str):
@@ -202,10 +181,8 @@ def _text(value: Any, limit: int = MAX_TEXT) -> str:
         return str(value)[:limit]
     return ""
 
-
 def _norm(value: Any) -> str:
     return re.sub(r"\s+", " ", _text(value).lower()).strip()
-
 
 def _field(record: Any, *names: str, default: Any = "") -> Any:
     """Read the first present field from a mapping, record or object."""
@@ -226,7 +203,6 @@ def _field(record: Any, *names: str, default: Any = "") -> Any:
             return value
     return default
 
-
 def _items(value: Any) -> list[Any]:
     """Bounded list of records; a single record is accepted as one item."""
     if value is None:
@@ -236,7 +212,6 @@ def _items(value: Any) -> list[Any]:
     if isinstance(value, (dict, str, _Record)):
         return [value]
     return []
-
 
 def _moment(value: Any) -> datetime | None:
     """Parse an ISO date/datetime as an aware UTC moment; invalid -> None."""
@@ -255,11 +230,9 @@ def _moment(value: Any) -> datetime | None:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
-
 def _day(value: Any) -> date | None:
     moment = _moment(value)
     return moment.date() if moment else None
-
 
 def _reference(value: Any = None) -> datetime:
     if value is None:
@@ -269,7 +242,6 @@ def _reference(value: Any = None) -> datetime:
         raise VulnLifecycleError("reference date/time is not a valid ISO value")
     return moment
 
-
 def _seconds(start: Any, end: Any) -> int | None:
     first, last = _moment(start), _moment(end)
     if first is None or last is None:
@@ -277,9 +249,9 @@ def _seconds(start: Any, end: Any) -> int | None:
     delta = int((last - first).total_seconds())
     return delta if delta >= 0 else None
 
-
 def _dedup(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted({value for value in values if value}))
+
 
 
 # ---------------------------------------------------------------------------
@@ -306,7 +278,6 @@ def classify_fix(text: Any) -> str:
         return "version-only"
     return "unknown"
 
-
 @dataclass(frozen=True)
 class FixEvidence(_Record):
     """Proof that a fix was applied to a package for an advisory."""
@@ -318,7 +289,6 @@ class FixEvidence(_Record):
     marker: str
     source: str
     detail: str
-
 
 def _fix_evidence(record: Any, *, advisory_default: str = "") -> FixEvidence:
     advisory = _text(_field(record, "advisory", "advisory_id", "ghsa", "id"))
@@ -340,14 +310,12 @@ def _fix_evidence(record: Any, *, advisory_default: str = "") -> FixEvidence:
         detail=evidence_text,
     )
 
-
 def _evidence_text(record: Any) -> str:
     parts = [
         _text(_field(record, "evidence", "note", "detail", "description", "text"), MAX_DETAIL),
         _text(_field(record, "marker", "commit", "change_id"), MAX_DETAIL),
     ]
     return " ".join(part for part in parts if part)
-
 
 def detect_backports(advisories: Any, *, fixes: Any = ()) -> tuple[FixEvidence, ...]:
     """Find backported fixes in advisory records and explicit fix records.
@@ -411,7 +379,6 @@ def detect_backports(advisories: Any, *, fixes: Any = ()) -> tuple[FixEvidence, 
             found.append(evidence)
     return tuple(found[:MAX_ITEMS])
 
-
 class FixEvidenceStore:
     """In-memory index of applied fixes keyed by (package, advisory)."""
 
@@ -457,7 +424,6 @@ class FixEvidenceStore:
     def __len__(self) -> int:
         return sum(len(values) for values in self._items.values())
 
-
 def record_fix_evidence(
     store: FixEvidenceStore,
     *,
@@ -484,6 +450,7 @@ def record_fix_evidence(
     )
 
 
+
 # ---------------------------------------------------------------------------
 # G-0620 -- asset / component / CVE / advisory / fix dependency map
 
@@ -495,13 +462,11 @@ class DependencyNode(_Record):
     label: str
     attributes: dict[str, Any] = field(default_factory=dict)
 
-
 @dataclass(frozen=True)
 class DependencyEdge(_Record):
     source: tuple[str, str]
     target: tuple[str, str]
     relation: str
-
 
 @dataclass(frozen=True)
 class DependencyMap(_Record):
@@ -536,7 +501,6 @@ class DependencyMap(_Record):
                 break
         return tuple(result)
 
-
 def _node_key(kind: str, value: Any) -> str:
     text = _text(value)
     if kind == "cve":
@@ -544,7 +508,6 @@ def _node_key(kind: str, value: Any) -> str:
     if kind == "advisory":
         return text.upper()
     return _norm(text)
-
 
 def build_dependency_map(
     assets: Any,
@@ -694,6 +657,7 @@ def build_dependency_map(
     )
 
 
+
 # ---------------------------------------------------------------------------
 # G-0621 -- reachability through SBOM dependency paths
 
@@ -704,14 +668,12 @@ def _sbom_components(document: Any) -> list[Any]:
         raw = list(document)
     return _items(raw)
 
-
 def _component_ref(component: Any, fallback: int) -> str:
     return (
         _text(_field(component, "bom-ref", "bom_ref", "SPDXID", "id", "purl"))
         or _text(_field(component, "name"))
         or f"component[{fallback}]"
     )
-
 
 def _component_parent_map(document: Any, components: list[Any]) -> dict[str, str]:
     parents: dict[str, str] = {}
@@ -729,7 +691,6 @@ def _component_parent_map(document: Any, components: list[Any]) -> dict[str, str
                 parents[child_ref] = ref
     return parents
 
-
 @dataclass(frozen=True)
 class ReachableFinding(_Record):
     component: str
@@ -739,13 +700,11 @@ class ReachableFinding(_Record):
     scope: str
     path: tuple[str, ...]
 
-
 @dataclass(frozen=True)
 class ReachabilityReport(_Record):
     reachable: tuple[ReachableFinding, ...]
     unreachable: tuple[ReachableFinding, ...]
     missing_components: tuple[str, ...]
-
 
 def analyze_reachability(
     document: Any,
@@ -824,10 +783,10 @@ def analyze_reachability(
         missing_components=tuple(sorted(missing)),
     )
 
-
 def reachable_vulnerabilities(document: Any, findings: Any = (), **kwargs: Any) -> tuple[ReachableFinding, ...]:
     """Only the findings reachable through an SBOM dependency path."""
     return analyze_reachability(document, findings, **kwargs).reachable
+
 
 
 # ---------------------------------------------------------------------------
@@ -840,7 +799,6 @@ class ScopeDecision(_Record):
     scope: str
     evidence: str
     confidence: str
-
 
 _SCOPE_WORDS = {
     "production": "production",
@@ -859,7 +817,6 @@ _SCOPE_WORDS = {
     "system": "build",
     "builddependencies": "build",
 }
-
 
 def classify_scope(component: Any) -> ScopeDecision:
     """Classify a dependency scope from declared evidence only.
@@ -901,7 +858,6 @@ def classify_scope(component: Any) -> ScopeDecision:
             return ScopeDecision(ref, nested.scope, f"extra:{nested.evidence}", nested.confidence)
     return ScopeDecision(ref, "unknown", "", "unknown")
 
-
 def scope_report(document: Any) -> dict[str, ScopeDecision]:
     """Classify every component of a document, keyed by component reference."""
     result: dict[str, ScopeDecision] = {}
@@ -909,6 +865,7 @@ def scope_report(document: Any) -> dict[str, ScopeDecision]:
         decision = classify_scope(component)
         result[decision.component or f"component[{index}]"] = decision
     return result
+
 
 
 # ---------------------------------------------------------------------------
@@ -943,7 +900,6 @@ def version_range_key(value: Any) -> str:
         return f"={raw}"
     return "any"
 
-
 @dataclass(frozen=True)
 class FindingGroup(_Record):
     fingerprint: str
@@ -955,7 +911,6 @@ class FindingGroup(_Record):
     members: tuple[Any, ...]
     raw_refs: tuple[str, ...]
     severities: tuple[str, ...]
-
 
 def group_findings(findings: Any, *, include_singles: bool = False) -> tuple[FindingGroup, ...]:
     """Group duplicates without merging away their original records.
@@ -997,6 +952,7 @@ def group_findings(findings: Any, *, include_singles: bool = False) -> tuple[Fin
     return tuple(sorted(groups, key=lambda group: (-group.count, group.fingerprint)))
 
 
+
 # ---------------------------------------------------------------------------
 # G-0624 -- triage queue with justification and decision history
 
@@ -1010,7 +966,6 @@ class TriageDecision(_Record):
     at: str
     note: str
 
-
 @dataclass(frozen=True)
 class QueueItem(_Record):
     finding_id: str
@@ -1018,7 +973,6 @@ class QueueItem(_Record):
     enqueued_at: str
     priority: str
     decisions: tuple[TriageDecision, ...]
-
 
 def _stamp(value: Any = None) -> str:
     """Validate an ISO timestamp and return it in a stable ISO form."""
@@ -1028,7 +982,6 @@ def _stamp(value: Any = None) -> str:
     if moment is None:
         raise VulnLifecycleError("timestamp is not a valid ISO value")
     return moment.isoformat()
-
 
 class TriageQueue:
     """In-memory queue; decisions append to a per-finding audit history."""
@@ -1115,6 +1068,7 @@ class TriageQueue:
         return len(self._items)
 
 
+
 # ---------------------------------------------------------------------------
 # G-0625 / G-0626 -- temporary exceptions and case-review flags
 
@@ -1139,7 +1093,6 @@ class TemporaryException(_Record):
         if expires is None:
             return None
         return (expires - _day(_reference(reference))).days
-
 
 class ExceptionRegistry:
     """Temporary exceptions kept in memory; no owner is ever contacted."""
@@ -1222,7 +1175,6 @@ class ExceptionRegistry:
     def __len__(self) -> int:
         return sum(len(values) for values in self._items.values())
 
-
 @dataclass(frozen=True)
 class ReviewFlag(_Record):
     finding_id: str
@@ -1232,12 +1184,12 @@ class ReviewFlag(_Record):
     expires_on: str
     days_overdue: int
 
-
 def flags_for_case_review(
     registry: ExceptionRegistry, finding_ids: Iterable[str], reference: Any = None
 ) -> tuple[ReviewFlag, ...]:
     """Expired-exception markers for the findings shown in a case review."""
     return registry.flags(reference, finding_ids=finding_ids)
+
 
 
 # ---------------------------------------------------------------------------
@@ -1258,7 +1210,6 @@ def vulnerability_age(first_seen: Any, *, reference: Any = None) -> int | None:
         return None
     return (today - start).days
 
-
 def _age_bucket(days: int) -> str:
     if days <= 30:
         return "0-30d"
@@ -1270,14 +1221,12 @@ def _age_bucket(days: int) -> str:
         return "181-364d"
     return "365d+"
 
-
 @dataclass(frozen=True)
 class AgeEntry(_Record):
     finding_id: str
     first_seen: str
     age_days: int | None
     bucket: str
-
 
 def age_report(findings: Any, *, reference: Any = None) -> tuple[AgeEntry, ...]:
     """Age every finding that carries a documented first observation."""
@@ -1297,17 +1246,20 @@ def age_report(findings: Any, *, reference: Any = None) -> tuple[AgeEntry, ...]:
     return tuple(sorted(result, key=lambda entry: (-(entry.age_days or 0), entry.finding_id)))
 
 
+
 # ---------------------------------------------------------------------------
 # G-0628 -- time between detection, acceptance, fix and verification
 
 
 TIMELINE_STAGES = ("detected", "accepted", "fixed", "verified")
+
 _STAGE_ALIASES = {
     "detected": ("detected", "detected_at", "detection", "first_seen", "discovered_at"),
     "accepted": ("accepted", "accepted_at", "acceptance", "triaged_at"),
     "fixed": ("fixed", "fixed_at", "fix_applied", "remediated_at"),
     "verified": ("verified", "verified_at", "verification", "closed_at"),
 }
+
 _DURATION_PAIRS = (
     ("detection_to_acceptance", "detected", "accepted"),
     ("acceptance_to_fix", "accepted", "fixed"),
@@ -1315,14 +1267,12 @@ _DURATION_PAIRS = (
     ("detection_to_verification", "detected", "verified"),
 )
 
-
 @dataclass(frozen=True)
 class Timeline(_Record):
     finding_id: str
     stages: dict[str, str]
     durations: dict[str, int | None]
     warnings: tuple[str, ...]
-
 
 def lifecycle_timeline(record: Any) -> Timeline:
     """Measure intervals from timestamps present in an imported record.
@@ -1356,7 +1306,6 @@ def lifecycle_timeline(record: Any) -> Timeline:
             durations[name] = delta
     return Timeline(identifier, stages, durations, tuple(sorted(warnings)))
 
-
 def summarize_timelines(timelines: Any) -> dict[str, dict[str, int | None]]:
     """Median/min/max per interval over timelines that have a measurement."""
     result: dict[str, dict[str, int | None]] = {}
@@ -1375,6 +1324,7 @@ def summarize_timelines(timelines: Any) -> dict[str, dict[str, int | None]]:
     return result
 
 
+
 # ---------------------------------------------------------------------------
 # G-0629 -- recurring vulnerabilities by package and product family
 
@@ -1388,7 +1338,6 @@ class RecurringEntry(_Record):
     assets: tuple[str, ...]
     first_seen: str
     last_seen: str
-
 
 def recurring_report(
     findings: Any, *, families: Mapping[str, str] | None = None, min_occurrences: int = 2
@@ -1429,6 +1378,7 @@ def recurring_report(
     return tuple(sorted(entries, key=lambda entry: (-entry.occurrences, entry.package, entry.family)))
 
 
+
 # ---------------------------------------------------------------------------
 # G-0630 -- findings that reappear after a version change
 
@@ -1442,7 +1392,6 @@ class VersionObservation(_Record):
     observed_on: str
     status: str
 
-
 @dataclass(frozen=True)
 class Reappearance(_Record):
     finding_id: str
@@ -1455,10 +1404,9 @@ class Reappearance(_Record):
     absent_on: str
     reappeared_on: str
 
-
 _PRESENT_STATES = frozenset({"open", "present", "found", "detected", "active", "reopened"})
-_ABSENT_STATES = frozenset({"absent", "fixed", "resolved", "closed", "not_found", "verified"})
 
+_ABSENT_STATES = frozenset({"absent", "fixed", "resolved", "closed", "not_found", "verified"})
 
 def _observation(record: Any) -> VersionObservation:
     status = _norm(_field(record, "status", "state"))
@@ -1472,7 +1420,6 @@ def _observation(record: Any) -> VersionObservation:
         observed_on=_text(_field(record, "observed_on", "detected_at", "first_seen", "at")),
         status=status,
     )
-
 
 def reappearing_findings(
     observations: Any, *, require_version_change: bool = True
@@ -1524,6 +1471,7 @@ def reappearing_findings(
     ))
 
 
+
 # ---------------------------------------------------------------------------
 # G-0631 -- compare two scanner runs and explain state changes
 
@@ -1536,7 +1484,6 @@ class StateChange(_Record):
     before: dict[str, Any]
     after: dict[str, Any]
 
-
 @dataclass(frozen=True)
 class ScanComparison(_Record):
     previous_count: int
@@ -1546,7 +1493,6 @@ class ScanComparison(_Record):
     changes: tuple[StateChange, ...]
     unchanged: tuple[str, ...]
 
-
 def _scan_key(record: Any) -> tuple[str, str, str, str]:
     return (
         _norm(_field(record, "tool", "scanner")),
@@ -1555,7 +1501,6 @@ def _scan_key(record: Any) -> tuple[str, str, str, str]:
         _norm(_field(record, "component", "package", "purl")),
     )
 
-
 def _scan_value(record: Any) -> dict[str, Any]:
     if isinstance(record, _Record):
         return record.as_dict()
@@ -1563,14 +1508,12 @@ def _scan_value(record: Any) -> dict[str, Any]:
         return copy.deepcopy(dict(record))
     return {"value": _text(record, MAX_DETAIL)}
 
-
 def _scan_brief(record: Any) -> dict[str, Any]:
     value = _scan_value(record)
     return {
         name: value.get(name, "")
         for name in ("tool", "id", "severity", "target", "component", "version", "evidence", "advisory", "cve")
     }
-
 
 def compare_scans(previous: Any, current: Any) -> ScanComparison:
     """Explain how findings differ between two runs, field by field.
@@ -1618,6 +1561,7 @@ def compare_scans(previous: Any, current: Any) -> ScanComparison:
     return ScanComparison(len(old), len(new), tuple(added), tuple(removed), tuple(changes), tuple(unchanged))
 
 
+
 # ---------------------------------------------------------------------------
 # G-0632 -- scanner coverage gaps for inventoried assets
 
@@ -1629,7 +1573,6 @@ class CoverageGap(_Record):
     last_seen: str
     tool: str
 
-
 def _asset_variants(value: Any) -> set[str]:
     raw = _norm(_field(value, "id", "asset_id", "name", "host", "target", "asset"))
     if not raw:
@@ -1640,7 +1583,6 @@ def _asset_variants(value: Any) -> set[str]:
     variants.add(unqualified.rstrip("/"))
     variants.add(re.sub(r":\d+$", "", unqualified.rstrip("/")))
     return {item for item in variants if item}
-
 
 def coverage_report(
     inventory: Any,
@@ -1694,10 +1636,10 @@ def coverage_report(
         "gaps": tuple(gaps),
     }
 
-
 def coverage_gaps(inventory: Any, **kwargs: Any) -> tuple[CoverageGap, ...]:
     """Only the assets without scanner coverage (and optionally stale ones)."""
     return coverage_report(inventory, **kwargs)["gaps"]
+
 
 
 # ---------------------------------------------------------------------------
@@ -1713,7 +1655,6 @@ class ScannerRun(_Record):
     finding_count: int
     source: str
     run_id: str
-
 
 def _sanitize_config(value: Any, depth: int = 0) -> Any:
     """Copy configuration without authentication material or live objects."""
@@ -1734,7 +1675,6 @@ def _sanitize_config(value: Any, depth: int = 0) -> Any:
     if isinstance(value, str):
         return _SECRET_TEXT.sub("[REDACTED]", _text(value, MAX_DETAIL))
     return ""
-
 
 class ImportLedger:
     """In-memory record of each import's scanner version and safe config."""
@@ -1793,10 +1733,10 @@ class ImportLedger:
     def __len__(self) -> int:
         return len(self._runs)
 
-
 def record_import(ledger: ImportLedger, **kwargs: Any) -> ScannerRun:
     """Convenience wrapper around :meth:`ImportLedger.record`."""
     return ledger.record(**kwargs)
+
 
 
 # ---------------------------------------------------------------------------
@@ -1804,7 +1744,6 @@ def record_import(ledger: ImportLedger, **kwargs: Any) -> ScannerRun:
 
 
 ECOSYSTEMS = ("npm", "pypi", "maven", "go", "cargo", "gem", "nuget")
-
 
 @dataclass(frozen=True)
 class DependencyRecord(_Record):
@@ -1815,7 +1754,6 @@ class DependencyRecord(_Record):
     parent: str
     asset: str
     raw_ref: str
-
 
 def _depend(
     rows: list[DependencyRecord], *, ecosystem: str, name: Any, version: Any = "",
@@ -1834,12 +1772,10 @@ def _depend(
         )
     )
 
-
 def _npm_scope(meta: Any) -> str:
     if isinstance(meta, Mapping) and (meta.get("dev") is True or meta.get("devDependencies")):
         return "development"
     return "production"
-
 
 def import_npm_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
     """Read ``package-lock.json`` or ``npm ls --json`` without running npm."""
@@ -1882,7 +1818,6 @@ def import_npm_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRe
                     asset=asset, raw_ref="npm:list")
     return tuple(rows)
 
-
 def import_pypi_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
     """Read ``pip list --format=json`` or ``pipdeptree --json`` output."""
     rows: list[DependencyRecord] = []
@@ -1903,12 +1838,11 @@ def import_pypi_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyR
                     parent=name, asset=asset, raw_ref=f"pypi:dependency[{name}]")
     return tuple(rows)
 
-
 _MAVEN_COORD = re.compile(
     r"([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+)(?::([A-Za-z0-9_.-]+))?"
 )
-_MAVEN_SCOPES = {"test": "test", "provided": "build", "system": "build", "runtime": "production", "compile": "production"}
 
+_MAVEN_SCOPES = {"test": "test", "provided": "build", "system": "build", "runtime": "production", "compile": "production"}
 
 def import_maven_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
     """Read ``dependency:tree`` text (or structured JSON) offline."""
@@ -1951,7 +1885,6 @@ def import_maven_dependencies(data: Any, *, asset: str = "") -> tuple[Dependency
             walk(_field(item, "children", "dependencies", default=[]), full)
     walk(data, "")
     return tuple(rows)
-
 
 def import_go_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
     """Read ``go list -m -json`` objects or ``go.mod`` require lines."""
@@ -2000,7 +1933,6 @@ def import_go_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRec
                 scope="production", asset=asset, raw_ref=_text(item.get("Dir"), MAX_DETAIL) or "go:module")
     return tuple(rows)
 
-
 def import_cargo_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
     """Read ``Cargo.lock`` text or ``cargo metadata`` JSON packages/resolve."""
     rows: list[DependencyRecord] = []
@@ -2041,7 +1973,6 @@ def import_cargo_dependencies(data: Any, *, asset: str = "") -> tuple[Dependency
                 parent=parents.get(identifier, ""), asset=asset, raw_ref="cargo:package")
     return tuple(rows)
 
-
 def import_gem_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
     """Read the ``GEM``/``specs`` section of a ``Gemfile.lock`` or JSON rows."""
     rows: list[DependencyRecord] = []
@@ -2067,7 +1998,6 @@ def import_gem_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRe
                     version=_field(item, "version"), asset=asset, raw_ref="gem:package")
     return tuple(rows)
 
-
 def import_nuget_dependencies(data: Any, *, asset: str = "") -> tuple[DependencyRecord, ...]:
     """Read ``packages.lock.json`` dependency maps."""
     rows: list[DependencyRecord] = []
@@ -2090,7 +2020,6 @@ def import_nuget_dependencies(data: Any, *, asset: str = "") -> tuple[Dependency
             _depend(rows, ecosystem="nuget", name=name, version=_field(meta, "resolved", "requested"),
                     scope=scope, asset=asset, raw_ref=f"nuget:{_text(framework)}[{name}]")
     return tuple(rows)
-
 
 def _detect_ecosystem(data: Any) -> str:
     if isinstance(data, str):
@@ -2142,7 +2071,6 @@ def _detect_ecosystem(data: Any) -> str:
         return "pypi"
     raise VulnLifecycleError("cannot detect the dependency analysis format")
 
-
 _IMPORTERS = {
     "npm": import_npm_dependencies,
     "pypi": import_pypi_dependencies,
@@ -2152,7 +2080,6 @@ _IMPORTERS = {
     "gem": import_gem_dependencies,
     "nuget": import_nuget_dependencies,
 }
-
 
 def import_dependency_analysis(
     data: Any, *, ecosystem: str = "auto", asset: str = ""
@@ -2169,3 +2096,1221 @@ def import_dependency_analysis(
     if resolved not in ECOSYSTEMS:
         raise VulnLifecycleError(f"unsupported dependency ecosystem: {ecosystem!r}")
     return _IMPORTERS[resolved](data, asset=asset)
+
+MAX_TEXT_CHARS = 2_000
+
+VEX_STATUSES = ("affected", "not_affected", "fixed", "under_investigation")
+
+VEX_JUSTIFICATIONS = (
+    "component_not_present",
+    "vulnerable_code_not_present",
+    "vulnerable_code_not_in_execute_path",
+    "vulnerable_code_cannot_be_controlled_by_adversary",
+    "inline_mitigations_already_exist",
+)
+
+MATCH_METHODS = ("purl", "cpe", "exact", "heuristic")
+
+CONFIRMED_METHODS = frozenset({"purl", "exact"})
+
+PATCH_STATUSES = ("installed", "pending", "missing", "not_applicable")
+
+CRITICALITIES = ("critical", "high", "medium", "low", "info")
+
+ENVIRONMENTS = ("production", "staging", "development", "test")
+
+VERSION_TYPES = ("SEMVER", "ECOSYSTEM", "GIT")
+
+_CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+
+_GHSA_RE = re.compile(r"^GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}$", re.IGNORECASE)
+
+_VERSION_RE = re.compile(
+    r"^v?(?P<release>\d+(?:\.\d+)*)"
+    r"(?:[-.]?(?P<pre>dev|alpha|beta|pre|rc|a|b|c)[-.]?(?P<pre_n>\d+)?)?$",
+    re.IGNORECASE,
+)
+
+_PRE_RANK = {"dev": -5, "alpha": -4, "a": -4, "beta": -3, "b": -3,
+             "pre": -2, "rc": -1, "c": -1}
+
+def _fail(message: str, field_name: str | None = None) -> None:
+    raise ValidationError(message, field=field_name)
+
+def _text__w3_13c(value: Any, label: str, *, required: bool = True) -> str:
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str):
+        _fail(f"{label} must be a string", label)
+    cleaned = value.strip()
+    if required and not cleaned:
+        _fail(f"{label} must not be empty", label)
+    if len(cleaned) > MAX_TEXT_CHARS:
+        _fail(f"{label} exceeds {MAX_TEXT_CHARS} characters", label)
+    return cleaned
+
+def _mapping(value: Any, label: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        _fail(f"{label} must be a mapping", label)
+    return value
+
+def _sequence(value: Any, label: str) -> Sequence[Any]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        _fail(f"{label} must be a list", label)
+    if len(value) > MAX_ITEMS:
+        _fail(f"{label} has too many items (limit {MAX_ITEMS})", label)
+    return value
+
+def _enum(value: Any, allowed: Sequence[str], label: str) -> str:
+    name = _text__w3_13c(value, label)
+    if name not in allowed:
+        _fail(f"{label} must be one of {', '.join(allowed)}", label)
+    return name
+
+
+
+# ---------------------------------------------------------------------------
+# Version handling (G-0636, G-0639, G-0642, G-0650)
+# ---------------------------------------------------------------------------
+
+
+class Version(NamedTuple):
+    """A comparable, PEP-440-lite version: release tuple and pre-release rank."""
+
+    release: tuple[int, ...]
+    pre_rank: int
+    pre_number: int
+
+def parse_version(value: Any) -> Version | None:
+    """Parse a dotted version, or return ``None`` when it cannot be compared.
+
+    Leading ``v``, omitted trailing zeros and common pre-release suffixes
+    (``dev``, ``alpha``/``a``, ``beta``/``b``, ``pre``, ``rc``/``c``) are
+    understood.  An unparseable value is *not* an error here: callers use
+    ``None`` to decide that a match is ambiguous rather than inventing an
+    ordering.
+    """
+    if not isinstance(value, str):
+        return None
+    match = _VERSION_RE.match(value.strip())
+    if not match:
+        return None
+    release = tuple(int(part) for part in match.group("release").split("."))
+    pre = match.group("pre")
+    if pre:
+        rank = _PRE_RANK[pre.lower()]
+        number = int(match.group("pre_n") or 0)
+    else:
+        rank, number = 0, 0
+    return Version(release, rank, number)
+
+def _key(version: Version, width: int) -> tuple[Any, ...]:
+    release = version.release + (0,) * (width - len(version.release))
+    return (release, version.pre_rank, version.pre_number)
+
+def compare_versions(left: Any, right: Any) -> int | None:
+    """Return -1/0/1, or ``None`` if either version cannot be parsed."""
+    a, b = parse_version(left), parse_version(right)
+    if a is None or b is None:
+        return None
+    width = max(len(a.release), len(b.release))
+    ka, kb = _key(a, width), _key(b, width)
+    return (ka > kb) - (ka < kb)
+
+def _intervals(ranges: Sequence[Any]) -> list[tuple[str | None, str | None, bool]]:
+    """Turn OSV range events into ``(start, end, end_inclusive)`` intervals.
+
+    ``fixed`` ends are exclusive; ``last_affected`` ends are inclusive.  An
+    interval with an open end is represented by ``end=None``.
+    """
+    result: list[tuple[str | None, str | None, bool]] = []
+    for raw in ranges:
+        entry = _mapping(raw, "range")
+        rtype = entry.get("type")
+        if rtype not in VERSION_TYPES:
+            _fail(f"unsupported range type: {rtype!r}", "type")
+        if rtype == "GIT":
+            # Commit hashes have no meaningful ordering here.
+            result.append((None, None, False))
+            continue
+        start: str | None = None
+        produced = 0
+        for event in _sequence(entry.get("events", []), "range.events"):
+            ev = _mapping(event, "event")
+            keys = [k for k in ("introduced", "fixed", "last_affected", "limit")
+                    if k in ev]
+            if len(keys) != 1:
+                _fail("each range event must have exactly one of "
+                      "introduced/fixed/last_affected/limit", "events")
+            key = keys[0]
+            value = _text__w3_13c(ev[key], key) if key != "limit" else str(ev[key])
+            if key == "introduced":
+                if start is not None:
+                    result.append((start, None, False))
+                    produced += 1
+                start = value
+            elif key in ("fixed", "last_affected"):
+                result.append((start if start is not None else "0", value,
+                               key == "last_affected"))
+                produced += 1
+                start = None
+        if start is not None:
+            result.append((start, None, False))
+        elif produced == 0:
+            # No boundary events: the whole version space is affected.
+            result.append(("0", None, False))
+    return result
+
+def validate_affected_range(raw: Any) -> dict[str, Any]:
+    """Validate one OSV ``affected`` entry and return its normalised form.
+
+    Checks the package identifier (non-empty ecosystem and name) and the
+    affected range: event names/order and, when both ends are parseable, that
+    ``fixed``/``last_affected`` does not precede ``introduced``.
+    """
+    entry = _mapping(raw, "affected")
+    package = _mapping(entry.get("package", {}), "affected.package")
+    result: dict[str, Any] = {
+        "ecosystem": _text__w3_13c(package.get("ecosystem"), "package.ecosystem"),
+        "name": _text__w3_13c(package.get("name"), "package.name"),
+        "purl": _text__w3_13c(package.get("purl"), "package.purl", required=False),
+        "ranges": [],
+        "versions": [],
+    }
+    raw_ranges = _sequence(entry.get("ranges", []), "affected.ranges")
+    for item in raw_ranges:
+        rng = _mapping(item, "range")
+        rtype = _enum(rng.get("type", "ECOSYSTEM"), VERSION_TYPES, "range.type")
+        events: list[dict[str, str]] = []
+        introduced: str | None = None
+        for event in _sequence(rng.get("events", []), "range.events"):
+            ev = _mapping(event, "event")
+            keys = [k for k in ("introduced", "fixed", "last_affected", "limit")
+                    if k in ev]
+            if len(keys) != 1:
+                _fail("each range event must have exactly one of "
+                      "introduced/fixed/last_affected/limit", "events")
+            key = keys[0]
+            value = _text__w3_13c(ev[key], key) if key != "limit" else str(ev[key])
+            events.append({key: value})
+            if key == "introduced":
+                introduced = value
+            elif key in ("fixed", "last_affected") and introduced is not None:
+                order = compare_versions(introduced, value)
+                if order == 1:
+                    _fail(f"{key} version {value!r} precedes introduced "
+                          f"version {introduced!r}", "events")
+        result["ranges"].append({"type": rtype, "events": events})
+    for version in _sequence(entry.get("versions", []), "affected.versions"):
+        result["versions"].append(_text__w3_13c(version, "version"))
+    return result
+
+def version_status(version: Any, ranges: Sequence[Any], versions: Sequence[Any] = ()) -> str:
+    """Classify ``version`` against OSV-style ranges/explicit versions.
+
+    Returns ``"affected"``, ``"not_affected"`` or ``"ambiguous"`` (G-0639).
+    A malformed observed version or a range boundary that cannot be ordered
+    yields ``ambiguous``; an absent parseable range yields ``not_affected``.
+    """
+    observed = parse_version(version)
+    explicit = {_text__w3_13c(v, "version") for v in _sequence(versions, "versions")}
+    if isinstance(version, str) and version.strip() in explicit:
+        return "affected"
+    if observed is None:
+        return "ambiguous"
+    intervals = _intervals(_sequence(ranges, "ranges"))
+    undecidable = False
+    for start, end, inclusive in intervals:
+        if start is None:
+            undecidable = True
+            continue
+        start_cmp = compare_versions(version, start)
+        if start_cmp is None:
+            undecidable = True
+            continue
+        if start_cmp < 0:
+            continue
+        if end is None:
+            return "affected"
+        end_cmp = compare_versions(version, end)
+        if end_cmp is None:
+            undecidable = True
+        elif end_cmp < 0 or (inclusive and end_cmp == 0):
+            return "affected"
+    return "ambiguous" if undecidable else "not_affected"
+
+def is_affected_version(version: Any, ranges: Sequence[Any], versions: Sequence[Any] = ()) -> bool:
+    """Convenience wrapper: only an explicit ``affected`` result is True."""
+    return version_status(version, ranges, versions) == "affected"
+
+
+
+# ---------------------------------------------------------------------------
+# Advisories (G-0635, G-0636, G-0637)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AffectedPackage:
+    """A validated package identifier plus its affected ranges and versions."""
+
+    ecosystem: str
+    name: str
+    purl: str
+    ranges: tuple[dict[str, Any], ...]
+    versions: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ecosystem": self.ecosystem,
+            "name": self.name,
+            "purl": self.purl,
+            "ranges": [dict(r) for r in self.ranges],
+            "versions": list(self.versions),
+        }
+
+@dataclass(frozen=True)
+class Advisory:
+    """A normalised advisory with its *native* identifier always preserved."""
+
+    source: str
+    source_id: str
+    cves: tuple[str, ...]
+    aliases: tuple[str, ...]
+    summary: str
+    affected: tuple[AffectedPackage, ...]
+
+    @property
+    def identifier(self) -> str:
+        """The CVE when one was supplied, otherwise the native source ID."""
+        return native_identifier(self)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source": self.source,
+            "source_id": self.source_id,
+            "cves": list(self.cves),
+            "aliases": list(self.aliases),
+            "summary": self.summary,
+            "identifier": self.identifier,
+            "affected": [a.to_dict() for a in self.affected],
+        }
+
+def _aliases(data: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    aliases: list[str] = []
+    cves: list[str] = []
+    for item in _sequence(data.get("aliases", []), "aliases"):
+        alias = _text__w3_13c(item, "alias")
+        if alias not in aliases:
+            aliases.append(alias)
+        if _CVE_RE.match(alias):
+            canonical = alias.upper()
+            if canonical not in cves:
+                cves.append(canonical)
+    return tuple(aliases), tuple(cves)
+
+def parse_ghsa(raw: Any) -> Advisory:
+    """Interpret a GHSA advisory and link any CVEs supplied in ``aliases``.
+
+    Accepts a mapping with ``ghsa_id``/``id``, optional ``aliases`` (CVEs are
+    extracted from it), ``summary`` and ``affected``.  A malformed GHSA ID is
+    rejected; a missing CVE alias is fine — the GHSA ID is kept as the native
+    identifier (G-0637).
+    """
+    data = _mapping(raw, "advisory")
+    ghsa_id = _text__w3_13c(data.get("ghsa_id") or data.get("id"), "ghsa_id")
+    if not _GHSA_RE.match(ghsa_id):
+        _fail("invalid GHSA identifier (expected GHSA-xxxx-xxxx-xxxx)", "ghsa_id")
+    aliases, cves = _aliases(data)
+    if "cve_id" in data and data["cve_id"]:
+        cve = _text__w3_13c(data["cve_id"], "cve_id")
+        if not _CVE_RE.match(cve):
+            _fail("invalid CVE identifier", "cve_id")
+        if cve.upper() not in cves:
+            cves += (cve.upper(),)
+        if cve not in aliases:
+            aliases += (cve,)
+    affected = tuple(
+        AffectedPackage(**validate_affected_range(item))
+        for item in _sequence(data.get("affected", []), "affected")
+    )
+    return Advisory(
+        source="ghsa",
+        source_id=ghsa_id.upper(),
+        cves=cves,
+        aliases=aliases,
+        summary=_text__w3_13c(data.get("summary", ""), "summary", required=False),
+        affected=affected,
+    )
+
+def import_osv(raw: Any) -> Advisory:
+    """Import an OSV record, validating package identifiers and ranges.
+
+    OSV's own ``id`` (``GHSA-*``, ``PYSEC-*``, ``RUSTSEC-*``, ...) is kept as
+    the native identifier even when CVE aliases are present (G-0637).
+    """
+    data = _mapping(raw, "osv")
+    osv_id = _text__w3_13c(data.get("id"), "id")
+    if not re.match(r"^[A-Za-z][A-Za-z0-9]+-\d{4,}-\d+$", osv_id):
+        _fail("invalid OSV identifier", "id")
+    aliases, cves = _aliases(data)
+    affected = tuple(
+        AffectedPackage(**validate_affected_range(item))
+        for item in _sequence(data.get("affected", []), "affected")
+    )
+    return Advisory(
+        source="osv",
+        source_id=osv_id,
+        cves=cves,
+        aliases=aliases,
+        summary=_text__w3_13c(data.get("summary", ""), "summary", required=False),
+        affected=affected,
+    )
+
+def native_identifier(advisory: Advisory | Mapping[str, Any]) -> str:
+    """Return the CVE if informed, else the source's own identifier (G-0637).
+
+    Accepts an :class:`Advisory` or a plain mapping; never fabricates an ID.
+    """
+    if isinstance(advisory, Advisory):
+        return advisory.cves[0] if advisory.cves else advisory.source_id
+    data = _mapping(advisory, "advisory")
+    cves = data.get("cves") or []
+    if isinstance(cves, Sequence) and not isinstance(cves, (str, bytes)):
+        for cve in cves:
+            if isinstance(cve, str) and _CVE_RE.match(cve):
+                return cve.upper()
+    native = data.get("source_id") or data.get("id") or data.get("ghsa_id")
+    return _text__w3_13c(native, "source_id")
+
+
+
+# ---------------------------------------------------------------------------
+# Matching and triage (G-0638, G-0639, G-0640)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ClassifiedMatch:
+    """A match separated into ``confirmed`` or ``candidate`` (G-0638)."""
+
+    identifier: str
+    method: str
+    confidence: float
+    classification: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "identifier": self.identifier,
+            "method": self.method,
+            "confidence": self.confidence,
+            "classification": self.classification,
+        }
+
+def classify_matches(matches: Iterable[Any]) -> list[ClassifiedMatch]:
+    """Separate confirmed matches from possible CPE/heuristic correspondences.
+
+    Package-URL and exact matches are confirmed; CPE and heuristic matches are
+    candidates regardless of a high score, because CPE wildcard expansion can
+    produce false positives.
+    """
+    result: list[ClassifiedMatch] = []
+    for raw in _sequence(list(matches), "matches"):
+        item = _mapping(raw, "match")
+        method = _enum(item.get("method"), MATCH_METHODS, "method")
+        confidence = item.get("confidence", 1.0)
+        if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+            _fail("confidence must be a number", "confidence")
+        if not 0.0 <= float(confidence) <= 1.0:
+            _fail("confidence must be between 0 and 1", "confidence")
+        classification = "confirmed" if method in CONFIRMED_METHODS else "candidate"
+        result.append(ClassifiedMatch(
+            identifier=_text__w3_13c(item.get("identifier") or item.get("id"), "identifier"),
+            method=method,
+            confidence=float(confidence),
+            classification=classification,
+        ))
+    return result
+
+@dataclass(frozen=True)
+class ManualReview:
+    """A mandatory manual review created for an ambiguous version match."""
+
+    identifier: str
+    version: str
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"identifier": self.identifier, "version": self.version,
+                "reason": self.reason}
+
+def needs_manual_review(
+    identifier: Any,
+    version: Any,
+    ranges: Sequence[Any] = (),
+    versions: Sequence[Any] = (),
+) -> ManualReview | None:
+    """Create a mandatory review when a version match is ambiguous (G-0639)."""
+    status = version_status(version, ranges, versions)
+    if status == "ambiguous":
+        return ManualReview(
+            identifier=_text__w3_13c(identifier, "identifier"),
+            version=_text__w3_13c(version, "version"),
+            reason="version range comparison was ambiguous; manual confirmation required",
+        )
+    return None
+
+def apply_filters(
+    findings: Iterable[Any],
+    *,
+    exposed_service: bool | None = None,
+    environment: str | None = None,
+    min_criticality: str | None = None,
+) -> list[dict[str, Any]]:
+    """Apply owner-declared exposure/environment/criticality filters (G-0640).
+
+    ``min_criticality`` keeps findings at or above the given rank, so
+    ``"high"`` keeps high and critical.  Unknown values are rejected rather
+    than silently widening a filter.
+    """
+    env = _enum(environment, ENVIRONMENTS, "environment") if environment else None
+    crit = (_enum(min_criticality, CRITICALITIES, "min_criticality")
+            if min_criticality else None)
+    # Higher number = more severe, so a minimum threshold keeps everything
+    # at or above it (critical=4 ... info=0).
+    rank = {name: len(CRITICALITIES) - 1 - i
+            for i, name in enumerate(CRITICALITIES)}
+    kept: list[dict[str, Any]] = []
+    for raw in findings:
+        item = _mapping(raw, "finding")
+        if exposed_service is not None:
+            flag = item.get("exposed_service", False)
+            if not isinstance(flag, bool) or flag != exposed_service:
+                continue
+        if env is not None and item.get("environment") != env:
+            continue
+        if crit is not None:
+            value = item.get("criticality", "info")
+            if value not in rank or rank[value] < rank[crit]:
+                continue
+        kept.append(dict(item))
+    return kept
+
+
+
+# ---------------------------------------------------------------------------
+# Remediation (G-0641, G-0642, G-0643)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BreakingRisk:
+    """Whether a fix crosses a major-version boundary (G-0642)."""
+
+    level: str
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"level": self.level, "reason": self.reason}
+
+def breaking_change_risk(current: Any, fixed: Any) -> BreakingRisk:
+    """Flag fixes that jump a major version (or 0.x minor) as breaking risk."""
+    a, b = parse_version(current), parse_version(fixed)
+    if a is None or b is None:
+        return BreakingRisk("unknown", "one or both versions cannot be compared")
+    if b.release[0] != a.release[0]:
+        return BreakingRisk("high", "major version change")
+    if a.release[0] == 0 and len(b.release) > 1 and len(a.release) > 1 \
+            and b.release[1] != a.release[1]:
+        return BreakingRisk("high", "breaking minor version change in 0.x")
+    if compare_versions(fixed, current) == -1:
+        return BreakingRisk("high", "target version is older than installed version")
+    return BreakingRisk("low", "no major version change")
+
+@dataclass(frozen=True)
+class RemediationGroup:
+    """Findings consolidated into one update that fixes all of them (G-0641)."""
+
+    update_id: str
+    target_version: str
+    current_version: str
+    finding_ids: tuple[str, ...]
+    breaking: BreakingRisk
+
+    @property
+    def count(self) -> int:
+        return len(self.finding_ids)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "update_id": self.update_id,
+            "target_version": self.target_version,
+            "current_version": self.current_version,
+            "finding_ids": list(self.finding_ids),
+            "count": self.count,
+            "breaking": self.breaking.to_dict(),
+        }
+
+def remediation_plan(findings: Iterable[Any], fixes: Mapping[str, Any]) -> list[RemediationGroup]:
+    """Group findings by the single update that resolves them (G-0641).
+
+    ``fixes`` maps a finding id (or ``"default"``) to an update description
+    with ``update_id`` and ``target_version``.  Findings sharing an update are
+    consolidated so the operator applies it once; every group carries the
+    major-version breaking risk (G-0642).
+    """
+    groups: dict[str, dict[str, Any]] = {}
+    for raw in _sequence(list(findings), "findings"):
+        item = _mapping(raw, "finding")
+        finding_id = _text__w3_13c(item.get("id"), "finding.id")
+        fix = _mapping(fixes.get(finding_id, fixes.get("default", {})), "fix")
+        update_id = _text__w3_13c(fix.get("update_id"), "fix.update_id")
+        target = _text__w3_13c(fix.get("target_version"), "fix.target_version")
+        current = _text__w3_13c(item.get("version", fix.get("current_version", "unknown")),
+                        "finding.version")
+        group = groups.setdefault(update_id, {
+            "target_version": target,
+            "current_version": current,
+            "finding_ids": [],
+        })
+        group["finding_ids"].append(finding_id)
+    plan: list[RemediationGroup] = []
+    for update_id, group in groups.items():
+        plan.append(RemediationGroup(
+            update_id=update_id,
+            target_version=group["target_version"],
+            current_version=group["current_version"],
+            finding_ids=tuple(dict.fromkeys(group["finding_ids"])),
+            breaking=breaking_change_risk(group["current_version"], group["target_version"]),
+        ))
+    return plan
+
+@dataclass(frozen=True)
+class RegressionTest:
+    """A regression test recorded after a fix, with attached evidence (G-0643)."""
+
+    finding_id: str
+    test_name: str
+    result: str
+    evidence: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"finding_id": self.finding_id, "test_name": self.test_name,
+                "result": self.result, "evidence": self.evidence}
+
+def record_regression_test(
+    finding_id: Any,
+    test_name: Any,
+    result: Any,
+    evidence: Any,
+) -> RegressionTest:
+    """Register a post-fix regression test; evidence is mandatory."""
+    return RegressionTest(
+        finding_id=_text__w3_13c(finding_id, "finding_id"),
+        test_name=_text__w3_13c(test_name, "test_name"),
+        result=_enum(result, ("pass", "fail", "skipped"), "result"),
+        evidence=_text__w3_13c(evidence, "evidence"),
+    )
+
+
+
+# ---------------------------------------------------------------------------
+# Patch management (G-0644, G-0645, G-0646)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PatchStatus:
+    """Patch state of one package on one operating system (G-0644)."""
+
+    package: str
+    os: str
+    status: str
+    version: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"package": self.package, "os": self.os,
+                "status": self.status, "version": self.version}
+
+def import_patch_status(data: Any) -> list[PatchStatus]:
+    """Import patch-management status by package and operating system.
+
+    Accepts a JSON string/bytes or a list of mappings.  Only the four allow-
+    listed fields are read; every other key (including anything resembling
+    credentials) is ignored.
+    """
+    if isinstance(data, (str, bytes, bytearray)):
+        try:
+            data = json.loads(data)
+        except (ValueError, UnicodeDecodeError) as exc:
+            _fail(f"invalid patch-status JSON: {exc}", "data")
+    if isinstance(data, Mapping):
+        records = data.get("patches", data.get("records", []))
+    else:
+        records = data
+    result: list[PatchStatus] = []
+    for raw in _sequence(records, "patches"):
+        item = _mapping(raw, "patch")
+        result.append(PatchStatus(
+            package=_text__w3_13c(item.get("package"), "package"),
+            os=_text__w3_13c(item.get("os"), "os"),
+            status=_enum(item.get("status"), PATCH_STATUSES, "status"),
+            version=_text__w3_13c(item.get("version", ""), "version", required=False),
+        ))
+    return result
+
+@dataclass(frozen=True)
+class BaselineReport:
+    """Compliance of a technical group against its patch baseline (G-0645)."""
+
+    group: str
+    compliant: tuple[str, ...]
+    drifted: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"group": self.group, "compliant": list(self.compliant),
+                "drifted": list(self.drifted)}
+
+def compare_patch_baseline(
+    current: Iterable[PatchStatus | Mapping[str, Any]],
+    baseline: Mapping[str, Any],
+    groups: Mapping[str, Iterable[str]],
+) -> list[BaselineReport]:
+    """Compare installed patch status with the administrator's baseline.
+
+    ``baseline`` maps a package key ``"package|os"`` (or a package name) to the
+    expected status; ``groups`` maps a group label to its package names.  A
+    missing package or a status other than the expected one is drift.
+    """
+    expected = dict(_mapping(baseline, "baseline"))
+    statuses: dict[str, str] = {}
+    for raw in current:
+        item = raw.to_dict() if isinstance(raw, PatchStatus) else dict(_mapping(raw, "patch"))
+        key = f"{item.get('package')}|{item.get('os')}"
+        statuses[key] = str(item.get("status"))
+        statuses[str(item.get("package"))] = str(item.get("status"))
+    reports: list[BaselineReport] = []
+    for group, packages in _mapping(groups, "groups").items():
+        compliant: list[str] = []
+        drifted: list[str] = []
+        for package in _sequence(list(packages), f"groups.{group}"):
+            name = _text__w3_13c(package, "package")
+            want = expected.get(name) or expected.get(f"{name}|any")
+            if want is None:
+                continue
+            got = statuses.get(name)
+            if got == want:
+                compliant.append(name)
+            else:
+                drifted.append(name)
+        reports.append(BaselineReport(
+            group=_text__w3_13c(group, "group"),
+            compliant=tuple(compliant),
+            drifted=tuple(drifted),
+        ))
+    return reports
+
+def coverage_matrix(
+    findings: Iterable[Any],
+    environments: Iterable[str] = ENVIRONMENTS,
+) -> dict[str, Any]:
+    """Build a vulnerability-by-environment coverage matrix (G-0646)."""
+    env_list = list(environments)
+    for env in env_list:
+        _enum(env, ENVIRONMENTS, "environment")
+    rows: dict[str, dict[str, int]] = {}
+    for raw in findings:
+        item = _mapping(raw, "finding")
+        identifier = _text__w3_13c(item.get("id") or item.get("cve"), "finding.id")
+        env = _enum(item.get("environment", "production"), ENVIRONMENTS,
+                    "finding.environment")
+        row = rows.setdefault(identifier, {name: 0 for name in env_list})
+        if env in row:
+            row[env] += 1
+    return {
+        "environments": env_list,
+        "rows": [
+            {"identifier": identifier, "counts": counts,
+             "covered": sum(1 for value in counts.values() if value > 0)}
+            for identifier, counts in rows.items()
+        ],
+    }
+
+
+
+# ---------------------------------------------------------------------------
+# Exceptions and false positives (G-0647, G-0648)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FalsePositive:
+    """A documented false positive with a reproduction rule and expiry (G-0647)."""
+
+    finding_id: str
+    reproduction_rule: str
+    rationale: str
+    decided_on: date
+    valid_until: date
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "finding_id": self.finding_id,
+            "reproduction_rule": self.reproduction_rule,
+            "rationale": self.rationale,
+            "decided_on": self.decided_on.isoformat(),
+            "valid_until": self.valid_until.isoformat(),
+        }
+
+def _iso_date(value: Any, label: str) -> date:
+    text = _text__w3_13c(value, label)
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        _fail(f"{label} must be an ISO date (YYYY-MM-DD)", label)
+
+def register_false_positive(raw: Any) -> FalsePositive:
+    """Register a false positive; reproduction rule and validity are required."""
+    data = _mapping(raw, "false_positive")
+    decided = _iso_date(data.get("decided_on"), "decided_on")
+    until = _iso_date(data.get("valid_until"), "valid_until")
+    if until <= decided:
+        _fail("valid_until must be later than decided_on", "valid_until")
+    return FalsePositive(
+        finding_id=_text__w3_13c(data.get("finding_id"), "finding_id"),
+        reproduction_rule=_text__w3_13c(data.get("reproduction_rule"), "reproduction_rule"),
+        rationale=_text__w3_13c(data.get("rationale"), "rationale"),
+        decided_on=decided,
+        valid_until=until,
+    )
+
+def is_valid(fp: FalsePositive, on_date: Any = None) -> bool:
+    """Whether a false-positive decision is still valid on ``on_date``."""
+    today = _iso_date(on_date, "on_date") if on_date is not None else date.today()
+    return fp.decided_on <= today <= fp.valid_until
+
+@dataclass(frozen=True)
+class ReopenedFinding:
+    """A finding reopened because new evidence contradicts its exception."""
+
+    finding_id: str
+    exception_finding_id: str
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"finding_id": self.finding_id,
+                "exception_finding_id": self.exception_finding_id,
+                "reason": self.reason}
+
+def reevaluate_exceptions(
+    findings: Iterable[Any],
+    exceptions: Iterable[FalsePositive | Mapping[str, Any]],
+    new_evidence: Mapping[str, Any],
+    *,
+    on_date: Any = None,
+) -> list[ReopenedFinding]:
+    """Reopen only findings whose new evidence contradicts the exception (G-0648).
+
+    ``new_evidence`` maps a finding id to a mapping with a boolean
+    ``contradicts_rule`` and a short ``detail``.  An exception that is expired
+    (as of ``on_date``, default today) or not contradicted is left alone;
+    unrelated findings are never reopened.
+    """
+    evidence = _mapping(new_evidence, "new_evidence")
+    exceptions_by_id: dict[str, FalsePositive] = {}
+    for raw in exceptions:
+        fp = raw if isinstance(raw, FalsePositive) else register_false_positive(raw)
+        exceptions_by_id[fp.finding_id] = fp
+    reopened: list[ReopenedFinding] = []
+    seen: set[str] = set()
+    for raw in findings:
+        item = _mapping(raw, "finding")
+        finding_id = _text__w3_13c(item.get("id"), "finding.id")
+        if finding_id in seen or finding_id not in evidence:
+            continue
+        seen.add(finding_id)
+        fp = exceptions_by_id.get(finding_id)
+        if fp is None or not is_valid(fp, on_date):
+            continue
+        proof = _mapping(evidence[finding_id], "evidence")
+        if proof.get("contradicts_rule") is True:
+            reopened.append(ReopenedFinding(
+                finding_id=finding_id,
+                exception_finding_id=fp.finding_id,
+                reason=_text__w3_13c(proof.get("detail", "new evidence contradicts the exception"),
+                             "detail"),
+            ))
+    return reopened
+
+
+
+# ---------------------------------------------------------------------------
+# Export (G-0649)
+# ---------------------------------------------------------------------------
+
+_STRING = {"type": "string"}
+
+_ARRAY_OF_STRINGS = {"type": "array", "items": _STRING}
+
+def validate_schema(document: Any, schema: Mapping[str, Any], path: str = "$") -> None:
+    """Validate a document against a small embedded JSON-Schema subset.
+
+    Supports ``type`` (``object``/``array``/``string``/``number``/``boolean``),
+    ``required``, ``properties``, ``enum`` and ``items``.  This keeps VEX/VDR
+    validation offline and dependency-free; the subset is sufficient for the
+    documents produced below.
+    """
+    kind = schema.get("type")
+    if kind == "object":
+        if not isinstance(document, Mapping):
+            _fail(f"{path} must be an object", path)
+        for key in schema.get("required", ()):
+            if key not in document:
+                _fail(f"{path}.{key} is required", key)
+        for key, sub in schema.get("properties", {}).items():
+            if key in document:
+                validate_schema(document[key], sub, f"{path}.{key}")
+    elif kind == "array":
+        if not isinstance(document, list):
+            _fail(f"{path} must be an array", path)
+        if len(document) > MAX_ITEMS:
+            _fail(f"{path} has too many items", path)
+        for index, value in enumerate(document):
+            validate_schema(value, schema.get("items", {}), f"{path}[{index}]")
+    elif kind == "string":
+        if not isinstance(document, str):
+            _fail(f"{path} must be a string", path)
+    elif kind == "number":
+        if isinstance(document, bool) or not isinstance(document, (int, float)):
+            _fail(f"{path} must be a number", path)
+    elif kind == "boolean":
+        if not isinstance(document, bool):
+            _fail(f"{path} must be a boolean", path)
+    if "enum" in schema and document not in schema["enum"]:
+        _fail(f"{path} must be one of {', '.join(map(str, schema['enum']))}", path)
+
+_VEX_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ("@context", "@id", "statement"),
+    "properties": {
+        "@context": _STRING,
+        "@id": _STRING,
+        "statement": {"type": "array", "items": {
+            "type": "object",
+            "required": ("vulnerability", "products", "status"),
+            "properties": {
+                "vulnerability": {"type": "object", "required": ("@id",),
+                                  "properties": {"@id": _STRING, "name": _STRING}},
+                "products": _ARRAY_OF_STRINGS,
+                "status": {"type": "string", "enum": VEX_STATUSES},
+                "justification": {"type": "string", "enum": VEX_JUSTIFICATIONS},
+                "statement": _STRING,
+            },
+        }},
+    },
+}
+
+_VDR_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ("bomFormat", "specVersion", "version", "vulnerabilities"),
+    "properties": {
+        "bomFormat": {"type": "string", "enum": ("CycloneDX",)},
+        "specVersion": _STRING,
+        "version": {"type": "number"},
+        "vulnerabilities": {"type": "array", "items": {
+            "type": "object",
+            "required": ("id", "analysis"),
+            "properties": {
+                "id": _STRING,
+                "source": _STRING,
+                "analysis": {"type": "object", "required": ("state",),
+                             "properties": {
+                                 "state": {"type": "string", "enum": (
+                                     "resolved", "resolved_with_pedigree",
+                                     "exploitable", "in_triage", "false_positive",
+                                     "not_affected")},
+                                 "justification": {"type": "string",
+                                                   "enum": VEX_JUSTIFICATIONS},
+                                 "detail": _STRING,
+                             }},
+                "affects": {"type": "array", "items": {"type": "object",
+                                                        "required": ("ref",),
+                                                        "properties": {"ref": _STRING}}},
+            },
+        }},
+    },
+}
+
+_VDR_STATES = {
+    "affected": "exploitable",
+    "not_affected": "not_affected",
+    "fixed": "resolved",
+    "under_investigation": "in_triage",
+}
+
+def export_vex(
+    decisions: Iterable[Any],
+    *,
+    document_id: Any = "urn:garbage:vex:local",
+    context: Any = "https://cyclonedx.org/schema/vex-1.1",
+) -> dict[str, Any]:
+    """Build and schema-validate a VEX document from local decisions (G-0649).
+
+    Each decision supplies ``vulnerability`` (an ID string or ``{"@id": ...}``),
+    ``status`` (one of :data:`VEX_STATUSES`), ``products`` and optionally a
+    ``justification``.  No data is transmitted; validation is local.
+    """
+    statements: list[dict[str, Any]] = []
+    for raw in _sequence(list(decisions), "decisions"):
+        item = _mapping(raw, "decision")
+        vuln = item.get("vulnerability")
+        if isinstance(vuln, Mapping):
+            vuln_id = _text__w3_13c(vuln.get("@id") or vuln.get("id"), "vulnerability")
+        else:
+            vuln_id = _text__w3_13c(vuln, "vulnerability")
+        statement: dict[str, Any] = {
+            "vulnerability": {"@id": vuln_id},
+            "products": [_text__w3_13c(p, "product") for p in
+                         _sequence(item.get("products", []), "products")],
+            "status": _enum(item.get("status"), VEX_STATUSES, "status"),
+        }
+        if "justification" in item and item["justification"]:
+            statement["justification"] = _enum(item["justification"],
+                                               VEX_JUSTIFICATIONS, "justification")
+        if "statement" in item:
+            statement["statement"] = _text__w3_13c(item["statement"], "statement", required=False)
+        statements.append(statement)
+    document = {
+        "@context": _text__w3_13c(context, "@context"),
+        "@id": _text__w3_13c(document_id, "@id"),
+        "statement": statements,
+    }
+    validate_schema(document, _VEX_SCHEMA)
+    return document
+
+def export_cdx_vdr(
+    decisions: Iterable[Any],
+    *,
+    spec_version: Any = "1.5",
+    document_version: int = 1,
+) -> dict[str, Any]:
+    """Build and schema-validate a CycloneDX VDR document (G-0649)."""
+    if not isinstance(document_version, int) or isinstance(document_version, bool):
+        _fail("document_version must be an integer", "document_version")
+    vulnerabilities: list[dict[str, Any]] = []
+    for raw in _sequence(list(decisions), "decisions"):
+        item = _mapping(raw, "decision")
+        status = _enum(item.get("status"), VEX_STATUSES, "status")
+        vuln = item.get("vulnerability")
+        vuln_id = (_text__w3_13c(vuln.get("@id") or vuln.get("id"), "vulnerability")
+                   if isinstance(vuln, Mapping) else _text__w3_13c(vuln, "vulnerability"))
+        analysis: dict[str, Any] = {"state": _VDR_STATES[status]}
+        if "justification" in item and item["justification"]:
+            analysis["justification"] = _enum(item["justification"],
+                                              VEX_JUSTIFICATIONS, "justification")
+        if "detail" in item:
+            analysis["detail"] = _text__w3_13c(item["detail"], "detail", required=False)
+        entry: dict[str, Any] = {"id": vuln_id, "analysis": analysis}
+        if "source" in item:
+            entry["source"] = _text__w3_13c(item["source"], "source", required=False)
+        if "products" in item:
+            entry["affects"] = [
+                {"ref": _text__w3_13c(ref, "ref")}
+                for ref in _sequence(item["products"], "products")
+            ]
+        vulnerabilities.append(entry)
+    document = {
+        "bomFormat": "CycloneDX",
+        "specVersion": _text__w3_13c(spec_version, "specVersion"),
+        "version": document_version,
+        "vulnerabilities": vulnerabilities,
+    }
+    validate_schema(document, _VDR_SCHEMA)
+    return document
+
+
+
+# ---------------------------------------------------------------------------
+# Fixtures (G-0650)
+# ---------------------------------------------------------------------------
+
+_FIXTURE_RANGE = [{"type": "SEMVER", "events": [
+    {"introduced": "0"}, {"fixed": "1.2.3"},
+]}]
+
+def build_fixtures() -> list[dict[str, Any]]:
+    """Return deterministic fixtures for affected/unaffected version checks.
+
+    Each fixture has a ``version``, ``ranges``, optional explicit ``versions``
+    and the ``expected`` result (``affected``, ``not_affected`` or
+    ``ambiguous``).  Boundaries are covered: introduced inclusive, fixed
+    exclusive, last_affected inclusive, explicit versions, pre-releases and
+    unparseable/ambiguous inputs.
+    """
+    return [
+        {"name": "before-introduced", "version": "1.1.9",
+         "ranges": [{"type": "SEMVER", "events": [
+             {"introduced": "1.2.0"}, {"fixed": "1.3.0"}]}],
+         "expected": "not_affected"},
+        {"name": "at-introduced", "version": "1.2.0",
+         "ranges": [{"type": "SEMVER", "events": [
+             {"introduced": "1.2.0"}, {"fixed": "1.3.0"}]}],
+         "expected": "affected"},
+        {"name": "before-fixed", "version": "1.2.2",
+         "ranges": _FIXTURE_RANGE, "expected": "affected"},
+        {"name": "at-fixed", "version": "1.2.3",
+         "ranges": _FIXTURE_RANGE, "expected": "not_affected"},
+        {"name": "after-fixed", "version": "1.3.0",
+         "ranges": _FIXTURE_RANGE, "expected": "not_affected"},
+        {"name": "at-last-affected", "version": "2.0.4",
+         "ranges": [{"type": "ECOSYSTEM", "events": [
+             {"introduced": "2.0.0"}, {"last_affected": "2.0.4"}]}],
+         "expected": "affected"},
+        {"name": "after-last-affected", "version": "2.0.5",
+         "ranges": [{"type": "ECOSYSTEM", "events": [
+             {"introduced": "2.0.0"}, {"last_affected": "2.0.4"}]}],
+         "expected": "not_affected"},
+        {"name": "explicit-version", "version": "3.1.0",
+         "ranges": [], "versions": ["3.0.9", "3.1.0"], "expected": "affected"},
+        {"name": "not-in-versions", "version": "3.1.1",
+         "ranges": [], "versions": ["3.1.0"], "expected": "not_affected"},
+        {"name": "prerelease-before-final", "version": "1.2.3-rc1",
+         "ranges": _FIXTURE_RANGE, "expected": "affected"},
+        {"name": "unparseable-version", "version": "not-a-version",
+         "ranges": _FIXTURE_RANGE, "expected": "ambiguous"},
+        {"name": "git-range", "version": "abc123",
+         "ranges": [{"type": "GIT", "events": [
+             {"introduced": "0"}]}], "expected": "ambiguous"},
+        {"name": "no-range", "version": "1.0.0",
+         "ranges": [], "expected": "not_affected"},
+    ]
+
+def validate_fixtures(fixtures: Sequence[Any] | None = None) -> dict[str, Any]:
+    """Run the fixtures through :func:`version_status` and report any mismatch."""
+    items = _sequence(list(build_fixtures() if fixtures is None else fixtures), "fixtures")
+    failures: list[dict[str, str]] = []
+    for raw in items:
+        fixture = _mapping(raw, "fixture")
+        name = _text__w3_13c(fixture.get("name"), "name")
+        expected = _enum(fixture.get("expected"),
+                         ("affected", "not_affected", "ambiguous"), "expected")
+        actual = version_status(
+            fixture.get("version"),
+            fixture.get("ranges", []),
+            fixture.get("versions", []),
+        )
+        if actual != expected:
+            failures.append({"name": name, "expected": expected, "actual": actual})
+    return {"total": len(items), "passed": len(items) - len(failures),
+            "failures": failures}
+
+__all__ = [
+    'VulnLifecycleError',
+    'BACKPORT_MARKERS',
+    'SCOPES',
+    'SEVERITY_ORDER',
+    'TIMELINE_STAGES',
+    'FixEvidence',
+    'FixEvidenceStore',
+    'classify_fix',
+    'detect_backports',
+    'record_fix_evidence',
+    'DependencyNode',
+    'DependencyEdge',
+    'DependencyMap',
+    'build_dependency_map',
+    'ReachableFinding',
+    'ReachabilityReport',
+    'analyze_reachability',
+    'reachable_vulnerabilities',
+    'ScopeDecision',
+    'classify_scope',
+    'scope_report',
+    'FindingGroup',
+    'version_range_key',
+    'group_findings',
+    'TriageDecision',
+    'QueueItem',
+    'TriageQueue',
+    'DECISIONS',
+    'TemporaryException',
+    'ExceptionRegistry',
+    'ReviewFlag',
+    'flags_for_case_review',
+    'vulnerability_age',
+    'AgeEntry',
+    'age_report',
+    'Timeline',
+    'lifecycle_timeline',
+    'summarize_timelines',
+    'RecurringEntry',
+    'recurring_report',
+    'VersionObservation',
+    'Reappearance',
+    'reappearing_findings',
+    'StateChange',
+    'ScanComparison',
+    'compare_scans',
+    'CoverageGap',
+    'coverage_report',
+    'coverage_gaps',
+    'ScannerRun',
+    'ImportLedger',
+    'record_import',
+    'DependencyRecord',
+    'ECOSYSTEMS',
+    'import_dependency_analysis',
+    'import_npm_dependencies',
+    'import_pypi_dependencies',
+    'import_maven_dependencies',
+    'import_go_dependencies',
+    'import_cargo_dependencies',
+    'import_gem_dependencies',
+    'import_nuget_dependencies',
+    'MAX_ITEMS',
+    'MAX_TEXT_CHARS',
+    'VEX_STATUSES',
+    'VEX_JUSTIFICATIONS',
+    'MATCH_METHODS',
+    'PATCH_STATUSES',
+    'CRITICALITIES',
+    'ENVIRONMENTS',
+    'VERSION_TYPES',
+    'Version',
+    'parse_version',
+    'compare_versions',
+    'is_affected_version',
+    'version_status',
+    'AffectedPackage',
+    'Advisory',
+    'parse_ghsa',
+    'import_osv',
+    'validate_affected_range',
+    'native_identifier',
+    'ClassifiedMatch',
+    'ManualReview',
+    'classify_matches',
+    'needs_manual_review',
+    'apply_filters',
+    'RemediationGroup',
+    'BreakingRisk',
+    'RegressionTest',
+    'remediation_plan',
+    'breaking_change_risk',
+    'record_regression_test',
+    'PatchStatus',
+    'BaselineReport',
+    'import_patch_status',
+    'compare_patch_baseline',
+    'coverage_matrix',
+    'FalsePositive',
+    'ReopenedFinding',
+    'register_false_positive',
+    'is_valid',
+    'reevaluate_exceptions',
+    'validate_schema',
+    'export_vex',
+    'export_cdx_vdr',
+    'build_fixtures',
+    'validate_fixtures',
+]
