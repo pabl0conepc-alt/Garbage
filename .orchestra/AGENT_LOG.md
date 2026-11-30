@@ -72,3 +72,5 @@
 | 002 | B | D10 | — | done — no regressions |
 | 002 | B | D01 | — | done — ambiguous names fixed |
 | 002 | B | D08 | — | done — citations synced |
+| 002 | B | D04 | — | done — count guards fixed |
+| 002 | C | R1-R5 | — | done — 3 PASS, 1 conditional fixed, 1 plan validated |

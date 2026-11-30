@@ -87,3 +87,10 @@
 - [02:12] D01 (ETAPA 002 debug) — ambiguous public names fixed; 26 tests OK.
 - [02:16] All 9 D05 bugs fixed by module owners; core Git suite green.
 - [02:17] D08 (ETAPA 002 debug) — conditional pass; 37 citations refreshed, progress/task boxes synced.
+- [09:58] D04 (ETAPA 002 debug) — doc/test-count guards fixed (4465/5, 306 routes).
+- [09:59] R1 (ETAPA 002 review) — PASS: architecture sound, 213 tests OK; citations refreshed.
+- [10:00] R5 (ETAPA 002 review) — Stage 003 plan validated; 4 corrections applied (counts, deps, UI test, contract).
+- [10:01] R2 (ETAPA 002 review) — PASS/COMPLIANT, 237 Git tests OK, no policy violations.
+- [10:03] R4 (ETAPA 002 review) — 4 doc defects fixed; 12 citations refreshed; awaiting measured suite count.
+- [10:06] R3 (ETAPA 002 review) — PASS; low peel-after-comment defect fixed in git_refs.
+- [10:07] ETAPA 002 Fase C complete — 5 reviewers: R1 PASS, R2 PASS/COMPLIANT, R3 PASS, R4 conditional (doc fixes applied), R5 plan validated/corrected.

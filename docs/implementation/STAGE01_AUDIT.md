@@ -1092,10 +1092,10 @@ CycloneDX, STIX 2.1) is wired to an audio flow. Per capability:
 
 ## Final status counts (post-correction, authoritative)
 
-- existing: 174
-- partial: 367
-- planned: 148
+- existing: 198
+- partial: 356
+- planned: 135
 - rejected: 0
 - needs_research: 43
 
-Includes 20 debug corrections and 7 R3 downgrades.
+Includes 20 debug corrections, 7 R3 downgrades and ETAPA 002 Git closure (24 capabilities).

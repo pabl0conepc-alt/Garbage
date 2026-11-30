@@ -99,6 +99,14 @@ Ran 139 tests in 4.386s
 OK
 ```
 
+Verificação adicional de toda a suíte (`python3 -m unittest discover -s tests
+-q`, saída filtrada com `tail -50`): não concluiu em 300 s e foi encerrada por
+`SIGTERM` (exit 143). As 50 linhas capturadas continham apenas logs de servidor
+HTTP (`garbage-api: ...`), sem linhas `FAIL:`/`ERROR:`/`Ran`/`FAILED`; portanto
+essa execução é inconclusiva e **não** é usada como evidência de sucesso. Os
+comandos obrigatórios e os testes dedicados relacionados passaram conforme
+acima.
+
 Conferência direta das APIs (saída resumida): para os 5 pares
 (`ir_dossier`/`Statement`→`DossierStatement`, `ir_dossier`/`Dependency`→
 `OperationalDependency`, `supply_chain`/`Dependency`→`SbomDependency`,

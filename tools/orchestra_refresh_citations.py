@@ -26,6 +26,11 @@ def refresh(text: str) -> tuple[str, int]:
         path, old_line, symbol = m.group(1), int(m.group(2)), m.group(3)
         p = REPO / path
         if not p.is_file():
+            for prefix in ("garbage_intel/", "docs/", "tests/"):
+                if (REPO / prefix / path).is_file():
+                    p = REPO / prefix / path
+                    break
+        if not p.is_file():
             return m.group(0)
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
         matches = [

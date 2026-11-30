@@ -24,5 +24,5 @@ full suite and record the result in `docs/implementation/PROGRESS.md`.
 
 ## ETAPA 002 integration additions
 
-- `tests/test_e2e.py` route-count guard expects 297 routes; the nine additive `/api/git/*` routes make it 306. Update the expected count to the current canonical total (do not remove routes).
-- `tests/test_git_api.py` had 4 integration failures (duplicate route registration, Git-specific error code, reason-code mismatch); P08 is fixing them.
+- `tests/test_e2e.py` route-count guard was updated from 297 to 306 to include the nine additive `/api/git/*` routes (RESOLVED in ETAPA 002 Fase B).
+- `tests/test_git_api.py` integration failures were fixed (standard error codes, no duplicate routes, GitLimitError normalised) — 15 tests OK (RESOLVED).

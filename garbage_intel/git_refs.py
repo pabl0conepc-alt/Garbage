@@ -280,6 +280,7 @@ def _parse_packed_refs(data: object) -> tuple[list[PackedRef], list[str]]:
     for number, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
+            previous = None
             continue
         if line.startswith("^"):
             oid = _normalise_oid(line[1:].strip())
