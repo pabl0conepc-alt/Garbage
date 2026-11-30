@@ -7,6 +7,8 @@ Run only this module:
 import hashlib
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -580,6 +582,159 @@ class OfflinePackageTests(unittest.TestCase):
         self.assertNotIn("garbage_intel", script)
         self.assertIn("import hashlib", script)
         compile(script, "verify.py", "exec")
+
+
+class GapRegressionTests(unittest.TestCase):
+    """W10 gap closure: behaviour that the area documentation promises."""
+
+    def test_g0048_sha512_validation_record_is_supported(self):
+        digest = hashlib.sha512(b"abc").hexdigest()
+        record = record_validation_copy(
+            "case-1",
+            digest,
+            digest,
+            3,
+            created_at="2026-01-01T00:00:00Z",
+            algorithm="sha512",
+        )
+        self.assertEqual(record.algorithm, "sha512")
+        self.assertEqual(len(record.source_sha256), 128)
+        self.assertTrue(record.hashes_match)
+        self.assertEqual(record.as_dict()["source_sha256"], digest)
+        with self.assertRaises(AcquisitionPlanningError):
+            record_validation_copy("case-1", SHA_A, SHA_A, 3, algorithm="sha512")
+
+    def test_g0045_record_must_match_authorization(self):
+        tools = {"imager": ApprovedMountTool("imager", "1.2", "--read-only")}
+        request = MountRequest(
+            SHA_A,
+            "imager",
+            ("--read-only",),
+            "/mnt/case-1",
+            "2026-01-01T00:00:00Z",
+            tool_version="1.2",
+            image_path="/cases/original.dd",
+        )
+        authorization = authorize_mount(
+            request, tools, authorization_id="m-1", original_path=request.image_path
+        )
+        record = build_mount_record(
+            authorization, request, tools["imager"], recorded_at="2026-01-01T01:00:00Z"
+        )
+        self.assertEqual(record.mount_point, "/mnt/case-1")
+        self.assertEqual(authorization.as_dict()["mount_point"], "/mnt/case-1")
+        altered = MountRequest(
+            SHA_B,
+            "imager",
+            ("--read-only", "--rw"),
+            "/mnt/evil",
+            "2026-01-01T00:00:00Z",
+            tool_version="1.2",
+            image_path="/cases/other.dd",
+        )
+        with self.assertRaises(AcquisitionPlanningError):
+            build_mount_record(authorization, altered, tools["imager"])
+        wrong_mount = MountRequest(
+            SHA_A,
+            "imager",
+            ("--read-only",),
+            "/mnt/evil",
+            "2026-01-01T00:00:00Z",
+            tool_version="1.2",
+            image_path=request.image_path,
+        )
+        with self.assertRaises(AcquisitionPlanningError):
+            build_mount_record(authorization, wrong_mount, tools["imager"])
+        with self.assertRaises(AcquisitionPlanningError):
+            build_mount_record(
+                authorization, request, ApprovedMountTool("imager", "2.0", "--read-only")
+            )
+
+    def test_g0049_duplicate_observed_items_are_reported(self):
+        item = ExportItem("x.bin", 1, SHA_A)
+        receipt = build_export_receipt(
+            "case-1", [item], receipt_id="r", created_at="2026-01-01T00:00:00Z"
+        )
+        self.assertTrue(verify_export_receipt(receipt, [item]).match)
+        check = verify_export_receipt(receipt, [item, item])
+        self.assertFalse(check.match)
+        self.assertEqual(check.duplicates, ("x.bin",))
+        self.assertEqual(check.as_dict()["duplicates"], ["x.bin"])
+
+    def test_g0050_symlinked_parent_directory_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            real = root / "real"
+            real.mkdir()
+            (real / "f.txt").write_bytes(b"x")
+            (root / "alias").symlink_to(real, target_is_directory=True)
+            with self.assertRaises(AcquisitionPlanningError):
+                build_package_manifest(root, ["alias/f.txt"])
+            manifest = build_package_manifest(root, ["real/f.txt"], package_id="p")
+            report = verify_package(root, manifest=manifest)
+            self.assertFalse(report.valid)
+            self.assertIn("unexpected symlink skipped: alias", report.issues)
+
+    def test_g0050_standalone_script_aligns_with_library_policy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "a.txt").write_bytes(b"alpha")
+            (root / "verify.py").write_text(verifier_script(), encoding="utf-8")
+            manifest = {
+                "schema_version": 1,
+                "package_id": "pkg",
+                "created_at": "2026-01-01T00:00:00Z",
+                "files": [
+                    {
+                        "path": "a.txt",
+                        "size_bytes": 5,
+                        "sha256": hashlib.sha256(b"alpha").hexdigest(),
+                    }
+                ],
+            }
+            (root / "acquisition-manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            clean = subprocess.run(
+                [sys.executable, "verify.py"], cwd=root, capture_output=True, text=True
+            )
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            self.assertTrue(verify_package(root).valid)
+
+            (root / "outside").mkdir()
+            (root / "outside" / "secret.txt").write_bytes(b"secret")
+            (root / "link.txt").symlink_to(root / "outside" / "secret.txt")
+            (root / "C:win.txt").write_bytes(b"win")
+            (root / "sub").mkdir()
+            manifest["files"].extend(
+                [
+                    {
+                        "path": "link.txt",
+                        "size_bytes": 6,
+                        "sha256": hashlib.sha256(b"secret").hexdigest(),
+                    },
+                    {
+                        "path": "C:win.txt",
+                        "size_bytes": 3,
+                        "sha256": hashlib.sha256(b"win").hexdigest(),
+                    },
+                    {
+                        "path": "sub/../a.txt",
+                        "size_bytes": 5,
+                        "sha256": hashlib.sha256(b"alpha").hexdigest(),
+                    },
+                ]
+            )
+            (root / "acquisition-manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            unsafe = subprocess.run(
+                [sys.executable, "verify.py"], cwd=root, capture_output=True, text=True
+            )
+            self.assertEqual(unsafe.returncode, 1, unsafe.stdout + unsafe.stderr)
+            for marker in ("unsafe path", "unexpected"):
+                self.assertIn(marker, unsafe.stdout)
+            self.assertFalse(verify_package(root).valid)
 
 
 if __name__ == "__main__":
