@@ -2205,6 +2205,13 @@ _CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
 
 _GHSA_RE = re.compile(r"^GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}$", re.IGNORECASE)
 
+# OSV serves both classic advisory ids (PYSEC-2024-42, GO-2024-7, ...) and
+# records whose ``id`` is a GHSA identifier.  Both are legitimate native IDs.
+_OSV_ID_RE = re.compile(
+    r"^(?:[A-Za-z][A-Za-z0-9]+-\d{4,}-\d+|GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})$",
+    re.IGNORECASE,
+)
+
 _VERSION_RE = re.compile(
     r"^v?(?P<release>\d+(?:\.\d+)*)"
     r"(?:[-.]?(?P<pre>dev|alpha|beta|pre|rc|a|b|c)[-.]?(?P<pre_n>\d+)?)?$",
@@ -2527,11 +2534,12 @@ def import_osv(raw: Any) -> Advisory:
     """Import an OSV record, validating package identifiers and ranges.
 
     OSV's own ``id`` (``GHSA-*``, ``PYSEC-*``, ``RUSTSEC-*``, ...) is kept as
-    the native identifier even when CVE aliases are present (G-0637).
+    the native identifier even when CVE aliases are present (G-0637).  Both
+    OSV-style and GHSA-style identifiers are accepted.
     """
     data = _mapping(raw, "osv")
     osv_id = _text__w3_13c(data.get("id"), "id")
-    if not re.match(r"^[A-Za-z][A-Za-z0-9]+-\d{4,}-\d+$", osv_id):
+    if not _OSV_ID_RE.match(osv_id):
         _fail("invalid OSV identifier", "id")
     aliases, cves = _aliases(data)
     affected = tuple(
@@ -2560,6 +2568,13 @@ def native_identifier(advisory: Advisory | Mapping[str, Any]) -> str:
         for cve in cves:
             if isinstance(cve, str) and _CVE_RE.match(cve):
                 return cve.upper()
+    # A raw advisory may carry its CVE only in ``aliases``; do not fall back
+    # to the native ID when a CVE was actually supplied (G-0637).
+    aliases = data.get("aliases") or []
+    if isinstance(aliases, Sequence) and not isinstance(aliases, (str, bytes)):
+        for alias in aliases:
+            if isinstance(alias, str) and _CVE_RE.match(alias.strip()):
+                return alias.strip().upper()
     native = data.get("source_id") or data.get("id") or data.get("ghsa_id")
     return _text__w3_13c(native, "source_id")
 
@@ -2864,21 +2879,36 @@ def compare_patch_baseline(
     """
     expected = dict(_mapping(baseline, "baseline"))
     statuses: dict[str, str] = {}
+    oses_by_pkg: dict[str, list[str]] = {}
     for raw in current:
         item = raw.to_dict() if isinstance(raw, PatchStatus) else dict(_mapping(raw, "patch"))
-        key = f"{item.get('package')}|{item.get('os')}"
-        statuses[key] = str(item.get("status"))
-        statuses[str(item.get("package"))] = str(item.get("status"))
+        package, os_name = str(item.get("package")), str(item.get("os"))
+        statuses[f"{package}|{os_name}"] = str(item.get("status"))
+        statuses[package] = str(item.get("status"))
+        known = oses_by_pkg.setdefault(package, [])
+        if os_name not in known:
+            known.append(os_name)
     reports: list[BaselineReport] = []
     for group, packages in _mapping(groups, "groups").items():
         compliant: list[str] = []
         drifted: list[str] = []
         for package in _sequence(list(packages), f"groups.{group}"):
             name = _text__w3_13c(package, "package")
-            want = expected.get(name) or expected.get(f"{name}|any")
+            want = expected.get(name)
+            lookup = name
+            if want is None:
+                # Baseline keys may be qualified as "package|os" (G-0645);
+                # compare against that OS's status, not a different one.
+                for os_name in oses_by_pkg.get(name, []):
+                    key = f"{name}|{os_name}"
+                    if key in expected:
+                        want, lookup = expected[key], key
+                        break
+            if want is None and f"{name}|any" in expected:
+                want, lookup = expected[f"{name}|any"], name
             if want is None:
                 continue
-            got = statuses.get(name)
+            got = statuses.get(lookup)
             if got == want:
                 compliant.append(name)
             else:
@@ -3030,15 +3060,16 @@ def reevaluate_exceptions(
 
 _STRING = {"type": "string"}
 
-_ARRAY_OF_STRINGS = {"type": "array", "items": _STRING}
+# A VEX statement without a product identifies nothing; require at least one.
+_ARRAY_OF_STRINGS = {"type": "array", "items": _STRING, "minItems": 1}
 
 def validate_schema(document: Any, schema: Mapping[str, Any], path: str = "$") -> None:
     """Validate a document against a small embedded JSON-Schema subset.
 
     Supports ``type`` (``object``/``array``/``string``/``number``/``boolean``),
-    ``required``, ``properties``, ``enum`` and ``items``.  This keeps VEX/VDR
-    validation offline and dependency-free; the subset is sufficient for the
-    documents produced below.
+    ``required``, ``properties``, ``enum``, ``items`` and ``minItems``.  This
+    keeps VEX/VDR validation offline and dependency-free; the subset is
+    sufficient for the documents produced below.
     """
     kind = schema.get("type")
     if kind == "object":
@@ -3053,6 +3084,8 @@ def validate_schema(document: Any, schema: Mapping[str, Any], path: str = "$") -
     elif kind == "array":
         if not isinstance(document, list):
             _fail(f"{path} must be an array", path)
+        if len(document) < schema.get("minItems", 0):
+            _fail(f"{path} must contain at least {schema['minItems']} item(s)", path)
         if len(document) > MAX_ITEMS:
             _fail(f"{path} has too many items", path)
         for index, value in enumerate(document):
@@ -3113,9 +3146,9 @@ _VDR_SCHEMA: dict[str, Any] = {
                                                    "enum": VEX_JUSTIFICATIONS},
                                  "detail": _STRING,
                              }},
-                "affects": {"type": "array", "items": {"type": "object",
-                                                        "required": ("ref",),
-                                                        "properties": {"ref": _STRING}}},
+                "affects": {"type": "array", "minItems": 1,
+                            "items": {"type": "object", "required": ("ref",),
+                                      "properties": {"ref": _STRING}}},
             },
         }},
     },
