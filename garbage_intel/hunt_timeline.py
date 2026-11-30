@@ -483,6 +483,10 @@ def render_timeline(events: Iterable[Any], *, layer: OffsetLayer | None = None) 
         # The offset layer is display-only, but every display field must agree
         # with it: showing an unshifted ``display`` next to a shifted
         # ``display_utc`` made a single entry claim two different times.
+        # The rendered order also follows the corrected epoch (G-0907).
+        display_epoch = info.epoch + (
+            display_entry["offset_seconds"] if display_entry else 0.0
+        )
         display = _display(
             datetime.fromtimestamp(info.epoch, tz=dt_timezone.utc), info.precision
         )
@@ -510,7 +514,7 @@ def render_timeline(events: Iterable[Any], *, layer: OffsetLayer | None = None) 
             "offset_seconds": display_entry["offset_seconds"] if display_entry else 0.0,
             "fields": dict(item.fields),
         }
-        entries.append((info.epoch, item.event_id, entry))
+        entries.append((display_epoch, item.event_id, entry))
         summary = sources.setdefault(
             item.source,
             {
@@ -586,6 +590,8 @@ def group_by_context(
             }
             for key, value in sorted(buckets.items())
         }
+        if len(groups) > MAX_GROUPS:
+            raise ValueError(f"{dimension} groups exceed {MAX_GROUPS}")
         result[dimension] = {
             "field": field_name,
             "group_count": len(groups),
@@ -622,7 +628,14 @@ def detect_clock_skew(
             raise ValueError(f"correlated event not found: {left_id if left is None else right_id}")
         left_info, right_info = parse_event(left), parse_event(right)
         if not left_info.timezone_known or not right_info.timezone_known:
-            skipped.append({"event_id": left_id, "reason": "timestamp timezone unknown"})
+            unknown_id = left_id if not left_info.timezone_known else right_id
+            skipped.append(
+                {
+                    "event_id": left_id,
+                    "unknown_event_id": unknown_id,
+                    "reason": "timestamp timezone unknown",
+                }
+            )
             continue
         first, second = sorted((left.source, right.source))
         delta = left_info.epoch - right_info.epoch
@@ -721,6 +734,8 @@ def _process_groups(
             _field_value(item.fields, "session_id") or "",
         )
         groups.setdefault(key, []).append((parse_event(item).epoch, item))
+    if len(groups) > MAX_GROUPS:
+        raise ValueError(f"process groups exceed {MAX_GROUPS}")
     for values in groups.values():
         values.sort(key=lambda row: (row[0], row[1].event_id))
     return sorted(groups.items(), key=lambda row: row[0])
@@ -768,6 +783,8 @@ def process_sequences(
     for (source, pid, _boot, _session), rows in _process_groups(items, pid_key):
         result.append(_instance_from_rows(source, pid, rows, index, parent_key))
         index += 1
+    if len(result) > MAX_GROUPS:
+        raise ValueError(f"process instances exceed {MAX_GROUPS}")
     return result
 
 
@@ -819,6 +836,8 @@ def split_process_instances(
                 _instance_from_rows(source, pid, chunk, index, parent_key, tuple(dict.fromkeys(why)))
             )
             index += 1
+    if len(result) > MAX_GROUPS:
+        raise ValueError(f"process instances exceed {MAX_GROUPS}")
     return result
 
 
@@ -886,7 +905,7 @@ def correlate_network_process(
         for key in _match_keys(item):
             entry = buckets.setdefault(key, {"network": [], "process": []})
             entry[kind].append(item.event_id)
-    matched_on: dict[str, set[str]] = {}
+    matches: list[tuple[str, str, str]] = []
     for key, entry in buckets.items():
         networks = sorted(entry["network"], key=lambda node: epochs[node])
         processes = sorted(entry["process"], key=lambda node: epochs[node])
@@ -895,7 +914,13 @@ def correlate_network_process(
                 if abs(epochs[network] - epochs[process]) > tolerance:
                     continue
                 union(process, network)
-                matched_on.setdefault(find(process), set()).add(key)
+                matches.append((key, process, network))
+
+    # A later bucket can merge two components, changing their root. Attribute
+    # every match only after all unions so no key is stranded under an old root.
+    matched_on: dict[str, set[str]] = {}
+    for key, process, _network in matches:
+        matched_on.setdefault(find(process), set()).add(key)
 
     groups: dict[str, dict[str, Any]] = {}
     for root in {find(node) for node in parent}:
@@ -1076,18 +1101,20 @@ def coverage_gap_report(
     limit = _int(max_reports, "max_reports", minimum=1)
     items = coerce_events(events)
     reports: list[dict[str, Any]] = []
+    truncated = False
     for coverage in coverages:
         if not isinstance(coverage, SourceCoverage):
             raise TypeError("coverages must contain SourceCoverage instances")
         for window in windows:
-            reports.append(_classify_window(items, coverage, window, predicate))
             if len(reports) >= limit:
+                truncated = True
                 break
-        if len(reports) >= limit:
+            reports.append(_classify_window(items, coverage, window, predicate))
+        if truncated:
             break
     return {
         "count": len(reports),
-        "truncated": len(reports) >= limit,
+        "truncated": truncated,
         "reports": reports,
         "legend": {
             "not_collected": "the source did not cover this window; nothing can be concluded",
@@ -1277,11 +1304,13 @@ def compare_session(session: Any, *, evidence: Iterable[Evidence] = ()) -> dict[
     )
 
 
+HuntEvent = TimelineEvent  # compat alias for the pre-disambiguation name
+
 __all__ = [
     "VERSION",
     "PRECISION_SECONDS",
     "CONTEXT_FIELDS",
-    "TimelineEvent",
+    "TimelineEvent", "HuntEvent",
     "TimestampInfo",
     "OffsetLayer",
     "ProcessInstance",
