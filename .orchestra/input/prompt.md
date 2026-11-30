@@ -1,0 +1,1 @@
+Mission: autonomously evaluate the GARBAGE backlog of 59,292 proposals and implement every viable feature, with persistent state and staged implementation/debug/review cycles. See docs/implementation/MASTER_ROADMAP.md.
