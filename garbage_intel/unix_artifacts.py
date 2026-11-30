@@ -208,8 +208,13 @@ def _lines(text: str, notes: list[str], *, label: str = "",
     return parts
 
 
-def _sources(sources: Any) -> list[tuple[str, Any]]:
-    """Normalise a mapping (or iterable of pairs) of labels -> in-memory blobs."""
+def _sources(sources: Any, notes: list[str] | None = None) -> list[tuple[str, Any]]:
+    """Normalise a mapping (or iterable of pairs) of labels -> in-memory blobs.
+
+    Excess sources are truncated with a note instead of raising, as promised by
+    ``docs/W3_04A.md`` ("excesses are truncated with a note"); callers pass
+    their notes list so the truncation is visible in the result.
+    """
     if isinstance(sources, Mapping):
         items = list(sources.items())
     else:
@@ -221,7 +226,9 @@ def _sources(sources: Any) -> list[tuple[str, Any]]:
             if not isinstance(item, (tuple, list)) or len(item) != 2:
                 raise TypeError("each source must be a (label, data) pair")
     if len(items) > MAX_SOURCES:
-        raise ValueError(f"too many sources (limit {MAX_SOURCES})")
+        if notes is not None:
+            _note(notes, f"truncated sources from {len(items)} to {MAX_SOURCES} entries")
+        items = items[:MAX_SOURCES]
     return [(str(label), data) for label, data in items]
 
 
@@ -377,29 +384,32 @@ def parse_auth_log(text: str | bytes, *, profile: str = "auto",
     if max_events < 1:
         raise ValueError("max_events must be positive")
 
-    rules: list[tuple[str, str, re.Pattern[str]]] = []
-    seen: set[tuple[str, str, str]] = set()
-    profiles = AUTH_PROFILES.values() if profile == "auto" else (AUTH_PROFILES[profile],)
-    choices = list(_AUTH_COMMON)
+    # Fourth element marks operator-supplied rules: they are evaluated even
+    # when the process is unknown to the selected distribution profile.
+    rules: list[tuple[str, str, re.Pattern[str], bool]] = []
+    seen: set[tuple[str, str, str, bool]] = set()
+    profiles = tuple(AUTH_PROFILES.values()) if profile == "auto" else (AUTH_PROFILES[profile],)
+    choices = [(category, outcome, expression, False) for category, outcome, expression in _AUTH_COMMON]
     for item in profiles:
-        choices.extend(item["extra"])
+        choices.extend((category, outcome, expression, False)
+                       for category, outcome, expression in item["extra"])
     if patterns is not None:
         if not isinstance(patterns, Mapping):
             raise TypeError("patterns must be a mapping of category -> regex list")
         for category, expressions in patterns.items():
             for expression in expressions:
-                choices.append((str(category), "observed", str(expression)))
-    for category, outcome, expression in choices:
-        key = (category, outcome, expression)
+                choices.append((str(category), "observed", str(expression), True))
+    for category, outcome, expression, custom in choices:
+        key = (category, outcome, expression, custom)
         if key in seen:
             continue
         seen.add(key)
         try:
-            rules.append((category, outcome, re.compile(expression, re.IGNORECASE)))
+            rules.append((category, outcome, re.compile(expression, re.IGNORECASE), custom))
         except re.error as exc:
             _note(notes, f"invalid pattern for {category}: {exc}")
 
-    relevant = set().union(*(item["processes"] for item in AUTH_PROFILES.values()))
+    relevant = set().union(*(item["processes"] for item in profiles))
     events: list[dict[str, Any]] = []
     for number, line in enumerate(_lines(data, notes), start=1):
         if len(events) >= max_events:
@@ -410,18 +420,25 @@ def parse_auth_log(text: str | bytes, *, profile: str = "auto",
         if len(message) > MAX_FIELD_CHARS:
             _note(notes, f"line {number}: message truncated to {MAX_FIELD_CHARS} chars")
             message = message[:MAX_FIELD_CHARS]
-        if parsed["process"] is not None and parsed["process"] not in relevant:
+        known_process = parsed["process"] is None or parsed["process"] in relevant
+        if not known_process and not any(rule[3] for rule in rules):
             continue
+        candidate_rules = rules if known_process else [rule for rule in rules if rule[3]]
         category = "other"
         outcome = "unknown"
         fields: dict[str, Any] = {}
-        for rule_category, rule_outcome, regex in rules:
+        matched = False
+        for rule_category, rule_outcome, regex, _custom in candidate_rules:
             match = regex.search(message)
             if match:
+                matched = True
                 category, outcome = rule_category, rule_outcome
                 fields = {key: value for key, value in match.groupdict().items() if value is not None}
                 break
-        if category == "other" and parsed["process"]:
+        if not known_process:
+            if not matched:
+                continue
+        elif category == "other" and parsed["process"]:
             category = parsed["process"].replace("-", "_")
         event = {
             "timestamp": parsed["timestamp"],
@@ -624,6 +641,16 @@ def _normal_method(value: str | None) -> str:
     return method or "unknown"
 
 
+_REDACTED_ACCOUNT = "<redacted>"
+
+
+def _redact_account_in_message(message: str, account: str | None) -> str:
+    """Remove the parsed account name from the emitted syslog message."""
+    if not account:
+        return message
+    return re.sub(re.escape(account), _REDACTED_ACCOUNT, message)
+
+
 def group_ssh_by_method(value: Any) -> dict[str, Any]:
     """Aggregate SSH auth events by the method recorded in the log."""
     if isinstance(value, Mapping):
@@ -703,10 +730,12 @@ def parse_ssh_auth_log(text: str | bytes, *, source: str = "",
         events.append({
             "timestamp": parsed["timestamp"], "iso": parsed["iso"],
             "host": parsed["host"], "pid": parsed["pid"],
-            "account": account, "address": address,
+            "account": _REDACTED_ACCOUNT if account else None,
+            "address": address,
             "port": int(port) if port else None,
             "method": _normal_method(method), "outcome": outcome,
-            "message": message, "source": source, "line": number,
+            "message": _redact_account_in_message(message, account),
+            "source": source, "line": number,
         })
     grouped = group_ssh_by_method(events)
     return {"events": events, "by_method": grouped["by_method"],
@@ -819,7 +848,7 @@ def summarize_authorized_keys(sources: Any) -> dict[str, Any]:
     notes: list[str] = []
     by_fingerprint: dict[str, dict[str, Any]] = {}
     total = 0
-    for label, data in _sources(sources):
+    for label, data in _sources(sources, notes):
         parsed = parse_authorized_keys(data, source=label)
         notes.extend(parsed["notes"])
         for key in parsed["keys"]:
@@ -871,10 +900,10 @@ def parse_known_hosts(text: str | bytes, *, source: str = "") -> dict[str, Any]:
 
 def compare_known_hosts(copies: Any) -> dict[str, Any]:
     """Compare labelled known_hosts copies against the first one (baseline)."""
-    sources = _sources(copies)
+    notes: list[str] = []
+    sources = _sources(copies, notes)
     if len(sources) < 2:
         raise ValueError("at least two known_hosts copies are required")
-    notes: list[str] = []
     parsed: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for label, data in sources:
         result = parse_known_hosts(data, source=label)
@@ -958,6 +987,9 @@ def parse_dpkg_log(text: str | bytes, *, source: str = "") -> dict[str, Any]:
                 _note(notes, f"line {number}: not a dpkg log line")
             continue
         parts = match.group("rest").split()
+        if not parts:
+            _note(notes, f"line {number}: empty dpkg entry after the timestamp")
+            continue
         if parts[0].lower() == "status":
             if len(parts) < 3:
                 _note(notes, f"line {number}: short status line")
@@ -1454,7 +1486,7 @@ def inventory_openrc(sources: Any) -> dict[str, Any]:
     """Inventory OpenRC init scripts, runlevels and conf.d settings from text."""
     notes: list[str] = []
     services: dict[str, dict[str, Any]] = {}
-    for label, data in _sources(sources):
+    for label, data in _sources(sources, notes):
         text = _as_text(data, label)
         path = label.replace("\\", "/")
         name = path.rstrip("/").split("/")[-1]
@@ -1509,7 +1541,7 @@ def inventory_systemd_units(sources: Any) -> dict[str, Any]:
     """Inventory unit files from collected text; never resolves or starts them."""
     notes: list[str] = []
     units: dict[str, dict[str, Any]] = {}
-    for label, data in _sources(sources):
+    for label, data in _sources(sources, notes):
         text = _as_text(data, label)
         name = _unit_name(label)
         if "." not in name:
@@ -1631,9 +1663,11 @@ def systemd_dependency_graph(value: Any, *,
     for node in nodes:
         if state.get(node, 0) == 0:
             visit(node)
+    declaration_note = "declarations only; no unit was queried or started"
     return {
         "nodes": nodes, "edges": edges, "missing": missing,
-        "cycles": cycles, "note": "declarations only; no unit was queried or started",
+        "cycles": cycles, "note": declaration_note,
+        "notes": [declaration_note],
     }
 
 
@@ -1672,6 +1706,7 @@ def describe_calendar(expression: str) -> dict[str, Any]:
                             result["weekdays"].append(name)
                             break
     result["weekdays"] = list(dict.fromkeys(result["weekdays"]))
+    result["notes"] = ["expression tokenised only; the next run time is not computed"]
     return result
 
 
@@ -1810,7 +1845,7 @@ def inventory_cron_sources(sources: Any) -> dict[str, Any]:
     notes: list[str] = []
     jobs: list[dict[str, Any]] = []
     environment: list[dict[str, Any]] = []
-    for label, data in _sources(sources):
+    for label, data in _sources(sources, notes):
         text = _as_text(data, label)
         if "anacrontab" in label.lower():
             parsed = parse_anacron(text, source=label)
@@ -2016,7 +2051,7 @@ def associate_logrotate_rules(configs: Any, log_paths: Iterable[str]) -> dict[st
     """Match logical log paths against parsed logrotate patterns."""
     notes: list[str] = []
     rules: list[dict[str, Any]] = []
-    for label, data in _sources(configs):
+    for label, data in _sources(configs, notes):
         parsed = parse_logrotate_config(data, source=label)
         notes.extend(parsed["notes"])
         rules.extend(parsed["rules"])
