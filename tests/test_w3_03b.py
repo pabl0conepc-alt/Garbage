@@ -145,6 +145,20 @@ class BamDamTests(unittest.TestCase):
         result = w.parse_bam_dam([{"name": "x", "data": b"\x01\x02"}])
         self.assertEqual(result["count"], 0)
 
+    def test_key_redacts_sid_and_profile(self):
+        moment = datetime(2025, 3, 4, tzinfo=timezone.utc)
+        values = [{
+            "key": "SYSTEM\\CurrentControlSet\\Services\\dam\\State\\UserSettings\\"
+                   "S-1-5-21-111-222-333-1001",
+            "name": "\\Device\\HarddiskVolume2\\Apps\\two.exe",
+            "data": bam_blob(moment),
+        }]
+        result = w.parse_bam_dam(values)
+        self.assertEqual(result["entries"][0]["kind"], "dam")
+        self.assertNotIn("S-1-5-21", str(result))
+        self.assertTrue(result["entries"][0]["key"].endswith("{opaque-profile}"))
+        self.assertTrue(any("redacted" in note for note in result["notes"]))
+
 
 class ServiceDiffTests(unittest.TestCase):
     def test_compares_imagepath_between_snapshots(self):
@@ -275,6 +289,24 @@ class WmiTests(unittest.TestCase):
         kinds = {item["name"]: item["kind"] for item in result["entries"][0]["properties"]}
         self.assertEqual(kinds["Started"], "bool")
         self.assertEqual(kinds["Refs"], "array[2]")
+
+    def test_class_only_mof_reports_declared_structure(self):
+        text = (
+            '#pragma namespace("\\\\.\\Root\\CIMV2")\n'
+            "class Win32_Foo : Win32_Base {\n"
+            "  string Caption;\n"
+            "  uint32 ProcessId;\n"
+            "  string UserName;\n"
+            "};\n"
+        )
+        result = w.inspect_wmi_repository(text)
+        self.assertEqual(result["classes"], ["Win32_Foo"])
+        self.assertIn("\\\\.\\Root\\CIMV2", result["namespaces"])
+        props = {item["name"]: item["kind"] for item in result["declared_properties"]["Win32_Foo"]}
+        self.assertEqual(props["Caption"], "str")
+        self.assertEqual(props["ProcessId"], "int")
+        self.assertNotIn("UserName", props)
+        self.assertTrue(any("class declarations" in note for note in result["notes"]))
 
 
 class PowerShellTests(unittest.TestCase):
@@ -469,6 +501,18 @@ class UsbInventoryTests(unittest.TestCase):
         self.assertEqual(result["devices"][0]["vendor_id"], "1234")
         self.assertEqual(result["devices"][0]["product_id"], "5678")
 
+    def test_unique_instance_suffix_is_never_copied(self):
+        key = ("SYSTEM\\CurrentControlSet\\Enum\\USBSTOR\\Disk&Ven_Acme&Prod_Disk&Rev_1.0"
+               "\\7&ABCDEF&0")
+        result = w.inspect_usb_devices(
+            [{"key": key, "name": "FriendlyName", "data": "Acme Disk"}]
+        )
+        device = result["devices"][0]
+        self.assertNotIn("abcdef", str(result["devices"]).casefold())
+        self.assertEqual(device["device_class"], "usbstor\\disk&ven_acme&prod_disk&rev_1.0")
+        self.assertEqual(len(device["instance_hash"]), 64)
+        self.assertTrue(any("device_class" in note for note in result["notes"]))
+
 
 class UsbDriveLetterTests(unittest.TestCase):
     def test_matches_mounteddevices_payload(self):
@@ -489,6 +533,28 @@ class UsbDriveLetterTests(unittest.TestCase):
         self.assertEqual(result["matched_count"], 0)
         self.assertEqual(len(result["unmatched_mappings"]), 1)
         self.assertTrue(any("stale" in note for note in result["notes"]))
+
+    def test_correlation_never_copies_raw_instance_suffix(self):
+        token = "USBSTOR\\Disk&Ven_Acme\\7&ABCDEF&0"
+        devices = [{"instance_id": token, "device_class": token}]
+        mounted = [{"name": "\\DosDevices\\E:", "data": token.lower()}]
+        result = w.correlate_usb_drive_letters(devices, mounted)
+        self.assertEqual(result["matched_count"], 1)
+        self.assertNotIn("abcdef", str(result).casefold())
+        self.assertEqual(result["matches"][0]["device_class"], "USBSTOR\\Disk&Ven_Acme")
+        self.assertTrue(any("unmapped device" in note for note in result["notes"]))
+
+
+class LimitationNoteTests(unittest.TestCase):
+    def test_absence_limitations_are_documented(self):
+        cases = [
+            ("converted_etl", w.parse_converted_etl([{"event_id": 1}]), "partial"),
+            ("cbs_log", w.parse_cbs_log(""), "rotated"),
+            ("drive_letters", w.correlate_usb_drive_letters([], []), "unmapped device"),
+        ]
+        for label, result, marker in cases:
+            with self.subTest(label=label):
+                self.assertTrue(any(marker in note for note in result["notes"]))
 
 
 class RdpSessionTests(unittest.TestCase):
