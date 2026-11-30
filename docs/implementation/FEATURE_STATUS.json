@@ -1502,7 +1502,7 @@
         26568
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/garbage_intel/windows_forensics.py:630` (prefetch↔executable path matching); `garbage_intel/windows_artifacts_ext.py:1543` (`correlate_usb_drive_letters`); `garbage_intel/temporal_hunt.py:110,113` (PLASO presets)",
+      "evidence": "`garbage_intel/windows_forensics.py:630` (prefetch↔executable path matching); `garbage_intel/windows_artifacts_ext.py:1543` (`correlate_usb_drive_letters`); `garbage_intel/temporal_hunt.py:110,113` (PLASO presets)",
       "notes": "Correlation glue exists but no single function correlates Prefetch+Amcache+LNK together.",
       "source": "agent-01-classification.md",
       "proposal_count": 81
@@ -12331,7 +12331,7 @@
         8019
       ],
       "status": "planned",
-      "evidence": "no match after searching `garbage_intel/net_protocol_forensics.py` (HTTP parsers), `garbage_intel/compare.py`, `garbage_intel/garbage_intel/modules/correlation.py`, `tests/**`, `web/**` for an HTTP-response comparison; backlog only at `docs/implementation/BACKLOG_CLUSTERS.json:16519` and `.orchestra/input/proposal #7978`",
+      "evidence": "no match after searching `garbage_intel/net_protocol_forensics.py` (HTTP parsers), `garbage_intel/compare.py`, `garbage_intel/modules/correlation.py`, `tests/**`, `web/**` for an HTTP-response comparison; backlog only at `docs/implementation/BACKLOG_CLUSTERS.json:16519` and `.orchestra/input/proposal #7978`",
       "notes": "`garbage_intel/compare.py:79` compares *saved OSINT runs* and scores names/avatars/bios — person correlation, not applicable to HTTP responses. No before/after diff of HTTP messages. Not a duplicate of #3.",
       "source": "agent-08-classification.md",
       "proposal_count": 81
@@ -29894,7 +29894,7 @@
         21708
       ],
       "status": "planned",
-      "evidence": "No match for host/inventory correlation after searching garbage_intel/**, tests/**, docs/. Only identity-masking that *allows* later suffix correlation (`garbage_intel/macos_inventory.py:1791-1797`, `garbage_intel/data_governance.py:592` `mask_device_identifiers`) and indicator correlation (`garbage_intel/garbage_intel/modules/correlation.py`), which is a different domain.",
+      "evidence": "No match for host/inventory correlation after searching garbage_intel/**, tests/**, docs/. Only identity-masking that *allows* later suffix correlation (`garbage_intel/macos_inventory.py:1791-1797`, `garbage_intel/data_governance.py:592` `mask_device_identifiers`) and indicator correlation (`garbage_intel/modules/correlation.py`), which is a different domain.",
       "notes": "No host-to-inventory or host-to-host correlation engine; correlating people is out of scope, but host correlation itself is lawful and simply unimplemented.",
       "source": "agent-18-classification.md",
       "proposal_count": 81
@@ -61471,7 +61471,7 @@
         24543
       ],
       "status": "partial",
-      "evidence": "No EVTX-vs-EVTX comparator after searching `garbage_intel/windows_*.py`, `garbage_intel/compare.py:79` (generic `compare_runs`), `garbage_intel/windows_artifacts_advanced.py:442` (`diff_audit_policy`), `:1207` (`diff_appx_inventories`), `garbage_intel/garbage_intel/windows_forensics.py:630,1635` (prefetch/hive comparisons).",
+      "evidence": "No EVTX-vs-EVTX comparator after searching `garbage_intel/windows_*.py`, `garbage_intel/compare.py:79` (generic `compare_runs`), `garbage_intel/windows_artifacts_advanced.py:442` (`diff_audit_policy`), `:1207` (`diff_appx_inventories`), `garbage_intel/windows_forensics.py:630,1635` (prefetch/hive comparisons).",
       "notes": "Only generic diff helpers for other artifact types exist; no function accepts two EVTX files/record sets to compare.",
       "source": "agent-36-classification.md",
       "proposal_count": 81
