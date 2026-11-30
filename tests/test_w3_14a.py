@@ -5,12 +5,15 @@ credenciais reais. As chaves RSA são geradas deterministicamente aqui mesmo.
 """
 
 import base64
+import copy
 import hashlib
 import json
 import random
 import socket
+import subprocess
 import textwrap
 import unittest
+import urllib.request
 from functools import lru_cache
 from unittest.mock import patch
 
@@ -18,6 +21,7 @@ from garbage_intel.errors import ValidationError
 from garbage_intel.sbom import (
     SbomDocument,
     import_cyclonedx_json,
+    import_cyclonedx_xml,
     import_spdx_json,
 )
 from garbage_intel.supply_chain import (
@@ -632,6 +636,198 @@ class OfflineAndAdditiveTests(unittest.TestCase):
         import_cyclonedx_vex(document)
         import_cyclonedx_attestations(document)
         self.assertEqual(json.dumps(document, sort_keys=True), original)
+
+
+# --- lacunas fechadas na auditoria W10 (G-0651..G-0675) ---------------------
+
+class GapRegressionTests(unittest.TestCase):
+    """Regressões para lacunas documentadas em docs/W10_GAP_14A.md."""
+
+    XML_BOM = """<?xml version="1.0" encoding="UTF-8"?>
+<bom xmlns="http://cyclonedx.org/schema/bom/1.6" version="1" specVersion="1.6">
+  <components>
+    <component type="library" bom-ref="lib"><name>lib</name><version>1.0</version>
+      <purl>pkg:generic/lib@1.0</purl></component>
+  </components>
+  <vulnerabilities>
+    <vulnerability bom-ref="vuln-1"><id>CVE-2026-0001</id>
+      <analysis><state>not_affected</state><justification>code_not_present</justification>
+        <response>can_not_fix</response><detail>analise local</detail>
+        <firstIssued>2026-01-01</firstIssued><lastUpdated>2026-02-01</lastUpdated></analysis>
+      <affects><target><ref>pkg:generic/lib@1.0</ref>
+        <versions><version>1.0</version></versions></target></affects>
+    </vulnerability>
+  </vulnerabilities>
+  <attestations>
+    <attestation><summary>revisao</summary>
+      <attestation><designation>review</designation></attestation>
+      <declaration><claim><text>revisado</text></claim></declaration>
+      <evidence><identity><name>ana</name></identity></evidence>
+    </attestation>
+  </attestations>
+</bom>"""
+
+    def test_xml_vex_vdr_and_attestations_are_imported(self):
+        """G-0665/G-0666/G-0667: XML não pode perder entradas singulares."""
+        vex = import_cyclonedx_vex(self.XML_BOM)
+        self.assertEqual(len(vex.entries), 1)
+        entry = vex.entries[0]
+        self.assertEqual(entry.status, "not_affected")
+        self.assertEqual(entry.justification, "code_not_present")
+        self.assertEqual(entry.responses, ("can_not_fix",))
+        self.assertEqual(entry.affects[0].ref, "pkg:generic/lib@1.0")
+        report = associate_vex(vex, import_cyclonedx_xml(self.XML_BOM))
+        self.assertEqual(report.associations[0].component, "lib@1.0")
+        self.assertEqual(report.unresolved, ())
+
+        vdr = import_cyclonedx_vdr(self.XML_BOM)
+        self.assertEqual(vdr.entries[0].detail, "analise local")
+        self.assertEqual(vdr.entries[0].justification, "code_not_present")
+        self.assertEqual(vdr.entries[0].first_issued, "2026-01-01")
+        self.assertEqual(vdr.entries[0].extra["analysis"]["lastUpdated"], "2026-02-01")
+
+        attestation = import_cyclonedx_attestations(self.XML_BOM)
+        self.assertEqual(attestation.entries[0].declaration_type, "claim")
+        self.assertEqual(attestation.entries[0].designation, "review")
+        self.assertEqual(attestation.entries[0].evidence[0]["identity"]["name"], "ana")
+        self.assertEqual(attestation.unsupported, ())
+
+    def test_materials_match_by_normalized_digest(self):
+        """G-0673: sha256 (in-toto) e SHA-256 (SBOM) devem casar por digest."""
+        attestation = import_intoto_attestation({
+            "_type": "https://in-toto.io/Statement/v1",
+            "predicate": {"materials": {"artefato-renomeado": {"sha256": DIGEST}}},
+        })
+        document = bom([
+            component("lib", "1.0", "pkg:generic/lib@1.0",
+                      hashes=[{"alg": "SHA-256", "content": DIGEST}]),
+        ])
+        comparison = compare_attestation_materials(attestation, document)
+        self.assertEqual([item.basis for item in comparison.matched], ["digest"])
+        self.assertEqual(comparison.materials_without_dependency, ())
+        self.assertEqual(comparison.dependencies_without_material, ("app@1.0",))
+
+    def test_obligations_resolve_known_spdx_variants(self):
+        """G-0664: MIT+ e MIT WITH ... são IDs conhecidos, não desconhecidos."""
+        document = bom([
+            component("mais", "1.0", licenses=[{"expression": "MIT+"}]),
+            component("com-excecao", "1.0", licenses=[{"expression": "MIT WITH Classpath-exception-2.0"}]),
+            component("interna", "1.0", licenses=[{"expression": "LicenseRef-interna"}]),
+        ])
+        summary = license_obligations(document)
+        by_component = {item.component: item for item in summary.components}
+        self.assertEqual(by_component["mais@1.0"].flags, ("notice",))
+        self.assertEqual(by_component["com-excecao@1.0"].flags, ("notice",))
+        self.assertEqual(summary.totals["notice"], 2)
+        self.assertEqual(summary.unrecognized, ("LicenseRef-interna",))
+
+    def test_purl_qualifier_order_is_canonical(self):
+        """G-0659: a chave canônica não depende da ordem dos qualificadores."""
+        first = normalize_identifier(" PKG:Generic/Name@V1?b=2&a=1#sub ")
+        second = normalize_identifier("pkg:generic/Name@V1?a=1&b=2#sub")
+        self.assertEqual(first.key, second.key)
+        self.assertEqual(first.parts["qualifiers"], {"a": "1", "b": "2"})
+        self.assertNotEqual(first.key, normalize_identifier("pkg:generic/Name@V1?a=9&b=2").key)
+        self.assertNotEqual(first.key, normalize_identifier("pkg:generic/Name@V2?a=1&b=2").key)
+
+    def test_invalid_artifact_statuses(self):
+        """G-0660/G-0669: bytes ausentes e tipos inválidos são distintos."""
+        document = bom([
+            component("lib", "1.0", "pkg:generic/lib@1.0",
+                      hashes=[{"alg": "SHA-256", "content": DIGEST}]),
+        ])
+        checks = verify_component_hashes(document, {"pkg:generic/lib@1.0": "nao-sao-bytes"})
+        self.assertEqual(checks[0].status, "invalid-artifact")
+        statement = slsa_statement()
+        subjects = verify_provenance_subject(statement, {"app.bin": "nao-sao-bytes"})
+        self.assertEqual(subjects[0].status, "invalid-artifact")
+
+    def test_in_toto_link_format_preserves_materials_and_products(self):
+        """G-0672: link in-toto (signed) também preserva materiais e produtos."""
+        link = {
+            "signed": {
+                "_type": "link",
+                "materials": [{"name": "b", "sha256": OTHER_DIGEST}, {"name": "a", "sha256": DIGEST}],
+                "products": [{"name": "app.bin", "sha256": DIGEST}],
+            },
+        }
+        result = import_intoto_attestation(link)
+        self.assertEqual(result.kind, "link")
+        self.assertEqual([item.name for item in result.materials], ["b", "a"])
+        self.assertEqual([item.name for item in result.products], ["app.bin"])
+        self.assertEqual(result.materials[1].hashes[0], ("sha256", DIGEST))
+
+    def test_build_release_reports_metadata_divergence(self):
+        """G-0675: builder/fonte mudados divergem mesmo com subjects iguais."""
+        def statement(builder):
+            return {
+                "predicateType": "https://slsa.dev/provenance/v1",
+                "subject": [{"name": "app.bin", "digest": {"sha256": DIGEST}}],
+                "predicate": {
+                    "buildDefinition": {
+                        "buildType": "https://example.example/build",
+                        "externalParameters": {"source": f"git+https://example.example/repo@{builder}"},
+                    },
+                    "runDetails": {"builder": {"id": builder}},
+                },
+            }
+
+        build = {"provenance": statement("builder-a"), "artifacts": {"app.bin": DIGEST}}
+        release = {"provenance": statement("builder-b"), "artifacts": {"app.bin": DIGEST}}
+        result = compare_build_release(build, release)
+        self.assertEqual(result.status, "divergent")
+        fields = {item.field for item in result.metadata}
+        self.assertIn("builder_id", fields)
+        self.assertIn("source_uri", fields)
+        self.assertTrue(all(item.status == "changed" for item in result.metadata))
+        self.assertEqual(result.subjects[0].status, "unchanged")
+
+    def test_all_public_analyses_are_offline_and_do_not_mutate_inputs(self):
+        """Não-objetivos: nenhuma API abre rede/processo nem altera entradas."""
+        document = bom([
+            component("lib", "1.0", "pkg:generic/lib@1.0",
+                      hashes=[{"alg": "SHA-256", "content": DIGEST}],
+                      licenses=[{"license": {"id": "MIT"}}]),
+        ], dependencies=[{"ref": "app", "dependsOn": ["pkg:generic/lib@1.0"]}])
+        statement = slsa_statement()
+        envelope = signed_envelope()
+        attestation = {"_type": "https://in-toto.io/Statement/v1",
+                       "predicate": {"materials": {"lib": {"sha256": DIGEST}}}}
+        inputs = {"document": document, "statement": statement,
+                  "envelope": envelope, "attestation": attestation}
+        before = copy.deepcopy(inputs)
+        with patch.object(socket, "socket", side_effect=AssertionError("rede")), \
+             patch.object(socket, "create_connection", side_effect=AssertionError("rede")), \
+             patch("urllib.request.urlopen", side_effect=AssertionError("rede")), \
+             patch.object(subprocess, "Popen", side_effect=AssertionError("processo")):
+            compare_sboms(document, document)
+            build_dependency_graph(document)
+            find_unidentified_components(document)
+            completeness(document)
+            find_components_missing_metadata(document)
+            normalize_identifier("pkg:generic/lib@1.0")
+            component_identifiers(import_cyclonedx_json(document).components[-1])
+            verify_component_hashes(document, {"pkg:generic/lib@1.0": PAYLOAD})
+            find_multi_identifier_components(document)
+            check_license_policy(document, {"allow": ["MIT"]})
+            unknown_license_components(document)
+            license_obligations(document)
+            vex = import_cyclonedx_vex(document)
+            associate_vex(vex, document)
+            import_cyclonedx_vdr(document)
+            import_cyclonedx_attestations(document)
+            import_slsa_provenance(statement)
+            verify_provenance_subject(statement, {"app.bin": PAYLOAD})
+            classify_provenance(statement)
+            verify_attestation_signature(envelope, jwk_key())
+            imported = import_intoto_attestation(attestation)
+            compare_attestation_materials(imported, document)
+            find_unsubstantiated_build_steps(statement, {"files": ["compile.log"]})
+            compare_build_release(
+                {"sbom": document, "provenance": statement, "artifacts": {"app.bin": DIGEST}},
+                {"sbom": document, "provenance": statement, "artifacts": {"app.bin": DIGEST}},
+            )
+        self.assertEqual(inputs, before)
 
 
 if __name__ == "__main__":

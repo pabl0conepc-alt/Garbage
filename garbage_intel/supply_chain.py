@@ -292,6 +292,16 @@ def _digest_status(actual: bytes, declared: Any, algorithm: Any) -> tuple[str, s
     expected = _text(declared).lower()
     return ("match" if hmac.compare_digest(digest, expected) else "mismatch"), digest
 
+def _digest_key(algorithm: Any, digest: Any) -> str:
+    """Chave comum entre digests in-toto e hashes CycloneDX/SPDX.
+
+    In-toto usa ``sha256``; os adaptadores de SBOM normalizam para ``SHA-256``.
+    Sem a normalização, um material com o mesmo digest mas outro nome nunca
+    seria casado (G-0673).
+    """
+    name = _hash_algorithm(algorithm) or _text(algorithm).lower().replace("_", "-")
+    return f"digest:{name}:{_text(digest).lower()}"
+
 
 
 # ---------------------------------------------------------------------------
@@ -626,12 +636,15 @@ def normalize_identifier(value: Any) -> Identifier:
         namespace = "/".join(segments[1:-1])
         name = segments[-1] if segments else ""
         base = "/".join(part for part in (kind_type, namespace, name) if part)
+        canonical_qualifiers = "&".join(f"{key}={value}" for key, value in sorted(qualifiers.items()))
         parts = {
             "type": kind_type, "namespace": namespace, "name": name,
             "identity": f"purl:{base}", "qualifiers": dict(sorted(qualifiers.items())),
             "subpath": subpath,
         }
-        return Identifier("purl", text, f"purl:{location}" + (f"?{qualifier_text}" if separator else ""), parts)
+        canonical_location = base + (f"@{version}" if at else "")
+        key = f"purl:{canonical_location}" + (f"?{canonical_qualifiers}" if separator else "")
+        return Identifier("purl", text, key, parts)
     if text.lower().startswith("cpe:2.3:"):
         fields_cpe = text.split(":")
         return Identifier(
@@ -1000,12 +1013,12 @@ def license_obligations(document: Any) -> LicenseObligationSummary:
             node = parse_license_expression(str(expression))
             for identifier in license_ids(node):
                 identifiers.append(identifier)
-                obligations = LICENSE_OBLIGATIONS.get(identifier)
-                if obligations is None:
+                resolved = _license_lookup(identifier, frozenset(LICENSE_OBLIGATIONS))
+                if resolved is None:
                     unknown.append(identifier)
                     unrecognized.add(identifier)
                 else:
-                    flags.update(obligations)
+                    flags.update(LICENSE_OBLIGATIONS[resolved])
         for flag in flags:
             totals[flag] += 1
         entries.append(LicenseObligation(
@@ -1073,9 +1086,20 @@ def _vulnerability_document(data: Any, label: str) -> SbomDocument:
         return import_cyclonedx_xml(data)
     return import_cyclonedx_json(data)
 
+def _xml_records(value: Any, item_key: str, label: str) -> list[Any]:
+    """Aceita a lista JSON ou o container singular devolvido pelo XML.
+
+    ``import_cyclonedx_xml`` preserva ``{"vulnerability": {...}}`` quando há
+    um único elemento (G-0652). Sem este desembrulho, VEX/VDR/attestations
+    importados de XML (G-0665 a G-0667) perderiam todas as entradas.
+    """
+    if isinstance(value, Mapping) and item_key in value and len(value) == 1:
+        value = [value[item_key]]
+    return _sequence(value, label)
+
 def _affected(raw: Any) -> tuple[AffectedRef, ...]:
     result: list[AffectedRef] = []
-    for item in _sequence(raw, "vulnerability.affects"):
+    for item in _xml_records(raw, "target", "vulnerability.affects"):
         if isinstance(item, Mapping):
             result.append(AffectedRef(_text(item.get("ref")), _texts(item.get("versions"))))
     return tuple(result)
@@ -1084,7 +1108,7 @@ def import_cyclonedx_vex(data: Any) -> VexDocument:
     """G-0665: importa VEX CycloneDX (JSON ou XML) preservando justificativas."""
     doc = _vulnerability_document(data, "VEX")
     entries: list[VexEntry] = []
-    for raw in _sequence(doc.extra.get("vulnerabilities"), "vulnerabilities"):
+    for raw in _xml_records(doc.extra.get("vulnerabilities"), "vulnerability", "vulnerabilities"):
         if not isinstance(raw, Mapping):
             continue
         analysis = raw.get("analysis") if isinstance(raw.get("analysis"), Mapping) else {}
@@ -1153,7 +1177,7 @@ def import_cyclonedx_vdr(data: Any) -> VdrDocument:
     """G-0666: importa CycloneDX VDR preservando cada justificativa e campo."""
     doc = _vulnerability_document(data, "VDR")
     entries: list[VdrEntry] = []
-    for raw in _sequence(doc.extra.get("vulnerabilities"), "vulnerabilities"):
+    for raw in _xml_records(doc.extra.get("vulnerabilities"), "vulnerability", "vulnerabilities"):
         if not isinstance(raw, Mapping):
             continue
         analysis = raw.get("analysis") if isinstance(raw.get("analysis"), Mapping) else {}
@@ -1213,7 +1237,7 @@ def import_cyclonedx_attestations(data: Any) -> AttestationImport:
     doc = _vulnerability_document(data, "attestations")
     entries: list[Attestation] = []
     unsupported: list[UnsupportedDeclaration] = []
-    raw_list = _sequence(doc.extra.get("attestations"), "attestations")
+    raw_list = _xml_records(doc.extra.get("attestations"), "attestation", "attestations")
     for index, raw in enumerate(raw_list):
         if not isinstance(raw, Mapping):
             unsupported.append(UnsupportedDeclaration(index, (), "not-an-object"))
@@ -1237,7 +1261,7 @@ def import_cyclonedx_attestations(data: Any) -> AttestationImport:
             declaration_type=kind,
             declaration=_deep(declaration[kind]),
             evidence=_deep(evidence_items),
-            affiliations=_deep(_sequence(raw.get("affiliations"), "attestation.affiliations")),
+            affiliations=_deep(_xml_records(raw.get("affiliations"), "affiliation", "attestation.affiliations")),
             extra=_deep(raw),
         ))
     return AttestationImport(tuple(entries), tuple(unsupported))
@@ -1617,7 +1641,7 @@ def compare_attestation_materials(attestation: Any, sbom: Any) -> MaterialsCompa
         if key:
             material_keys.setdefault(key, material)
         for algorithm, digest in material.hashes:
-            material_keys.setdefault(f"digest:{algorithm}:{digest.lower()}", material)
+            material_keys.setdefault(_digest_key(algorithm, digest), material)
     matched: list[MaterialMatch] = []
     used: set[int] = set()
     for component in doc.components:
@@ -1629,7 +1653,7 @@ def compare_attestation_materials(attestation: Any, sbom: Any) -> MaterialsCompa
             if identifier.value.lower() in material_keys:
                 candidates.append(("identifier", material_keys[identifier.value.lower()]))
         for algorithm, digest in getattr(component, "hashes", ()):
-            key = f"digest:{algorithm}:{str(digest).lower()}"
+            key = _digest_key(algorithm, digest)
             if key in material_keys:
                 candidates.append(("digest", material_keys[key]))
         for basis, material in candidates:
