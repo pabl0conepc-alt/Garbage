@@ -22,7 +22,7 @@ zipapp. There is no telemetry, no cloud account and no hidden collection.
 | Preservation | Capture a page as evidence (exact bytes, final URL, status, redirects, server address, headers, time) with a text-only working copy; verifiable package (manifest with custody chain, SHA256SUMS, stand-alone verify.py); daily integrity re-check |
 | Companies | CNPJ: public Receita record (partners as counts only, the owner's CPF masked in individual entrepreneurs' names), map by CEP, the company's .br domains, IP blocks and AS counted by Registro.br, likely sites confirmed by the domain holder's CNPJ, and, with a free Portal da Transparência key, federal sanctions (CEIS, CNEP, CEPIM, leniency), federal contracts and the largest payments of the last two years |
 | Sources and entities | Source registry with access time and verification; canonical entities with aliases, confidence and relationships; entity resolution (exact, probable, weak candidates, analyst-approved merge) |
-| Multi-source search | One artifact (domain, IP, CIDR, URL, email, hash, ASN, CVE, CNPJ, address or coordinates) fanned out to 50 connectors with live per-source status, cache, rate limits and async runs; CPF and phone numbers are checked offline only (validity, region, line type), never looked up |
+| Multi-source search | One artifact (domain, IP, CIDR, URL, email, hash, ASN, CVE, CNPJ, address or coordinates) fanned out to 92 connectors with live per-source status, cache, rate limits and async runs; CPF and phone numbers are checked offline only (validity, region, line type), never looked up |
 | Sniper (cascade search) | One indicator plus a stated purpose; related indicators (DNS answers, certificate names, subdomains, ASNs, CVEs, an organisation's official site) are discovered and queried in turn within depth, query and per-level budgets, a relevance threshold and a scope lock. Findings carry source, method, time, confidence (confirmed, probable, possible, unverified, contradictory) and raw data; personal data of third parties is suppressed with a stated reason; graph, history, connector panel with per-source switches, JSON/CSV/HTML/PDF reports, audit, retention and deletion on demand. New sources: GLEIF, SEC EDGAR, Wikidata, ICIJ Offshore Leaks, PNCP, CIRCL Vulnerability-Lookup, mempool.space, Blockscout, Blockchair; with keys from the environment: SecurityTrails, Netlas, Hunter (counts), EmailRep, Brave, Google Programmable Search, Tavily, Exa, Etherscan, OpenCorporates, Companies House, OpenSanctions; Sherlock, Maigret and theHarvester when installed. See [docs/SNIPER.md](docs/SNIPER.md) |
 | Accounts and usernames | Discord IDs and invites, Roblox, Telegram, Minecraft and Steam public profiles; a username across 17 sites plus offline variations; Have I Been Pwned breach names with your own key |
 | News and research | `topic:` search across GDELT, Hacker News, Wikipedia/Wikidata, Crossref and OpenAlex; RSS/Atom feeds by URL |
@@ -32,6 +32,7 @@ zipapp. There is no telemetry, no cloud account and no hidden collection.
 | Monitoring | Saved queries on a local schedule, differences between runs (what appeared, what disappeared, ignoring counts that drift on their own), warnings for TLS certificates and domain registrations within 30 days of expiry, in-app notifications and a webhook (Discord, Slack or JSON) for changes, failures and evidence integrity |
 | Graph and board | Relationship graph with eight layouts, multi-select, pin/hide, undo/redo, minimap, matrix and timeline views, path finding, PNG/SVG/GraphML/JSON export and GraphML/JSON import; investigation board with layers and autosave |
 | Analysis | Indicator extraction with refanging and provenance, correlation, analytics dashboard, typosquatting candidates (Rust) |
+| Offline analysis library | 29 standard-library-only modules for operator-supplied bytes and exports: acquisition metadata, partition tables, Windows/Linux/macOS/mobile/browser artifacts, PCAP/SMB2, PDF revision chains, OCI/CloudTrail inventories and IAM policies, CAPA/SARIF/SBOM/vulnerability/bulk imports, a Ghidra bridge, incident model, hunt notebook, deletion audit and diagnostics. No network, no execution of input; index below |
 | E-mail | .eml files and pasted headers: the Received chain with delays and the first public IP, SPF/DKIM/DMARC verdicts, Return-Path / Reply-To / DKIM / Message-ID domains that differ from the sender, display-name spoofing, disguised links and attachments (hashed, never opened) |
 | E-mail and domain posture | Grade A–F for SPF, DMARC, DKIM (common selectors), DNSSEC, MTA-STS, TLS-RPT, BIMI and CAA from public DNS, mail provider and disposable-mail domains |
 | Live URL check | On request: every redirect hop (status, address, server), the final page read without running it (title, forms and where a password field posts, other hosts it loads, frames, obfuscated scripts, downloads, technologies) and a screenshot from a headless Chromium or Firefox with a throwaway profile, JavaScript off unless chosen; stored with its screenshot |
@@ -56,6 +57,32 @@ People are out of scope by design: no person or username search, no breach
 or stealer-log data, no profile correlation. Person, username and profile
 entities can be recorded by hand but are never transform inputs and never
 leave in CTI exports.
+
+## Modules and tools added in waves 1 and 2
+
+The registry and the docs below are the index of the new work; each entry has
+its own tests and a Python fallback where it touches an optional helper.
+
+**Wave 1 — acquisition, artifacts, import/export and privacy**
+
+| Area | Modules | Details |
+| --- | --- | --- |
+| Acquisition and preservation | `acquisition.py`, `bagit.py`, `browser_artifacts.py`, `deletion_audit.py` | [ACQUISITION.md](docs/ACQUISITION.md), [BAGIT.md](docs/BAGIT.md), [BROWSER_ARTIFACTS.md](docs/BROWSER_ARTIFACTS.md), [DELETION_AUDIT.md](docs/DELETION_AUDIT.md) |
+| Host and document artifacts | `windows_artifacts.py`, `macos_artifacts.py`, `linux_artifacts.py`, `mobile_artifacts.py`, `partition_tables.py`, `smb_parser.py`, `pdf_revisions.py` | [WINDOWS_ARTIFACTS.md](docs/WINDOWS_ARTIFACTS.md), [MACOS_ARTIFACTS.md](docs/MACOS_ARTIFACTS.md), [LINUX_ARTIFACTS.md](docs/LINUX_ARTIFACTS.md), [MOBILE_ARTIFACTS.md](docs/MOBILE_ARTIFACTS.md), [PARTITION_TABLES.md](docs/PARTITION_TABLES.md), [SMB_PARSER.md](docs/SMB_PARSER.md), [PDF_REVISIONS.md](docs/PDF_REVISIONS.md) |
+| Import and export | `bulk_import.py`, `capa_import.py`, `vuln_import.py`, `reverse_export.py`, `sarif_code.py`, `sbom.py`, `sigma_validator.py`, `oci_inventory.py`, `cloud_audit.py` | [BULK_IMPORT.md](docs/BULK_IMPORT.md), [CAPA_IMPORT.md](docs/CAPA_IMPORT.md), [VULN_IMPORT.md](docs/VULN_IMPORT.md), [REVERSE_EXPORT.md](docs/REVERSE_EXPORT.md), [SARIF_CODE.md](docs/SARIF_CODE.md), [SBOM.md](docs/SBOM.md), [SIGMA_VALIDATOR.md](docs/SIGMA_VALIDATOR.md), [OCI_INVENTORY.md](docs/OCI_INVENTORY.md), [CLOUD_AUDIT.md](docs/CLOUD_AUDIT.md) |
+| Cases and investigations | `incident_model.py`, `hunt_notebook.py`, `pcap_offline.py` | [INCIDENT_MODEL.md](docs/INCIDENT_MODEL.md), [HUNT_NOTEBOOK.md](docs/HUNT_NOTEBOOK.md), [PCAP_OFFLINE.md](docs/PCAP_OFFLINE.md) |
+| Privacy, limits and offline mode | `redaction.py`, `offline_guard.py`, `parser_cache.py`, `parser_limits.py`, `schema_audit.py` | [SECURITY.md](docs/SECURITY.md), [OFFLINE_GUARD.md](docs/OFFLINE_GUARD.md), [PARSER_CACHE.md](docs/PARSER_CACHE.md), [PARSER_LIMITS.md](docs/PARSER_LIMITS.md), [SCHEMA_AUDIT.md](docs/SCHEMA_AUDIT.md) |
+| Interface | `web/a11y.js`, `web/hexview.js` and their styles, `web/views-ops.js` | [ACCESSIBILITY.md](docs/ACCESSIBILITY.md), [A11Y_AUDIT_TOOL.md](docs/A11Y_AUDIT_TOOL.md), [HEX_VIEWER.md](docs/HEX_VIEWER.md), [UI_UTILITIES_VIEWS.md](docs/UI_UTILITIES_VIEWS.md) |
+
+**Wave 2 — runtime hardening, operator tools and interface polish**
+
+| Area | Modules / tools | Details |
+| --- | --- | --- |
+| Runtime and API | `workspace.py` search, `monitoring.py` schedules, `intel.py`, `sniper/engine.py`, `sniper/connectors_*`, `validation.py`, `cli.py`, `api.py`, `net.py` | [WORKSPACE_SEARCH.md](docs/WORKSPACE_SEARCH.md), [MONITORING_SCHED.md](docs/MONITORING_SCHED.md), [INTEL_RUNTIME_IMPROVEMENTS.md](docs/INTEL_RUNTIME_IMPROVEMENTS.md), [SNIPER_ENGINE_IMPROVEMENTS.md](docs/SNIPER_ENGINE_IMPROVEMENTS.md), [SNIPER_CONNECTORS_IMPROVEMENTS.md](docs/SNIPER_CONNECTORS_IMPROVEMENTS.md), [VALIDATION_LAYER.md](docs/VALIDATION_LAYER.md), [CLI_UX.md](docs/CLI_UX.md), [API_ROUTES_IMPROVEMENTS.md](docs/API_ROUTES_IMPROVEMENTS.md), [NET_HARDENING.md](docs/NET_HARDENING.md) |
+| CTI, reporting and transforms | `modules/yara_engine.py`, `modules/sigma.py`, `reporting.py`, `cti_export.py`, `cti_platforms.py`, `transforms.py` | [YARA_ENGINE_IMPROVEMENTS.md](docs/YARA_ENGINE_IMPROVEMENTS.md), [SIGMA_VALIDATOR.md](docs/SIGMA_VALIDATOR.md), [REPORTING_IMPROVEMENTS.md](docs/REPORTING_IMPROVEMENTS.md), [CTI_EXPORT.md](docs/CTI_EXPORT.md), [CTI_PLATFORMS_IMPROVEMENTS.md](docs/CTI_PLATFORMS_IMPROVEMENTS.md), [TRANSFORMS_IMPROVEMENTS.md](docs/TRANSFORMS_IMPROVEMENTS.md) |
+| Native helpers and packaging | `native/` C, C++ and Rust with Python fallbacks, `tools/build_zipapp.py`, `tools/check_fixtures.py`, `tools/check_test_count_docs.py`, `garbage_intel/fixture_audit.py` | [NATIVE_FALLBACKS.md](docs/NATIVE_FALLBACKS.md), [NATIVE_BUILD.md](docs/NATIVE_BUILD.md), [BUILD_ZIPAPP_IMPROVEMENTS.md](docs/BUILD_ZIPAPP_IMPROVEMENTS.md), [FIXTURE_CHECK_TOOL.md](docs/FIXTURE_CHECK_TOOL.md), [CI_WORKFLOW.md](docs/CI_WORKFLOW.md), [TEST_COVERAGE.md](docs/TEST_COVERAGE.md) |
+| Operator tools (`tools/`) | `benchmark.py`, `config_validator.py`, `evidence_export.py`, `log_viewer.py`, `migration_helper.py`, `release_manifest.py`, `security_scan.py`, `build_world_map.py`, `run.sh`/`run.ps1` | [BENCHMARK_TOOL.md](docs/BENCHMARK_TOOL.md), [CONFIG_VALIDATOR_TOOL.md](docs/CONFIG_VALIDATOR_TOOL.md), [EVIDENCE_EXPORT_TOOL.md](docs/EVIDENCE_EXPORT_TOOL.md), [LOG_VIEWER_TOOL.md](docs/LOG_VIEWER_TOOL.md), [MIGRATION_HELPER_TOOL.md](docs/MIGRATION_HELPER_TOOL.md), [RELEASE_MANIFEST.md](docs/RELEASE_MANIFEST.md), [SECURITY_TOOLING.md](docs/SECURITY_TOOLING.md), [WORLD_MAP_TOOL.md](docs/WORLD_MAP_TOOL.md), [RUN_SCRIPTS.md](docs/RUN_SCRIPTS.md) |
+| Interface | `web/forms.js`, `web/i18n.js`, `web/keyboard.js`, `web/print.css`, `web/responsive.css`, `web/tools.js`, graph views and layouts | [UI_FORMS.md](docs/UI_FORMS.md), [UI_I18N.md](docs/UI_I18N.md), [UI_KEYBOARD.md](docs/UI_KEYBOARD.md), [UI_PRINT.md](docs/UI_PRINT.md), [UI_RESPONSIVE.md](docs/UI_RESPONSIVE.md), [UI_GRAPH_PERF.md](docs/UI_GRAPH_PERF.md), [UI_CONTRAST.md](docs/UI_CONTRAST.md), [UI_NAV_ROUTING.md](docs/UI_NAV_ROUTING.md) |
 
 ## Quick start
 
@@ -270,13 +297,14 @@ web/ (vanilla JS) ── same-origin JSON ──> garbage_intel/api.py
                                               │
                                               ├─ validation + module gate
                                               ├─ store / entities / sources / evidence / boards
-                                              ├─ modules/ (indicators, hardening, lookalikes, imaging, file_intel, kev)
+                                              ├─ modules/ (indicators, hardening, lookalikes, imaging, file_intel, kev, connectors)
+                                              ├─ offline libraries/ (29 stdlib-only readers, see the index above)
                                               ├─ optional native/ C, C++ and Rust helpers
                                               └─ SQLite + evidence files
 ```
 
 - No framework, bundler or CDN.
-- SQLite migrations are additive; schema version 3 adds file-analysis history.
+- SQLite migrations are additive; schema version 20 adds the Sniper cascade-search tables.
 - The HTTP server enforces loopback Host/Origin, a strict CSP, `no-store`,
   `nosniff`, `no-referrer` and bounded bodies.
 - Reports and UI escape record content.
@@ -292,12 +320,23 @@ python3 -m compileall -q garbage_intel tests
 for f in web/*.js; do node --check "$f"; done
 ```
 
-Current result: **295 tests pass** with the native build present (native
-parity tests skip cleanly without it). They include an end-to-end run of a
-whole case over HTTP and a contract check between the web interface and the
-API routes. `tools/a11y_audit.js` audits every screen in a real browser for
-names, labels, contrast, ids and headings. See [TESTING.md](docs/TESTING.md)
-for what is and is not verified.
+Local helper commands (no network):
+
+```sh
+python3 tools/check_fixtures.py
+python3 -m unittest tests.test_sbom -v   # any single module, e.g. test_pcap_offline
+python3 tools/build_world_map.py <land.geojson> <borders.geojson> web/world.json
+```
+
+Current result (2026-11-30): **4256 tests run, OK (34 skipped)** — 4222 executed
+and passed. The remaining 34 skips depend on optional native/platform tooling
+(the PowerShell launcher cases need `pwsh`/`powershell`, which is not installed
+on this host).
+The active tests include an end-to-end run of a whole case over HTTP and a
+contract check between the web interface and the API routes.
+`tools/a11y_audit.js` audits every screen in a real browser for names, labels,
+contrast, ids and headings. See [TESTING.md](docs/TESTING.md) for the list of
+skipped tests and for what is and is not verified.
 
 Optional native helpers:
 
@@ -349,6 +388,20 @@ Report vulnerabilities privately; see [SECURITY.md](docs/SECURITY.md).
 - [Development](docs/DEVELOPMENT.md)
 - [Development status](DEVELOPMENT_STATUS.md)
 - [Sniper: cascade OSINT search and API key setup](docs/SNIPER.md)
+- [Offline module and tool index](#offline-module-and-tool-index)
+- [OSINT/CTI expansion plan](docs/PLANO_OSINT_CSINT.md)
+- [Tool catalogue and scope](docs/CATALOGO_FERRAMENTAS.md)
+
+### Offline module documents
+
+- [Acquisition metadata](docs/ACQUISITION.md) · [BagIt transfer](docs/BAGIT.md) · [Browser artifacts](docs/BROWSER_ARTIFACTS.md)
+- [Linux artifacts](docs/LINUX_ARTIFACTS.md) · [macOS artifacts](docs/MACOS_ARTIFACTS.md) · [Mobile artifacts](docs/MOBILE_ARTIFACTS.md) · [Windows artifacts](docs/WINDOWS_ARTIFACTS.md)
+- [Partition tables](docs/PARTITION_TABLES.md) · [PCAP/PCAPNG](docs/PCAP_OFFLINE.md) · [SMB2/SMB3](docs/SMB_PARSER.md) · [PDF revisions](docs/PDF_REVISIONS.md)
+- [OCI inventory](docs/OCI_INVENTORY.md) · [Cloud audit](docs/CLOUD_AUDIT.md)
+- [Bulk import](docs/BULK_IMPORT.md) · [CAPA import](docs/CAPA_IMPORT.md) · [Ghidra bridge](docs/REVERSE_EXPORT.md) · [SARIF code](docs/SARIF_CODE.md) · [SBOM](docs/SBOM.md) · [Sigma validator](docs/SIGMA_VALIDATOR.md) · [Vulnerability import](docs/VULN_IMPORT.md)
+- [Deletion audit](docs/DELETION_AUDIT.md) · [Hunt notebook](docs/HUNT_NOTEBOOK.md) · [Incident model](docs/INCIDENT_MODEL.md) · [Offline guard](docs/OFFLINE_GUARD.md)
+- [Parser cache](docs/PARSER_CACHE.md) · [Parser limits](docs/PARSER_LIMITS.md) · [Schema audit](docs/SCHEMA_AUDIT.md)
+- [CTI export labelling](docs/CTI_EXPORT.md) · [Operator tools](docs/FERRAMENTAS_OPERADOR.md) · [Hex viewer](docs/HEX_VIEWER.md) · [Accessibility](docs/ACCESSIBILITY.md)
 
 ## Licence and provenance
 

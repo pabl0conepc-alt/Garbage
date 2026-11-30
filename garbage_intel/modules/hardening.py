@@ -407,6 +407,7 @@ def describe_hardening(kind: str, data: bytes) -> dict[str, Any] | None:
         return None
     raw = native.hardening_raw(kind, data)
     if raw is None:
+        native.fallback_notice("c_file_intelligence")
         raw = _elf_raw(data) if kind == "elf" else _pe_raw(data)
     if raw is None:
         return None

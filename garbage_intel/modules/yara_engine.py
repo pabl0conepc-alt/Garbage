@@ -18,28 +18,68 @@ outside tests use :func:`run_isolated`, which scans in a separate process with
 a deadline.
 
 A matching rule means the bytes fit the author's pattern. It is not a verdict.
+
+Resource limits (``MAX_SOURCE``, ``MAX_RULES``, ``MAX_STRINGS`` and
+``MAX_STRINGS_PER_RULE``) are enforced while parsing, before a rule is stored.
+Errors carry a line, the rule name and an actionable hint. Compilation can be
+reused through an opt-in, in-memory :class:`CompilationCache`; without a cache
+(the default) every call compiles from scratch. See
+``docs/YARA_ENGINE_IMPROVEMENTS.md`` for the full fallback contract.
 """
 
 from __future__ import annotations
 
+import hashlib
 import multiprocessing
+import os
 import re
 import struct
+import sys
+import threading
+from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 MAX_SOURCE = 256 * 1024
 MAX_RULES = 500
 MAX_STRINGS = 10_000
+MAX_STRINGS_PER_RULE = 1_000
 MAX_MATCHES_PER_STRING = 10_000
 MAX_JUMP = 65_536
 MAX_REPORTED_MATCHES = 10
 
+# Bumped whenever parsing/scanning semantics or the limits above change, so an
+# entry produced by an older engine can never be reused from a cache.
+CACHE_FORMAT_VERSION = "yara-subset-1"
+DEFAULT_CACHE_ENTRIES = 64
+
 
 class YaraError(ValueError):
-    def __init__(self, message: str, line: int = 0) -> None:
-        super().__init__(f"line {line}: {message}" if line else message)
-        self.line = line
+    """A source/compile error with line, rule name and an actionable hint."""
+
+    def __init__(self, message: str, line: int = 0, *, rule: str | None = None, hint: str = "") -> None:
+        self.message = message
+        self.line = int(line or 0)
+        self.rule = rule
+        self.hint = hint
+        super().__init__(self._render())
+
+    def _render(self) -> str:
+        prefix = f"line {self.line}: " if self.line else ""
+        context = f"rule '{self.rule}': " if self.rule else ""
+        hint = f" (hint: {self.hint})" if self.hint else ""
+        return f"{prefix}{context}{self.message}{hint}"
+
+    def __str__(self) -> str:
+        return self._render()
+
+    def with_rule(self, name: str) -> YaraError:
+        """Attach the enclosing rule name (used once the name is known)."""
+        if not self.rule:
+            self.rule = name
+            self.args = (str(self),)
+        return self
 
 
 @dataclass
@@ -84,6 +124,13 @@ _INT_FUNCTIONS = {
     "int8be": (">b", 1), "int16be": (">h", 2), "int32be": (">i", 4),
 }
 _TEXT_ESCAPES = {"n": b"\n", "t": b"\t", "r": b"\r", '"': b'"', "\\": b"\\"}
+_STRING_MODIFIERS = frozenset(
+    {"nocase", "wide", "ascii", "fullword", "private", "xor", "base64", "base64wide"}
+)
+# Words that may legally follow the strings section; they are not modifiers.
+_SECTION_WORDS = frozenset(
+    {"condition", "strings", "meta", "rule", "global", "private", "import", "include"}
+)
 
 
 class _Source:
@@ -95,8 +142,8 @@ class _Source:
     def line(self) -> int:
         return self.text.count("\n", 0, self.position) + 1
 
-    def error(self, message: str) -> YaraError:
-        return YaraError(message, self.line)
+    def error(self, message: str, *, hint: str = "") -> YaraError:
+        return YaraError(message, self.line, hint=hint)
 
     def skip(self) -> None:
         text = self.text
@@ -140,6 +187,12 @@ class _Source:
         match = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}").match(self.text, self.position)
         if not match:
             raise self.error("expected an identifier")
+        following = self.text[match.end() : match.end() + 1]
+        if following and (following.isalnum() or following == "_"):
+            raise self.error(
+                "identifier is longer than 128 characters",
+                hint="rename it to at most 128 ASCII letters, digits or underscores",
+            )
         self.position = match.end()
         return match.group(0)
 
@@ -309,10 +362,17 @@ def _string_definition(source: _Source, identifier: str) -> YaraString:
     while True:
         source.skip()
         word = re.compile(r"[a-z0-9]+").match(source.text, source.position)
-        if not word or word.group(0) not in {"nocase", "wide", "ascii", "fullword", "private", "xor", "base64", "base64wide"}:
+        if not word:
             break
-        source.position = word.end()
         name = word.group(0)
+        if name not in _STRING_MODIFIERS:
+            if name in _SECTION_WORDS:
+                break
+            raise source.error(
+                f"unsupported string modifier '{name}'",
+                hint=f"supported modifiers: {', '.join(sorted(_STRING_MODIFIERS))}",
+            )
+        source.position = word.end()
         if name in ("base64", "base64wide"):
             raise source.error(f"the {name} modifier is not supported")
         if name == "xor":
@@ -482,7 +542,10 @@ class _ConditionParser:
             return ""
         identifier = "$" + name
         if identifier not in self.strings:
-            raise source.error(f"undefined string {sigil}{name}")
+            raise source.error(
+                f"undefined string {sigil}{name}",
+                hint="declare it as '$" + name + " = ...' in this rule's strings section",
+            )
         return identifier
 
     def _index(self) -> Any:
@@ -670,11 +733,156 @@ class _ConditionParser:
 # Compilation
 
 
-def compile_rules(text: str) -> RuleSet:
-    if not isinstance(text, str) or not text.strip():
-        raise YaraError("rule source is empty")
+def _validate_source_input(text: Any) -> None:
+    """Validate cheap properties before any parsing or cache lookup."""
+
+    if not isinstance(text, str):
+        raise YaraError("rule source must be a string, not " + type(text).__name__)
+    if not text.strip():
+        raise YaraError(
+            "rule source is empty",
+            hint="add at least one 'rule name { condition: ... }' block",
+        )
+    nul = text.find("\x00")
+    if nul != -1:
+        raise YaraError(
+            "rule source contains a NUL byte",
+            line=text.count("\n", 0, nul) + 1,
+            hint="remove the byte or write it as the escape \\x00",
+        )
     if len(text.encode("utf-8")) > MAX_SOURCE:
-        raise YaraError(f"rule source exceeds {MAX_SOURCE // 1024} KiB")
+        raise YaraError(
+            f"rule source exceeds {MAX_SOURCE // 1024} KiB",
+            hint="split the rules into smaller rule sets or remove comments",
+        )
+
+
+def source_key(source: str) -> str:
+    """Return a stable key for a source, including the engine version stamp."""
+
+    if not isinstance(source, str):
+        raise TypeError("rule source must be a string")
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    return f"{CACHE_FORMAT_VERSION}:{digest}"
+
+
+def _copy_ruleset(ruleset: RuleSet) -> RuleSet:
+    """Detach mutable containers; compiled strings and the AST are read-only."""
+
+    return RuleSet(
+        rules=[
+            YaraRule(
+                name=rule.name,
+                tags=list(rule.tags),
+                meta=dict(rule.meta),
+                strings=list(rule.strings),
+                condition=rule.condition,
+                private=rule.private,
+                is_global=rule.is_global,
+            )
+            for rule in ruleset.rules
+        ]
+    )
+
+
+class CompilationCache:
+    """Bounded, thread-safe LRU of successfully compiled rule sources.
+
+    Compilation is opt-in: pass an instance to :func:`compile_rules`, or call
+    :meth:`compile`. Keys from :func:`source_key` include
+    :data:`CACHE_FORMAT_VERSION`, so a rule compiled by a different engine
+    version is never reused. Only successful compilations are stored; errors
+    are always re-raised and recomputed. Both stored and returned rule sets are
+    detached containers, so callers cannot mutate the cached value.
+    """
+
+    def __init__(self, max_entries: int = DEFAULT_CACHE_ENTRIES) -> None:
+        if not isinstance(max_entries, int) or isinstance(max_entries, bool):
+            raise TypeError("max_entries must be an integer")
+        if max_entries < 1:
+            raise ValueError("max_entries must be at least 1")
+        self.max_entries = max_entries
+        self._entries: OrderedDict[str, RuleSet] = OrderedDict()
+        self._lock = threading.RLock()
+        self._hits = 0
+        self._misses = 0
+
+    def get(self, source: str) -> RuleSet | None:
+        """Return a detached rule set, or ``None`` on a miss."""
+
+        key = source_key(source)
+        with self._lock:
+            ruleset = self._entries.get(key)
+            if ruleset is None:
+                self._misses += 1
+                return None
+            self._entries.move_to_end(key)
+            self._hits += 1
+            return _copy_ruleset(ruleset)
+
+    def put(self, source: str, ruleset: RuleSet) -> str:
+        """Store a detached copy of ``ruleset`` and return its key."""
+
+        if not isinstance(ruleset, RuleSet):
+            raise TypeError("ruleset must be a RuleSet")
+        key = source_key(source)
+        with self._lock:
+            self._entries[key] = _copy_ruleset(ruleset)
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+        return key
+
+    def compile(self, source: str) -> RuleSet:
+        """Compile ``source``, reusing a cached result when possible."""
+
+        return compile_rules(source, cache=self)
+
+    def clear(self) -> int:
+        """Drop every entry (explicit maintenance only); return the count."""
+
+        with self._lock:
+            removed = len(self._entries)
+            self._entries.clear()
+            return removed
+
+    def stats(self) -> dict[str, Any]:
+        """Return non-sensitive counters for diagnostics."""
+
+        with self._lock:
+            return {
+                "entries": len(self._entries),
+                "max_entries": self.max_entries,
+                "hits": self._hits,
+                "misses": self._misses,
+            }
+
+    def __len__(self) -> int:
+        return self.stats()["entries"]
+
+
+def compile_rules(text: str, *, cache: CompilationCache | None = None) -> RuleSet:
+    """Compile ``text`` into a :class:`RuleSet`.
+
+    ``cache`` is optional; when omitted no compilation result is retained.
+    """
+
+    _validate_source_input(text)
+    if cache is not None and not isinstance(cache, CompilationCache):
+        raise TypeError("cache must be a CompilationCache instance or None")
+    if cache is not None:
+        cached = cache.get(text)
+        if cached is not None:
+            return cached
+    ruleset = _compile_rules_uncached(text)
+    if cache is not None:
+        cache.put(text, ruleset)
+    return ruleset
+
+
+def _compile_rules_uncached(text: str) -> RuleSet:
+    """Parse a validated source. Internal: no cache and no limit shortcuts."""
+
     source = _Source(text)
     ruleset = RuleSet()
     names: set[str] = set()
@@ -683,8 +891,16 @@ def compile_rules(text: str) -> RuleSet:
         source.skip()
         if source.position >= len(text):
             break
+        if len(ruleset.rules) >= MAX_RULES:
+            raise source.error(
+                f"more than {MAX_RULES} rules in one rule set",
+                hint="split them into several rule sets and enable them together",
+            )
         if source.peek("import") or source.peek("include"):
-            raise source.error("modules and includes are not supported")
+            raise source.error(
+                "modules and includes are not supported",
+                hint="only the built-in YARA subset of this engine is available",
+            )
         private = is_global = False
         while True:
             if source.accept("private"):
@@ -696,63 +912,83 @@ def compile_rules(text: str) -> RuleSet:
         source.expect("rule")
         name = source.identifier()
         if name in _KEYWORDS or name in _INT_FUNCTIONS:
-            raise source.error(f"'{name}' is a reserved word")
+            raise source.error(f"'{name}' is a reserved word", hint="choose another rule name")
         if name in names:
-            raise source.error(f"duplicate rule '{name}'")
+            raise source.error(f"duplicate rule '{name}'", hint="names must be unique in a rule set")
         tags: list[str] = []
         if source.accept(":"):
             while not source.peek("{"):
                 tags.append(source.identifier())
         source.expect("{")
-        meta: dict[str, Any] = {}
-        if source.accept("meta"):
+        try:
+            meta: dict[str, Any] = {}
+            if source.accept("meta"):
+                source.expect(":")
+                while not (source.peek("strings") or source.peek("condition")):
+                    key = source.identifier()
+                    if key in meta:
+                        raise source.error(
+                            f"duplicate meta key '{key}'",
+                            hint="each meta key may appear only once per rule",
+                        )
+                    source.expect("=")
+                    source.skip()
+                    if source.text.startswith('"', source.position):
+                        meta[key] = source.text_string().decode("utf-8", errors="replace")
+                    elif source.accept("true"):
+                        meta[key] = True
+                    elif source.accept("false"):
+                        meta[key] = False
+                    else:
+                        number = source.match(r"-?(?:0x[0-9A-Fa-f]+|\d+)")
+                        if not number:
+                            raise source.error(
+                                f"invalid value for meta '{key}'",
+                                hint="use a quoted string, true, false or an integer",
+                            )
+                        meta[key] = int(number.group(0), 0)
+            strings: list[YaraString] = []
+            if source.accept("strings"):
+                source.expect(":")
+                anonymous = 0
+                while source.accept("$"):
+                    if len(strings) >= MAX_STRINGS_PER_RULE:
+                        raise source.error(
+                            f"more than {MAX_STRINGS_PER_RULE} strings in one rule",
+                            hint="split the rule into several rules",
+                        )
+                    if string_total + len(strings) >= MAX_STRINGS:
+                        raise source.error(
+                            f"more than {MAX_STRINGS} strings in one rule set",
+                            hint="reduce the number of strings or split the rule set",
+                        )
+                    found = re.compile(r"[A-Za-z0-9_]*").match(text, source.position)
+                    label = found.group(0)
+                    source.position = found.end()
+                    if not label:
+                        anonymous += 1
+                        identifier = f"$__anonymous{anonymous}"
+                    else:
+                        identifier = "$" + label
+                    if any(item.identifier == identifier for item in strings):
+                        raise source.error(
+                            f"duplicate string {identifier}",
+                            hint="give each string in a rule a distinct name",
+                        )
+                    source.expect("=")
+                    strings.append(_string_definition(source, identifier))
+                string_total += len(strings)
+            source.expect("condition")
             source.expect(":")
-            while not (source.peek("strings") or source.peek("condition")):
-                key = source.identifier()
-                source.expect("=")
-                source.skip()
-                if source.text.startswith('"', source.position):
-                    meta[key] = source.text_string().decode("utf-8", errors="replace")
-                elif source.accept("true"):
-                    meta[key] = True
-                elif source.accept("false"):
-                    meta[key] = False
-                else:
-                    number = source.match(r"-?(?:0x[0-9A-Fa-f]+|\d+)")
-                    if not number:
-                        raise source.error(f"invalid value for meta '{key}'")
-                    meta[key] = int(number.group(0), 0)
-        strings: list[YaraString] = []
-        if source.accept("strings"):
-            source.expect(":")
-            anonymous = 0
-            while source.accept("$"):
-                found = re.compile(r"[A-Za-z0-9_]*").match(text, source.position)
-                label = found.group(0)
-                source.position = found.end()
-                if not label:
-                    anonymous += 1
-                    identifier = f"$__anonymous{anonymous}"
-                else:
-                    identifier = "$" + label
-                if any(item.identifier == identifier for item in strings):
-                    raise source.error(f"duplicate string {identifier}")
-                source.expect("=")
-                strings.append(_string_definition(source, identifier))
-            string_total += len(strings)
-            if string_total > MAX_STRINGS:
-                raise source.error(f"more than {MAX_STRINGS} strings")
-        source.expect("condition")
-        source.expect(":")
-        parser = _ConditionParser(source, [item.identifier for item in strings], set(names))
-        condition = parser.parse()
-        source.expect("}")
+            parser = _ConditionParser(source, [item.identifier for item in strings], set(names))
+            condition = parser.parse()
+            source.expect("}")
+        except YaraError as exc:
+            raise exc.with_rule(name) from None
         names.add(name)
         ruleset.rules.append(YaraRule(name, tags, meta, strings, condition, private, is_global))
-        if len(ruleset.rules) > MAX_RULES:
-            raise source.error(f"more than {MAX_RULES} rules")
     if not ruleset.rules:
-        raise YaraError("no rules defined")
+        raise YaraError("no rules defined", hint="add a 'rule name { condition: ... }' block")
     return ruleset
 
 
@@ -1006,28 +1242,113 @@ def scan(ruleset: RuleSet, data: bytes) -> dict[str, Any]:
     return {"matches": matched, "capped_strings": capped}
 
 
-def _isolated_worker(connection: Any, sources: list[tuple[str, str, str]], data: bytes) -> None:
-    output = []
+def _isolated_worker(
+    connection: Any,
+    sources: list[tuple[str, str, str]],
+    data: bytes,
+    compiled: dict[str, tuple[str, RuleSet]],
+) -> None:
+    output: list[dict[str, Any]] = []
     for identifier, name, text in sources:
+        entry: dict[str, Any] = {
+            "ruleset_id": identifier, "ruleset": name, "matches": [],
+            "capped_strings": [], "error": "", "line": 0, "rule": "", "hint": "",
+        }
         try:
-            result = scan(compile_rules(text), data)
-            output.append({"ruleset_id": identifier, "ruleset": name, **result, "error": ""})
-        except YaraError as exc:
-            output.append({"ruleset_id": identifier, "ruleset": name, "matches": [], "capped_strings": [], "error": str(exc)})
+            ruleset = None
+            candidate = compiled.get(identifier)
+            if (
+                isinstance(candidate, tuple)
+                and len(candidate) == 2
+                and candidate[0] == source_key(text)
+                and isinstance(candidate[1], RuleSet)
+            ):
+                ruleset = candidate[1]
+            if ruleset is None:
+                ruleset = compile_rules(text)
+            result = scan(ruleset, data)
+            entry["matches"] = result["matches"]
+            entry["capped_strings"] = result["capped_strings"]
+        except Exception as exc:  # one broken ruleset must not abort the batch
+            entry["error"] = str(exc)
+            entry["line"] = getattr(exc, "line", 0) or 0
+            entry["rule"] = getattr(exc, "rule", "") or ""
+            entry["hint"] = getattr(exc, "hint", "") or ""
+        output.append(entry)
     connection.send(output)
     connection.close()
 
 
-def run_isolated(sources: list[tuple[str, str, str]], data: bytes, timeout: float = 20.0) -> dict[str, Any]:
+# ``spawn`` reads ``__main__`` while preparing the child. Guard the temporary
+# adjustment below so concurrent scans from several threads cannot observe it.
+_SPAWN_START_LOCK = threading.Lock()
+
+
+def _main_module_is_importable() -> bool:
+    """Whether ``spawn`` can re-import the parent's main module in the child."""
+
+    main = sys.modules.get("__main__")
+    if main is None:
+        return True
+    if getattr(getattr(main, "__spec__", None), "name", None):
+        return True  # spawn re-imports by module name
+    path = getattr(main, "__file__", None)
+    return bool(path and os.path.isfile(path))
+
+
+def _start_isolated(process: multiprocessing.process.BaseProcess) -> None:
+    """Start the worker even when the parent runs from stdin/``-c``/a REPL.
+
+    ``spawn`` re-imports ``__main__`` in the child. Harnesses that feed code via
+    stdin expose a pseudo path such as ``<stdin>`` as ``__main__.__file__``; the
+    child then crashes in ``spawn.prepare()`` before running the target and
+    ``run_isolated`` reports a bogus timeout with zero matches. The worker target
+    lives in this importable module and needs no main-module state, so hiding a
+    non-importable ``__file__`` for the duration of ``start()`` makes ``spawn``
+    skip that fixup. Real scripts and ``python -m`` runs are left untouched.
+    """
+
+    with _SPAWN_START_LOCK:
+        main = sys.modules.get("__main__")
+        if _main_module_is_importable() or main is None:
+            process.start()
+            return
+        saved = getattr(main, "__file__", None)
+        try:
+            delattr(main, "__file__")
+            process.start()
+        finally:
+            if saved is not None:
+                main.__file__ = saved
+
+
+def run_isolated(
+    sources: list[tuple[str, str, str]],
+    data: bytes,
+    timeout: float = 20.0,
+    *,
+    compiled: Mapping[str, tuple[str, RuleSet]] | None = None,
+) -> dict[str, Any]:
     """Scan in a child process so a runaway pattern cannot stall the server.
 
-    ``sources`` holds ``(ruleset_id, name, source)`` triples."""
+    ``sources`` holds ``(ruleset_id, name, source)`` triples. ``compiled`` may
+    map a ruleset id to ``(source_key(source), RuleSet)`` to reuse a cached
+    compilation; mismatched, stale or malformed entries are ignored and the
+    source is compiled in the child instead. The child never trusts the parent
+    cache blindly: the source fingerprint is always checked.
+    """
     if not sources:
         return {"rulesets": [], "timed_out": False}
+    if compiled is not None and not isinstance(compiled, Mapping):
+        raise TypeError("compiled must map ruleset ids to (source key, RuleSet) pairs")
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
-    process = context.Process(target=_isolated_worker, args=(sender, sources, data), daemon=True)
-    process.start()
+    process = context.Process(
+        target=_isolated_worker,
+        args=(sender, sources, data, dict(compiled or {})),
+        daemon=True,
+    )
+    _start_isolated(process)
     sender.close()
     output = None
     if receiver.poll(timeout):
@@ -1043,7 +1364,11 @@ def run_isolated(sources: list[tuple[str, str, str]], data: bytes, timeout: floa
     if output is None:
         return {
             "rulesets": [
-                {"ruleset_id": identifier, "ruleset": name, "matches": [], "capped_strings": [], "error": f"scan stopped after {timeout:g} s"}
+                {
+                    "ruleset_id": identifier, "ruleset": name, "matches": [],
+                    "capped_strings": [], "error": f"scan stopped after {timeout:g} s",
+                    "line": 0, "rule": "", "hint": "raise the timeout or simplify the rules",
+                }
                 for identifier, name, _ in sources
             ],
             "timed_out": True,

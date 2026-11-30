@@ -21,17 +21,23 @@ Garbage/
 │   ├── reporting.py           HTML/JSON/CSV/Markdown renderers
 │   ├── validation.py          Shared input validation
 │   ├── errors.py              Typed application errors
-│   └── modules/
-│       ├── indicators.py      Pattern extraction with provenance
-│       ├── correlation.py     Exact-value correlations
-│       ├── imaging.py         Image structure inspection
-│       ├── file_intel.py      Bounded static file intelligence
-│       └── cisa_kev.py        Explicit read-only CISA KEV connector
+│   ├── modules/
+│   │   ├── indicators.py      Pattern extraction with provenance
+│   │   ├── correlation.py     Exact-value correlations
+│   │   ├── imaging.py         Image structure inspection
+│   │   ├── file_intel.py      Bounded static file intelligence
+│   │   ├── cisa_kev.py        Explicit read-only CISA KEV connector
+│   │   └── intel_*.py         Connector families (92 registered connectors)
+│   └── <name>.py              Offline libraries (29 modules: artifacts,
+│                              captures, imports, inventories, diagnostics)
 ├── web/                       Vanilla HTML/CSS/JS workstation
+│   ├── tools.js               Timestamp, subnet and JSON tools
+│   ├── hexview.js/.css        Local hexadecimal viewer
+│   └── a11y.js/.css           Accessibility panel and high contrast
 ├── tests/                     Standard-library unittest suite
 ├── docs/                      This documentation
 ├── scripts/                   POSIX and PowerShell launchers
-└── tools/                     Zipapp builder
+└── tools/                     Zipapp builder, world-map builder, fixture audit
 ```
 
 The flat package layout is intentional. The requested `core/python`,
@@ -41,7 +47,9 @@ working modules and break imports, the zipapp builder or the existing tests.
 ## 2. Data model
 
 SQLite is the single source of truth. The database is initialized and migrated
-in `db.py`; migrations are additive and never drop user data.
+in `db.py`; migrations are additive and never drop user data. The declared
+schema version is 20 (`SCHEMA_VERSION`), matching the 20-entry migration
+ledger whose last step adds the Sniper cascade-search tables.
 
 Core tables:
 
@@ -83,10 +91,18 @@ time. This is why a page existing in navigation is not evidence of a backend:
 the registry state must be `enabled`.
 
 Current enabled capabilities include investigations, entities, relationships,
-board, graph, evidence, image intelligence, file intelligence, source manager,
-indicator engine, CISA KEV, reports, search, settings and the module manager.
-`nvd-connector`, `external-osint-connectors` and `media-forensics` remain
-explicitly `planned`.
+board, graph, evidence, image and file intelligence, source manager, indicator
+engine, CISA KEV, reports, global search, settings and the module manager, plus
+the multi-source orchestrator, NVD and external OSINT connectors, live checks,
+Sniper, transforms, entity resolution, ATT&CK, YARA, analytics, TAXII and Sigma,
+local plugins, monitors, GEOINT, CTI exchange/export and the AI assistant.
+`media-forensics` (OCR and video frames) is the capability still explicitly
+`planned`.
+
+The 29 wave-1 offline libraries are deliberately outside this gate: they have
+no HTTP routes and no module-registry rows. They read operator-supplied bytes
+or exports through Python calls, never open a socket and never execute the
+input; the only new browser surfaces are local tools over existing data.
 
 ## 4. Security boundaries
 
@@ -115,6 +131,10 @@ The interface is a four-layer classic-script application:
 - `views-file.js` — file intelligence.
 - `board.js` — persisted board canvas.
 - `graph.js` — relationship graph with a deterministic client-side layout.
+- `views-ops.js` — operations screen over existing API routes.
+- `tools.js` — local timestamp, subnet and JSON tools (no backend).
+- `hexview.js` / `hexview.css` — local hexadecimal viewer.
+- `a11y.js` / `a11y.css` — semantic evidence reader, contrast and failure panel.
 
 No framework, bundler or CDN is used, preserving the zipapp model and the
 Content Security Policy (`script-src 'self'`). Views render only API data.
@@ -165,19 +185,49 @@ never downloaded and a missing library simply selects the fallback.
 - New native code: C ABI, optional loader, fallback, bounds tests and
   cross-platform build instructions.
 
+## 7b. Offline module and tool index (wave 1)
+
+| Area | Python modules | Documents |
+| --- | --- | --- |
+| Acquisition and transfer | `acquisition.py`, `bagit.py` | [ACQUISITION.md](ACQUISITION.md), [BAGIT.md](BAGIT.md) |
+| Host and browser artifacts | `browser_artifacts.py`, `linux_artifacts.py`, `macos_artifacts.py`, `mobile_artifacts.py`, `windows_artifacts.py` | [BROWSER_ARTIFACTS.md](BROWSER_ARTIFACTS.md), [LINUX_ARTIFACTS.md](LINUX_ARTIFACTS.md), [MACOS_ARTIFACTS.md](MACOS_ARTIFACTS.md), [MOBILE_ARTIFACTS.md](MOBILE_ARTIFACTS.md), [WINDOWS_ARTIFACTS.md](WINDOWS_ARTIFACTS.md) |
+| Disks, captures and documents | `partition_tables.py`, `pcap_offline.py`, `smb_parser.py`, `pdf_revisions.py` | [PARTITION_TABLES.md](PARTITION_TABLES.md), [PCAP_OFFLINE.md](PCAP_OFFLINE.md), [SMB_PARSER.md](SMB_PARSER.md), [PDF_REVISIONS.md](PDF_REVISIONS.md) |
+| Inventories and cloud | `oci_inventory.py`, `cloud_audit.py` | [OCI_INVENTORY.md](OCI_INVENTORY.md), [CLOUD_AUDIT.md](CLOUD_AUDIT.md) |
+| Imports, exports and detections | `bulk_import.py`, `capa_import.py`, `reverse_export.py`, `sarif_code.py`, `sbom.py`, `sigma_validator.py`, `vuln_import.py` | [BULK_IMPORT.md](BULK_IMPORT.md), [CAPA_IMPORT.md](CAPA_IMPORT.md), [REVERSE_EXPORT.md](REVERSE_EXPORT.md), [SARIF_CODE.md](SARIF_CODE.md), [SBOM.md](SBOM.md), [SIGMA_VALIDATOR.md](SIGMA_VALIDATOR.md), [VULN_IMPORT.md](VULN_IMPORT.md) |
+| Local work and governance | `deletion_audit.py`, `hunt_notebook.py`, `incident_model.py`, `redaction.py`, `fixture_audit.py` | [DELETION_AUDIT.md](DELETION_AUDIT.md), [HUNT_NOTEBOOK.md](HUNT_NOTEBOOK.md), [INCIDENT_MODEL.md](INCIDENT_MODEL.md), [SECURITY.md](SECURITY.md#error-and-log-redaction) |
+| Shared limits and diagnostics | `offline_guard.py`, `parser_cache.py`, `parser_limits.py`, `schema_audit.py` | [OFFLINE_GUARD.md](OFFLINE_GUARD.md), [PARSER_CACHE.md](PARSER_CACHE.md), [PARSER_LIMITS.md](PARSER_LIMITS.md), [SCHEMA_AUDIT.md](SCHEMA_AUDIT.md) |
+
+Tools: `tools/check_fixtures.py`; `web/tools.js` ([FERRAMENTAS_OPERADOR.md](FERRAMENTAS_OPERADOR.md));
+`web/hexview.js` + `web/hexview.css` ([HEX_VIEWER.md](HEX_VIEWER.md));
+`web/a11y.js` + `web/a11y.css` ([ACCESSIBILITY.md](ACCESSIBILITY.md));
+`web/views-ops.js`; `tools/a11y_audit.js` ([TESTING.md](TESTING.md)).
+CTI export labelling is documented in [CTI_EXPORT.md](CTI_EXPORT.md).
+
 ## 8. Why not PostgreSQL, a framework or a bundled graph library?
 
 At this scale, SQLite plus the standard library is faster to verify, simpler to
 ship as a zipapp, and already supports the required transactions, foreign keys
-and concurrency for a single analyst. FTS5 availability was probed, but the
-search migration is not part of this change. A framework or distributed
-database would add dependencies without a measured need.
+and concurrency for a single analyst. FTS5 is used when SQLite provides it, with
+a `LIKE` fallback otherwise. A framework or distributed database would add
+dependencies without a measured need.
 
 ## 9. Known architectural gaps
 
-- Search uses `LIKE`, not FTS5; it is not ranked.
-- Reports have no PDF renderer.
-- No website/domain/IP collector exists, so no SSRF surface has been added.
-- No automation runner or plugin loader exists.
+- Search is BM25-ranked through the FTS5 `search_index` where available; the
+  `LIKE` fallback is unranked. Sniper reports have a dependency-free PDF
+  writer; other reports rely on the browser's print dialog.
+- Website, domain and IP reconnaissance exists as bounded connectors behind an
+  explicit target-contact switch; the SSRF checks live in `net.py`. TAXII 2.1
+  pulls, MISP/OpenCTI pushes and a configurable monitor webhook can write to
+  external services only after the analyst configures them.
+- Monitors run on a schedule in one background thread and local plugins are
+  approved by code digest and run in a separate process. There is no free-form
+  flow runner or plugin marketplace.
 - Native helpers have parity tests but no load/performance benchmark.
-- No authentication, TLS or multi-user isolation.
+- No authentication, TLS or multi-user isolation; the server binds loopback
+  only.
+- The offline libraries are not exposed through HTTP routes, module registry
+  rows or case bindings; callers use them as Python libraries and keep their
+  own output. Some format readers were validated only on synthetic fixtures.
+- No OCR or video-frame analysis: `media-forensics` stays `planned`. Collection
+  of people, breach data or stealer logs is refused, not pending.

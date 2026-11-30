@@ -2,18 +2,29 @@
 
 No library is downloaded or loaded implicitly from a user-controlled file. Only
 ``GARBAGE_NATIVE_DIR`` or the repository's ``native/build`` directory is used.
-A missing library, ABI mismatch or missing symbol simply disables that engine.
+A missing library, wrong platform or architecture, ABI mismatch or missing
+symbol simply disables that engine; the Python reference then answers the call.
+
+Every failed load leaves a diagnostic explaining *why* the engine is absent.
+:func:`native_status`, :func:`native_diagnostics` and :func:`fallback_message`
+expose those explanations to callers, while :func:`fallback_notice` logs the
+same clear message at DEBUG level when a module takes the Python path.
 """
 
 from __future__ import annotations
 
 import ctypes
+import logging
 import math
 import os
+import platform
+import struct
+import sys
 from pathlib import Path
 from typing import Any, Mapping
 
 NATIVE_ABI_VERSION = 1
+_LOGGER = logging.getLogger(__name__)
 _FLAG = {
     "pie": 1 << 0,
     "nx": 1 << 1,
@@ -30,6 +41,41 @@ _FLAG = {
 }
 _RELRO = {0: "none", 1: "partial", 2: "full"}
 _STACK = {0: "unknown", 1: "nx", 2: "executable"}
+
+# Symbols exported by a build that matches this loader. Optional features share
+# the base ABI but may be absent from an older build.
+_ABI_SYMBOLS = {
+    "c_file_intelligence": "gi_native_abi_version",
+    "cpp_graph_metrics": "gi_graph_abi_version",
+    "rust_similarity": "gi_rust_abi_version",
+}
+_DIAGNOSTICS: dict[str, dict[str, str]] = {}
+
+# Set by reload_native() at import time; declared here so helpers can inspect
+# them without relying on definition order.
+_C: ctypes.CDLL | None = None
+_CPP: ctypes.CDLL | None = None
+_RUST: ctypes.CDLL | None = None
+_CPP_ANALYTICS: ctypes.CDLL | None = None
+_C_FUZZY: ctypes.CDLL | None = None
+_RUST_SIGNATURES: ctypes.CDLL | None = None
+_RUST_TYPOSQUAT: ctypes.CDLL | None = None
+
+_ELF_MACHINES = {3: "x86", 40: "arm", 62: "x86_64", 183: "arm64", 21: "ppc64", 22: "s390x", 243: "riscv64"}
+_MACHO_CPUS = {7: "x86", 0x01000007: "x86_64", 12: "arm", 0x0100000C: "arm64"}
+_PE_MACHINES = {0x014C: "x86", 0x8664: "x86_64", 0xAA64: "arm64", 0x01C4: "arm"}
+_ARCH_ALIASES = {
+    "amd64": "x86_64",
+    "x64": "x86_64",
+    "i386": "x86",
+    "i486": "x86",
+    "i586": "x86",
+    "i686": "x86",
+    "aarch64": "arm64",
+    "armv7l": "arm",
+    "armv8l": "arm64",
+    "ppc64le": "ppc64",
+}
 
 
 class _Hardening(ctypes.Structure):
@@ -62,9 +108,44 @@ class _GraphMetrics(ctypes.Structure):
     ]
 
 
+def _normalize_architecture(machine: str) -> str:
+    """Map platform.machine() spellings onto the names used by binary headers."""
+    value = str(machine or "").strip().lower().replace("-", "_").replace(" ", "")
+    return _ARCH_ALIASES.get(value, value or "unknown")
+
+
+def native_platform() -> dict[str, Any]:
+    """Describe the host this loader targets, using only the standard library."""
+    system = str(sys.platform)
+    os_name = os.name
+    if os_name == "nt" or system.startswith("win"):
+        family, suffix = "windows", ".dll"
+    elif system == "darwin":
+        family, suffix = "macos", ".dylib"
+    elif system == "linux":
+        family, suffix = "linux", ".so"
+    elif os_name == "posix":
+        family, suffix = "posix", ".so"
+    else:
+        family, suffix = "unknown", ".so"
+    return {
+        "system": system,
+        "os": os_name,
+        "platform": family,
+        "machine": str(platform.machine()),
+        "architecture": _normalize_architecture(platform.machine()),
+        "pointer_bits": struct.calcsize("P") * 8,
+        "library_suffix": suffix,
+    }
+
+
 def _library_names(stem: str) -> tuple[str, ...]:
-    if os.name == "nt":
+    """Prefer the host's native suffix, but accept a mislabelled compatible build."""
+    info = native_platform()
+    if info["platform"] == "windows":
         return (f"{stem}.dll",)
+    if info["platform"] == "macos":
+        return (f"lib{stem}.dylib", f"lib{stem}.so")
     return (f"lib{stem}.so", f"lib{stem}.dylib")
 
 
@@ -75,113 +156,298 @@ def _build_directories() -> list[Path]:
     return [Path(__file__).resolve().parent.parent / "native" / "build"]
 
 
-def _load(stem: str) -> ctypes.CDLL | None:
-    for directory in _build_directories():
-        for name in _library_names(stem):
-            path = directory / name
-            if not path.is_file():
-                continue
-            try:
-                library = ctypes.CDLL(str(path))
-            except OSError:
-                continue
-            return library
+def _image_details(path: Path) -> dict[str, Any]:
+    """Read ELF/Mach-O/PE headers to identify a candidate before loading it."""
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(4096)
+    except OSError as exc:
+        return {"format": "unreadable", "architecture": "unknown", "pointer_bits": 0, "error": str(exc)}
+    if header[:4] == b"\x7fELF" and len(header) >= 20:
+        endian = "<" if header[5] == 1 else ">"
+        (machine,) = struct.unpack_from(endian + "H", header, 18)
+        return {
+            "format": "elf",
+            "architecture": _ELF_MACHINES.get(machine, "unknown"),
+            "pointer_bits": {1: 32, 2: 64}.get(header[4], 0),
+        }
+    macho32 = (b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce")
+    macho64 = (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf")
+    if header[:4] in macho32 + macho64:
+        endian = "<" if header[:4] in (macho32[0], macho64[0]) else ">"
+        cputype = struct.unpack_from(endian + "I", header, 4)[0] if len(header) >= 8 else 0
+        return {
+            "format": "macho",
+            "architecture": _MACHO_CPUS.get(cputype, "unknown"),
+            "pointer_bits": 64 if header[:4] in macho64 else 32,
+        }
+    if header[:4] in (b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
+        return {"format": "macho", "architecture": "universal", "pointer_bits": 0}
+    if header[:2] == b"MZ" and len(header) >= 0x40:
+        (offset,) = struct.unpack_from("<I", header, 0x3C)
+        if offset + 6 <= len(header) and header[offset : offset + 4] == b"PE\x00\x00":
+            (machine,) = struct.unpack_from("<H", header, offset + 4)
+            return {
+                "format": "pe",
+                "architecture": _PE_MACHINES.get(machine, "unknown"),
+                "pointer_bits": 64 if machine in (0x8664, 0xAA64) else 32,
+            }
+    return {"format": "unknown", "architecture": "unknown", "pointer_bits": 0}
+
+
+def _platform_mismatch(info: dict[str, Any], image: dict[str, Any]) -> tuple[str, str] | None:
+    """Return a reason and message when a build cannot run on this host."""
+    expected = {
+        "linux": "elf",
+        "posix": "elf",
+        "macos": "macho",
+        "windows": "pe",
+    }.get(info["platform"])
+    kind = image["format"]
+    if expected and kind in {"elf", "macho", "pe"} and kind != expected:
+        return (
+            "wrong-platform",
+            f"binary format {kind} does not match this host ({info['platform']} expects {expected})",
+        )
+    architecture = image["architecture"]
+    if (
+        architecture not in {"unknown", "universal"}
+        and info["architecture"] != "unknown"
+        and architecture != info["architecture"]
+    ):
+        return (
+            "wrong-architecture",
+            f"binary architecture {architecture} does not match this host ({info['architecture']})",
+        )
+    if image["pointer_bits"] and image["pointer_bits"] != info["pointer_bits"]:
+        return (
+            "wrong-pointer-width",
+            f"binary is {image['pointer_bits']}-bit but Python is {info['pointer_bits']}-bit",
+        )
     return None
 
 
-def _configure_c(library: ctypes.CDLL) -> ctypes.CDLL | None:
+def _diagnose(
+    engine: str, reason: str, message: str, *, path: str = "", severity: str = "error"
+) -> None:
+    """Keep and DEBUG-log the reason an engine is (un)available."""
+    record = {
+        "engine": engine,
+        "reason": reason,
+        "message": message,
+        "path": path,
+        "severity": severity,
+    }
+    _DIAGNOSTICS[engine] = record
+    _LOGGER.debug("%s: %s", engine, message)
+
+
+def _load(stem: str, engine: str = "") -> ctypes.CDLL | None:
+    engine = engine or next(
+        (name for name, value in _ABI_SYMBOLS.items() if value and stem in value), stem
+    )
+    info = native_platform()
+    attempted: list[str] = []
+    candidate_seen = False
+    for directory in _build_directories():
+        for name in _library_names(stem):
+            path = directory / name
+            attempted.append(str(path))
+            if not path.is_file():
+                continue
+            candidate_seen = True
+            mismatch = _platform_mismatch(info, _image_details(path))
+            if mismatch is not None:
+                reason, message = mismatch
+                _diagnose(engine, reason, f"{path}: {message}; using Python fallback", path=str(path))
+                continue
+            try:
+                library = ctypes.CDLL(str(path))
+            except OSError as exc:
+                _diagnose(engine, "load-error", f"could not load {path}: {exc}; using Python fallback", path=str(path))
+                continue
+            return library
+    # A file that exists but was skipped or failed already has a more specific
+    # diagnostic; do not replace it with the generic "no build" message.
+    if not candidate_seen:
+        shown = ", ".join(attempted[:6]) or "(no candidate paths)"
+        _diagnose(
+            engine,
+            "missing-library",
+            f"native {engine} engine unavailable: no compatible build at {shown}; "
+            "build locally with 'make -C native' or set GARBAGE_NATIVE_DIR to a build "
+            "directory; using Python fallback",
+        )
+    return None
+
+
+def _check_abi(library: ctypes.CDLL, symbol: str, engine: str) -> bool:
+    """Reject a library whose C ABI version differs from this loader."""
     try:
-        version = library.gi_native_abi_version
+        version = getattr(library, symbol)
         version.restype = ctypes.c_uint32
-        if version() != NATIVE_ABI_VERSION:
-            return None
-        library.gi_entropy.argtypes = [
-            ctypes.c_char_p,
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_double),
-        ]
-        library.gi_entropy.restype = ctypes.c_int
-        library.gi_hardening_scan.argtypes = [
-            ctypes.c_char_p,
-            ctypes.c_size_t,
-            ctypes.c_int,
-            ctypes.POINTER(_Hardening),
-        ]
-        library.gi_hardening_scan.restype = ctypes.c_int
+        actual = int(version())
     except AttributeError:
+        _diagnose(
+            engine, "missing-abi-symbol",
+            f"{symbol} is not exported by the native build; using Python fallback",
+        )
+        return False
+    except (OSError, TypeError, ValueError, ctypes.ArgumentError) as exc:
+        _diagnose(
+            engine, "invalid-abi-symbol",
+            f"{symbol} could not be called ({exc}); using Python fallback",
+        )
+        return False
+    if actual != NATIVE_ABI_VERSION:
+        _diagnose(
+            engine, "abi-mismatch",
+            f"{symbol} reports ABI {actual}, expected {NATIVE_ABI_VERSION}; "
+            "rebuild with 'make -C native'; using Python fallback",
+        )
+        return False
+    return True
+
+
+def _bind(
+    library: ctypes.CDLL,
+    engine: str,
+    specs: dict[str, tuple[list[Any], Any]],
+    *,
+    optional: bool = False,
+) -> bool:
+    """Configure ctypes signatures; an absent symbol disables only its feature."""
+    for name, (argtypes, restype) in specs.items():
+        try:
+            function = getattr(library, name)
+            function.argtypes = argtypes
+            function.restype = restype
+        except AttributeError:
+            _diagnose(
+                engine,
+                "optional-symbols-absent" if optional else "missing-symbol",
+                f"{name} is not exported by the native build; "
+                + ("optional native feature disabled, base engine still active" if optional else "using Python fallback"),
+                severity="info" if optional else "error",
+            )
+            return False
+    return True
+
+
+def _configure_c(library: ctypes.CDLL) -> ctypes.CDLL | None:
+    if library is None or not _check_abi(library, _ABI_SYMBOLS["c_file_intelligence"], "c_file_intelligence"):
         return None
-    return library
+    pointer_double = ctypes.POINTER(ctypes.c_double)
+    specs = {
+        "gi_entropy": ([ctypes.c_char_p, ctypes.c_size_t, pointer_double], ctypes.c_int),
+        "gi_hardening_scan": (
+            [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int, ctypes.POINTER(_Hardening)],
+            ctypes.c_int,
+        ),
+    }
+    return library if _bind(library, "c_file_intelligence", specs) else None
 
 
 def _configure_cpp(library: ctypes.CDLL) -> ctypes.CDLL | None:
-    try:
-        version = library.gi_graph_abi_version
-        version.restype = ctypes.c_uint32
-        if version() != NATIVE_ABI_VERSION:
-            return None
-        library.gi_graph_metrics_calculate.argtypes = [
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_uint32),
-            ctypes.POINTER(ctypes.c_uint32),
-            ctypes.c_size_t,
-            ctypes.POINTER(_GraphMetrics),
-        ]
-        library.gi_graph_metrics_calculate.restype = ctypes.c_int
-    except AttributeError:
+    if library is None or not _check_abi(library, _ABI_SYMBOLS["cpp_graph_metrics"], "cpp_graph_metrics"):
         return None
-    return library
+    pointer_u32 = ctypes.POINTER(ctypes.c_uint32)
+    specs = {
+        "gi_graph_metrics_calculate": (
+            [ctypes.c_size_t, pointer_u32, pointer_u32, ctypes.c_size_t, ctypes.POINTER(_GraphMetrics)],
+            ctypes.c_int,
+        )
+    }
+    return library if _bind(library, "cpp_graph_metrics", specs) else None
 
 
 def _configure_rust(library: ctypes.CDLL) -> ctypes.CDLL | None:
-    try:
-        version = library.gi_rust_abi_version
-        version.restype = ctypes.c_uint32
-        if version() != NATIVE_ABI_VERSION:
-            return None
-        library.gi_domain_distance.argtypes = [
-            ctypes.c_char_p,
-            ctypes.c_size_t,
-            ctypes.c_char_p,
-            ctypes.c_size_t,
-            ctypes.c_uint32,
-        ]
-        library.gi_domain_distance.restype = ctypes.c_int32
-        library.gi_domain_skeleton.argtypes = [
-            ctypes.c_char_p,
-            ctypes.c_size_t,
-            ctypes.c_char_p,
-            ctypes.c_size_t,
-        ]
-        library.gi_domain_skeleton.restype = ctypes.c_int32
-    except AttributeError:
+    if library is None or not _check_abi(library, _ABI_SYMBOLS["rust_similarity"], "rust_similarity"):
         return None
-    return library
+    specs = {
+        "gi_domain_distance": (
+            [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32],
+            ctypes.c_int32,
+        ),
+        "gi_domain_skeleton": (
+            [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t],
+            ctypes.c_int32,
+        ),
+    }
+    return library if _bind(library, "rust_similarity", specs) else None
 
 
-def _initialize(stem: str, configure: Any) -> ctypes.CDLL | None:
-    library = _load(stem)
-    return configure(library) if library is not None else None
+def _initialize(stem: str, configure: Any, engine: str) -> ctypes.CDLL | None:
+    library = _load(stem, engine)
+    if library is None:
+        return None
+    configured = configure(library)
+    if configured is not None and engine not in _DIAGNOSTICS:
+        _diagnose(engine, "loaded", f"native {engine} engine loaded from {stem}", severity="info")
+    return configured
 
 
-_C = _initialize("garbage_c", _configure_c)
-_CPP = _initialize("garbage_cpp", _configure_cpp)
-_RUST = _initialize("garbage_rust", _configure_rust)
+def is_available(engine: str) -> bool:
+    """Whether an engine is currently usable, including optional features."""
+    return {
+        "c_file_intelligence": _C is not None,
+        "cpp_graph_metrics": _CPP is not None,
+        "cpp_graph_analytics": _CPP_ANALYTICS is not None,
+        "c_similarity_digests": _C_FUZZY is not None,
+        "rust_signature_scan": _RUST_SIGNATURES is not None,
+        "rust_typosquat": _RUST_TYPOSQUAT is not None,
+        "rust_similarity": _RUST is not None,
+    }.get(engine, False)
+
+
+def native_diagnostics() -> list[dict[str, str]]:
+    """Explain, per engine, why the last load succeeded or failed."""
+    return [dict(_DIAGNOSTICS[name]) for name in sorted(_DIAGNOSTICS)]
+
+
+def fallback_message(engine: str) -> str:
+    """A clear, caller-facing explanation of why ``engine`` is unavailable."""
+    record = _DIAGNOSTICS.get(engine)
+    if record is not None and record["reason"] != "loaded":
+        return record["message"]
+    if is_available(engine):
+        return f"native {engine} engine is loaded"
+    return (
+        f"native {engine} engine unavailable: no compatible build was loaded; "
+        "build locally with 'make -C native' or set GARBAGE_NATIVE_DIR; "
+        "using Python fallback"
+    )
+
+
+def fallback_notice(engine: str) -> str:
+    """Return and DEBUG-log why a module is taking the Python path."""
+    if is_available(engine):
+        message = (
+            f"native {engine} engine is loaded but could not process this input; "
+            "using Python fallback"
+        )
+    else:
+        message = fallback_message(engine)
+    _LOGGER.debug("fallback: %s", message)
+    return message
 
 
 def native_status() -> dict[str, Any]:
-    """Return which native engines loaded, without implying they are required."""
+    """Return which native engines loaded and why the others did not."""
     return {
         "abi_version": NATIVE_ABI_VERSION,
         "engines": {
-            "c_file_intelligence": bool(_C),
-            "cpp_graph_metrics": bool(_CPP),
-            "cpp_graph_analytics": bool(globals().get("_CPP_ANALYTICS")),
-            "c_similarity_digests": bool(globals().get("_C_FUZZY")),
-            "rust_signature_scan": bool(globals().get("_RUST_SIGNATURES")),
-            "rust_typosquat": bool(globals().get("_RUST_TYPOSQUAT")),
-            "rust_similarity": bool(_RUST),
+            "c_file_intelligence": is_available("c_file_intelligence"),
+            "cpp_graph_metrics": is_available("cpp_graph_metrics"),
+            "cpp_graph_analytics": is_available("cpp_graph_analytics"),
+            "c_similarity_digests": is_available("c_similarity_digests"),
+            "rust_signature_scan": is_available("rust_signature_scan"),
+            "rust_typosquat": is_available("rust_typosquat"),
+            "rust_similarity": is_available("rust_similarity"),
         },
         "directory": str(_build_directories()[-1]),
+        "platform": native_platform(),
+        "diagnostics": native_diagnostics(),
         "fallback": "python",
     }
 
@@ -232,21 +498,79 @@ def hardening_raw(kind: str, data: bytes | bytearray | memoryview) -> dict[str, 
     }
 
 
-def graph_metrics(nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]) -> dict[str, Any]:
-    """Compute graph facts natively when possible, otherwise in Python."""
-    identifiers = [str(node.get("id", "")) for node in nodes]
+# Shared graph caps. The graph view applies the same numbers when it prepares
+# its payload (see entities.graph_payload). One definition here means the native
+# and Python helpers always receive the same, bounded input.
+GRAPH_MAX_NODES = 5000
+GRAPH_MAX_EDGES = 15000
+
+
+def canonical_graph(
+    nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]
+) -> tuple[list[str], list[int], list[int], dict[str, int] | None]:
+    """Normalise raw node/edge rows before either backend sees them.
+
+    Node ids are kept once in first-appearance order. Edges with an endpoint
+    outside the kept set are ignored; self-loops and parallel edges are kept
+    because ``graph_metrics`` reports them. When a cap is exceeded, the most
+    connected nodes (ties resolved by first appearance) and then the first
+    edges between them are kept. The last value describes what was dropped, or
+    is ``None`` when the input already fit.
+    """
+    identifiers: list[str] = []
+    seen: set[str] = set()
+    for node in nodes:
+        identifier = str(node.get("id", ""))
+        if identifier in seen:
+            continue
+        seen.add(identifier)
+        identifiers.append(identifier)
     index = {identifier: position for position, identifier in enumerate(identifiers)}
-    sources: list[int] = []
-    targets: list[int] = []
+    pairs: list[tuple[int, int]] = []
     for edge in edges:
         source = index.get(str(edge.get("source_entity_id", "")))
         target = index.get(str(edge.get("target_entity_id", "")))
         if source is None or target is None:
             continue
-        sources.append(source)
-        targets.append(target)
+        pairs.append((source, target))
 
-    if _CPP is not None and identifiers:
+    truncated: dict[str, int] | None = None
+    if len(identifiers) > GRAPH_MAX_NODES or len(pairs) > GRAPH_MAX_EDGES:
+        degree = [0] * len(identifiers)
+        for source, target in pairs:
+            degree[source] += 1
+            degree[target] += 1
+        ranked = sorted(
+            range(len(identifiers)), key=lambda position: (-degree[position], position)
+        )
+        kept_positions = sorted(ranked[:GRAPH_MAX_NODES])
+        keep = set(kept_positions)
+        kept_pairs = [(s, t) for s, t in pairs if s in keep and t in keep]
+        if len(kept_pairs) > GRAPH_MAX_EDGES:
+            kept_pairs = kept_pairs[:GRAPH_MAX_EDGES]
+        truncated = {
+            "nodes_total": len(identifiers),
+            "edges_total": len(pairs),
+            "nodes_shown": len(kept_positions),
+            "edges_shown": len(kept_pairs),
+        }
+        remap = {position: new for new, position in enumerate(kept_positions)}
+        identifiers = [identifiers[position] for position in kept_positions]
+        pairs = [(remap[source], remap[target]) for source, target in kept_pairs]
+
+    return (
+        identifiers,
+        [source for source, _ in pairs],
+        [target for _, target in pairs],
+        truncated,
+    )
+
+
+def graph_metrics(nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]) -> dict[str, Any]:
+    """Compute graph facts natively when possible, otherwise in Python."""
+    identifiers, sources, targets, truncated = canonical_graph(nodes, edges)
+
+    if _CPP is not None:
         source_array = (ctypes.c_uint32 * len(sources))(*sources)
         target_array = (ctypes.c_uint32 * len(targets))(*targets)
         metrics = _GraphMetrics()
@@ -271,9 +595,10 @@ def graph_metrics(nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]
                 "max_degree": int(metrics.max_degree),
                 "max_degree_node": identifiers[max_node] if max_node < len(identifiers) else "",
                 "density": float(metrics.density),
+                "truncated": truncated,
             }
 
-    return _python_graph_metrics(identifiers, sources, targets)
+    return {**_python_graph_metrics(identifiers, sources, targets), "truncated": truncated}
 
 
 def _python_graph_metrics(
@@ -322,12 +647,29 @@ def _python_graph_metrics(
     }
 
 
+def _ascii_bytes(value: str, limit: int) -> bytes | None:
+    """Encode text for an ASCII-only Rust helper, or None to use Python.
+
+    Lossy encoding would silently change the string (for example ``"páypal"``
+    would become ``b"pypal"`` or replacement bytes), so the Rust result could
+    not match the Unicode-aware reference. Returning None makes callers fall
+    back instead.
+    """
+    try:
+        encoded = value.encode("ascii")
+    except UnicodeEncodeError:
+        return None
+    return encoded[:limit]
+
+
 def domain_distance(left: str, right: str, max_distance: int = 2) -> int | None:
     """Return native bounded edit distance, or None when Rust is unavailable."""
     if _RUST is None:
         return None
-    left_bytes = left.encode("utf-8", errors="ignore")[:253]
-    right_bytes = right.encode("utf-8", errors="ignore")[:253]
+    left_bytes = _ascii_bytes(left, 253)
+    right_bytes = _ascii_bytes(right, 253)
+    if left_bytes is None or right_bytes is None:
+        return None
     value = int(
         _RUST.gi_domain_distance(
             left_bytes,
@@ -344,7 +686,9 @@ def domain_skeleton(value: str) -> str | None:
     """Return native skeleton, or None when Rust is unavailable."""
     if _RUST is None:
         return None
-    payload = value.encode("utf-8", errors="ignore")[:253]
+    payload = _ascii_bytes(value, 253)
+    if payload is None:
+        return None
     output = ctypes.create_string_buffer(256)
     length = int(
         _RUST.gi_domain_skeleton(
@@ -424,19 +768,9 @@ def python_graph_components(nodes: list[Mapping[str, Any]], edges: list[Mapping[
 
 def _graph_indexes(
     nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]
-) -> tuple[list[str], list[int], list[int]]:
-    identifiers = [str(node.get("id", "")) for node in nodes]
-    index = {identifier: position for position, identifier in enumerate(identifiers)}
-    sources: list[int] = []
-    targets: list[int] = []
-    for edge in edges:
-        source = index.get(str(edge.get("source_entity_id", "")))
-        target = index.get(str(edge.get("target_entity_id", "")))
-        if source is None or target is None:
-            continue
-        sources.append(source)
-        targets.append(target)
-    return identifiers, sources, targets
+) -> tuple[list[str], list[int], list[int], dict[str, int] | None]:
+    """Canonical indexes shared by analytics and path finding."""
+    return canonical_graph(nodes, edges)
 
 
 def _simple_adjacency(count: int, sources: list[int], targets: list[int]) -> list[list[int]]:
@@ -571,9 +905,14 @@ def _modularity(weights: list[dict[int, float]], membership: list[int], total: f
         for neighbour, weight in row.items():
             if membership[neighbour] == label:
                 inside[label] = inside.get(label, 0.0) + weight
-    return sum(
-        inside.get(label, 0.0) / total - (degrees[label] / total) ** 2 for label in degrees
-    )
+    # Plain left-to-right accumulation, matching the C++ loop exactly.
+    # ``sum()`` uses compensated summation on Python 3.12+, which can land one
+    # ULP away from the native result and round to a different 6th decimal.
+    quality = 0.0
+    for label in degrees:
+        ratio = degrees[label] / total
+        quality += inside.get(label, 0.0) / total - ratio * ratio
+    return quality
 
 
 def python_shortest_path(
@@ -607,16 +946,16 @@ def graph_analytics(
     nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]
 ) -> dict[str, Any]:
     """Per-node centrality and community labels, native when available."""
-    identifiers, sources, targets = _graph_indexes(nodes, edges)
+    identifiers, sources, targets, truncated = _graph_indexes(nodes, edges)
     count = len(identifiers)
-    engine = "python-fallback"
-    result = _native_analytics(count, sources, targets) if count else None
+    result = _native_analytics(count, sources, targets)
     if result is not None:
         degree, betweenness, harmonic, labels, modularity = result
         engine = "cpp-native"
     else:
         degree, betweenness, harmonic = python_centrality(count, sources, targets)
         labels, modularity = python_communities(count, sources, targets)
+        engine = "python-fallback"
     sizes: dict[int, int] = {}
     for label in labels:
         sizes[label] = sizes.get(label, 0) + 1
@@ -624,6 +963,7 @@ def graph_analytics(
         "engine": engine,
         "communities": len(sizes),
         "modularity": round(modularity, 6),
+        "truncated": truncated,
         "nodes": {
             identifiers[position]: {
                 "degree": round(degree[position], 6),
@@ -640,10 +980,10 @@ def graph_analytics(
 def shortest_path(
     nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]], start_id: str, goal_id: str
 ) -> dict[str, Any]:
-    identifiers, sources, targets = _graph_indexes(nodes, edges)
+    identifiers, sources, targets, truncated = _graph_indexes(nodes, edges)
     index = {identifier: position for position, identifier in enumerate(identifiers)}
     if start_id not in index or goal_id not in index:
-        return {"engine": "none", "path": [], "hops": None}
+        return {"engine": "none", "path": [], "hops": None, "truncated": truncated}
     start, goal = index[start_id], index[goal_id]
     path = _native_path(len(identifiers), sources, targets, start, goal)
     engine = "cpp-native"
@@ -654,6 +994,7 @@ def shortest_path(
         "engine": engine,
         "path": [identifiers[position] for position in path],
         "hops": len(path) - 1 if path else None,
+        "truncated": truncated,
     }
 
 
@@ -705,29 +1046,25 @@ def _configure_cpp_analytics(library: ctypes.CDLL | None) -> ctypes.CDLL | None:
         return None
     pointer_u32 = ctypes.POINTER(ctypes.c_uint32)
     pointer_double = ctypes.POINTER(ctypes.c_double)
-    try:
-        library.gi_graph_centrality.argtypes = [
-            ctypes.c_size_t, pointer_u32, pointer_u32, ctypes.c_size_t,
-            pointer_double, pointer_double, pointer_double,
-        ]
-        library.gi_graph_centrality.restype = ctypes.c_int
-        library.gi_graph_communities.argtypes = [
-            ctypes.c_size_t, pointer_u32, pointer_u32, ctypes.c_size_t,
-            pointer_u32, pointer_double,
-        ]
-        library.gi_graph_communities.restype = ctypes.c_int
-        library.gi_graph_shortest_path.argtypes = [
-            ctypes.c_size_t, pointer_u32, pointer_u32, ctypes.c_size_t,
-            ctypes.c_uint32, ctypes.c_uint32, pointer_u32, ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_size_t),
-        ]
-        library.gi_graph_shortest_path.restype = ctypes.c_int
-    except AttributeError:
-        return None
-    return library
-
-
-_CPP_ANALYTICS = _configure_cpp_analytics(_CPP)
+    specs = {
+        "gi_graph_centrality": (
+            [ctypes.c_size_t, pointer_u32, pointer_u32, ctypes.c_size_t,
+             pointer_double, pointer_double, pointer_double],
+            ctypes.c_int,
+        ),
+        "gi_graph_communities": (
+            [ctypes.c_size_t, pointer_u32, pointer_u32, ctypes.c_size_t,
+             pointer_u32, pointer_double],
+            ctypes.c_int,
+        ),
+        "gi_graph_shortest_path": (
+            [ctypes.c_size_t, pointer_u32, pointer_u32, ctypes.c_size_t,
+             ctypes.c_uint32, ctypes.c_uint32, pointer_u32, ctypes.c_size_t,
+             ctypes.POINTER(ctypes.c_size_t)],
+            ctypes.c_int,
+        ),
+    }
+    return library if _bind(library, "cpp_graph_analytics", specs, optional=True) else None
 
 
 # ---------------------------------------------------------------------------
@@ -737,21 +1074,13 @@ _CPP_ANALYTICS = _configure_cpp_analytics(_CPP)
 def _configure_c_fuzzy(library: ctypes.CDLL | None) -> ctypes.CDLL | None:
     if library is None:
         return None
-    try:
-        for name in ("gi_tlsh", "gi_ssdeep"):
-            function = getattr(library, name)
-            function.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
-            function.restype = ctypes.c_int
-        for name in ("gi_tlsh_distance", "gi_ssdeep_compare"):
-            function = getattr(library, name)
-            function.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-            function.restype = ctypes.c_int
-    except AttributeError:
-        return None
-    return library
-
-
-_C_FUZZY = _configure_c_fuzzy(_C)
+    specs = {
+        "gi_tlsh": ([ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t], ctypes.c_int),
+        "gi_ssdeep": ([ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t], ctypes.c_int),
+        "gi_tlsh_distance": ([ctypes.c_char_p, ctypes.c_char_p], ctypes.c_int),
+        "gi_ssdeep_compare": ([ctypes.c_char_p, ctypes.c_char_p], ctypes.c_int),
+    }
+    return library if _bind(library, "c_similarity_digests", specs, optional=True) else None
 
 
 def fuzzy_digests(data: bytes | bytearray | memoryview) -> dict[str, Any] | None:
@@ -791,18 +1120,14 @@ class _Signature(ctypes.Structure):
 def _configure_rust_signatures(library: ctypes.CDLL | None) -> ctypes.CDLL | None:
     if library is None:
         return None
-    try:
-        library.gi_signature_scan.argtypes = [
-            ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(_Signature), ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_size_t),
-        ]
-        library.gi_signature_scan.restype = ctypes.c_int32
-    except AttributeError:
-        return None
-    return library
-
-
-_RUST_SIGNATURES = _configure_rust_signatures(_RUST)
+    specs = {
+        "gi_signature_scan": (
+            [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(_Signature), ctypes.c_size_t,
+             ctypes.POINTER(ctypes.c_size_t)],
+            ctypes.c_int32,
+        )
+    }
+    return library if _bind(library, "rust_signature_scan", specs, optional=True) else None
 
 
 def signature_scan(data: bytes | bytearray | memoryview) -> tuple[list[tuple[int, int, int]], bool] | None:
@@ -831,24 +1156,24 @@ def signature_scan(data: bytes | bytearray | memoryview) -> tuple[list[tuple[int
 def _configure_rust_typosquat(library: ctypes.CDLL | None) -> ctypes.CDLL | None:
     if library is None:
         return None
-    try:
-        library.gi_typosquat.argtypes = [
-            ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
-        ]
-        library.gi_typosquat.restype = ctypes.c_int32
-    except AttributeError:
-        return None
-    return library
-
-
-_RUST_TYPOSQUAT = _configure_rust_typosquat(_RUST)
+    specs = {
+        "gi_typosquat": (
+            [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+             ctypes.POINTER(ctypes.c_size_t)],
+            ctypes.c_int32,
+        )
+    }
+    return library if _bind(library, "rust_typosquat", specs, optional=True) else None
 
 
 def typosquat_variants(label: str) -> list[tuple[int, str]] | None:
     """(kind, candidate) pairs from the Rust engine, or None when not built."""
     if _RUST_TYPOSQUAT is None:
         return None
-    payload = label.encode("ascii", "ignore")
+    try:
+        payload = label.encode("ascii")
+    except UnicodeEncodeError:
+        return None  # the Python reference handles Unicode labels
     if not payload or len(payload) > 63:
         return []
     written = ctypes.c_size_t()
@@ -859,8 +1184,51 @@ def typosquat_variants(label: str) -> list[tuple[int, str]] | None:
         if status == -2 and written.value > capacity:
             capacity = written.value
             continue
+        if status == -3:
+            # The label is not a DNS label; the Python reference rejects it
+            # with an empty list too, so keep that observable contract.
+            return []
         if status < 0:
             return None
         lines = buffer.raw[: written.value].decode("ascii").splitlines()
         return [(int(kind), candidate) for kind, candidate in (line.split("\t", 1) for line in lines)]
+
+
+def reload_native() -> dict[str, Any]:
+    """Re-run the loader and return the resulting status.
+
+    Useful after changing ``GARBAGE_NATIVE_DIR`` (for example in a long-lived
+    process) and in tests that inject fake libraries through :func:`_load`.
+    Loading is always local: nothing is fetched from the network.
+    """
+    global _C, _CPP, _RUST, _CPP_ANALYTICS, _C_FUZZY, _RUST_SIGNATURES, _RUST_TYPOSQUAT
+    _DIAGNOSTICS.clear()
+    _C = _initialize("garbage_c", _configure_c, "c_file_intelligence")
+    _CPP = _initialize("garbage_cpp", _configure_cpp, "cpp_graph_metrics")
+    _RUST = _initialize("garbage_rust", _configure_rust, "rust_similarity")
+    _CPP_ANALYTICS = _configure_cpp_analytics(_CPP)
+    _C_FUZZY = _configure_c_fuzzy(_C)
+    _RUST_SIGNATURES = _configure_rust_signatures(_RUST)
+    _RUST_TYPOSQUAT = _configure_rust_typosquat(_RUST)
+    for feature, base in (
+        ("cpp_graph_analytics", "cpp_graph_metrics"),
+        ("c_similarity_digests", "c_file_intelligence"),
+        ("rust_signature_scan", "rust_similarity"),
+        ("rust_typosquat", "rust_similarity"),
+    ):
+        if feature in _DIAGNOSTICS:
+            continue
+        if is_available(feature):
+            _diagnose(feature, "loaded", f"native {feature} engine loaded", severity="info")
+        elif not is_available(base):
+            _diagnose(
+                feature,
+                "base-unavailable",
+                f"native {feature} engine unavailable: base {base} engine is not loaded; "
+                "using Python fallback",
+            )
+    return native_status()
+
+
+reload_native()
 

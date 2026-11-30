@@ -38,6 +38,119 @@
     other: "Outros",
   };
 
+  /* Hard limits mirror the backend validators in garbage_intel/boards.py so a
+     local edit never produces a payload the server would reject. */
+  const LIMITS = Object.freeze({
+    elements: 2000,
+    connections: 4000,
+    arrangeColumns: 12,
+    minCoordinate: -1e6,
+    maxCoordinate: 1e6,
+    minWidth: 80,
+    maxWidth: 1200,
+    minHeight: 60,
+    maxHeight: 800,
+    maxZ: 10000,
+  });
+  const KEYBOARD_STEP = 10;
+  const KEYBOARD_STEP_LARGE = 50;
+  const DRAFT_PREFIX = "garbage.board.draft.";
+  const DRAFT_VERSION = 1;
+
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function clampGeometry(record) {
+    record.width = clamp(record.width, LIMITS.minWidth, LIMITS.maxWidth);
+    record.height = clamp(record.height, LIMITS.minHeight, LIMITS.maxHeight);
+    record.x = Math.round(
+      clamp(record.x, LIMITS.minCoordinate, LIMITS.maxCoordinate - record.width),
+    );
+    record.y = Math.round(
+      clamp(record.y, LIMITS.minCoordinate, LIMITS.maxCoordinate - record.height),
+    );
+    record.z_index = Math.round(clamp(record.z_index || 0, 0, LIMITS.maxZ));
+  }
+
+  function draftKey(investigationId) {
+    return `${DRAFT_PREFIX}${investigationId}`;
+  }
+
+  /* Local drafts are scoped by investigation id and versioned; anything that
+     does not round-trip safely is discarded instead of breaking the view. */
+  function validDraft(draft) {
+    if (!draft || draft.version !== DRAFT_VERSION) return false;
+    if (!Number.isInteger(draft.revision)) return false;
+    if (!draft.board || typeof draft.board !== "object") return false;
+    if (typeof draft.board.name !== "string" || !draft.board.name.trim()) return false;
+    if (!draft.board.viewport || !draft.board.layers) return false;
+    if (!Array.isArray(draft.elements) || !Array.isArray(draft.connections)) return false;
+    if (draft.elements.length > LIMITS.elements) return false;
+    if (draft.connections.length > LIMITS.connections) return false;
+    const ids = new Set();
+    for (const item of draft.elements) {
+      if (!item || typeof item.id !== "string" || ids.has(item.id)) return false;
+      ids.add(item.id);
+      if (typeof item.element_kind !== "string" || typeof item.layer !== "string") return false;
+      if (![item.x, item.y, item.width, item.height].every(Number.isFinite)) return false;
+    }
+    const connectionIds = new Set();
+    for (const item of draft.connections) {
+      if (!item || typeof item.id !== "string" || connectionIds.has(item.id)) return false;
+      connectionIds.add(item.id);
+      if (typeof item.source_element_id !== "string" || typeof item.target_element_id !== "string") {
+        return false;
+      }
+      if (!ids.has(item.source_element_id) || !ids.has(item.target_element_id)) return false;
+    }
+    return true;
+  }
+
+  function sanitizeDraft(draft) {
+    for (const record of draft.elements) clampGeometry(record);
+    const viewport = draft.board.viewport;
+    viewport.x = clamp(Number(viewport.x) || 0, LIMITS.minCoordinate, LIMITS.maxCoordinate);
+    viewport.y = clamp(Number(viewport.y) || 0, LIMITS.minCoordinate, LIMITS.maxCoordinate);
+    viewport.zoom = clamp(Number(viewport.zoom) || 1, 0.2, 3);
+    for (const layer of Object.keys(draft.board.layers)) {
+      draft.board.layers[layer] = Boolean(draft.board.layers[layer]);
+    }
+  }
+
+  function readDraft(investigationId) {
+    try {
+      const raw = window.localStorage.getItem(draftKey(investigationId));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.case_id === investigationId && validDraft(parsed)) {
+        sanitizeDraft(parsed);
+        return parsed;
+      }
+      window.localStorage.removeItem(draftKey(investigationId));
+      return null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function writeDraft(investigationId, snapshot) {
+    try {
+      window.localStorage.setItem(draftKey(investigationId), JSON.stringify(snapshot));
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function clearDraft(investigationId) {
+    try {
+      window.localStorage.removeItem(draftKey(investigationId));
+    } catch (error) {
+      /* the board still works without local storage */
+    }
+  }
+
   function button(label, onClick, options = {}) {
     return el(
       "button",
@@ -130,9 +243,11 @@
   /* ================================================================ */
 
   async function renderBoardCanvas(root, investigationId) {
-    let board = null;
-    let elements = [];
-    let connections = [];
+    /* `server` is the canonical snapshot returned by the API. `localDraft`
+       is a per-case overlay with the same shape; everything the analyst sees
+       is derived from whichever one is active. */
+    let server = null;
+    let localDraft = null;
     let relationships = [];
     let selection = null;
     let dirty = false;
@@ -141,6 +256,8 @@
     let autosaveTimer = null;
     let dragging = null;
     let panning = null;
+    let keyboardGrab = null;
+    let storageAvailable = true;
 
     const canvas = el("div", {
       class: "board-canvas",
@@ -177,12 +294,138 @@
       ),
       inspector,
     );
+    const announceNode = el("span", {
+      class: "visually-hidden",
+      role: "status",
+      "aria-live": "polite",
+      "aria-atomic": "true",
+    });
+    shell.append(announceNode);
     let header;
 
     const nodeEls = new Map();
     const edgeEls = new Map();
 
-    async function load() {
+    /* Derived state: one snapshot computed whenever the working set changes.
+       Views never keep their own copy of counts, indexes or selection. */
+    function derive() {
+      const source = localDraft || server;
+      const board = source ? source.board : null;
+      const elements = source ? source.elements : [];
+      const connections = source ? source.connections : [];
+      const byId = new Map(elements.map((record) => [record.id, record]));
+      const layers = board?.layers || {};
+      const byLayer = Object.fromEntries(Object.keys(LAYER_LABELS).map((key) => [key, 0]));
+      for (const record of elements) {
+        if (Object.prototype.hasOwnProperty.call(byLayer, record.layer)) {
+          byLayer[record.layer] += 1;
+        }
+      }
+      return {
+        board,
+        elements,
+        connections,
+        byId,
+        selection,
+        selectedElement:
+          selection?.type === "element" ? byId.get(selection.id) || null : null,
+        selectedConnection:
+          selection?.type === "connection"
+            ? connections.find((record) => record.id === selection.id) || null
+            : null,
+        counts: {
+          elements: elements.length,
+          connections: connections.length,
+          byLayer,
+          layersInUse: Object.values(byLayer).filter((count) => count > 0).length,
+        },
+        atElementLimit: elements.length >= LIMITS.elements,
+        atConnectionLimit: connections.length >= LIMITS.connections,
+        nodeById: (id) => byId.get(id) || null,
+        isVisible: (record) => Boolean(record) && layers[record.layer] !== false,
+        hasDraft: Boolean(localDraft),
+      };
+    }
+
+    let d = derive();
+
+    function sync() {
+      d = derive();
+    }
+
+    function announce(message) {
+      announceNode.textContent = message;
+    }
+
+    function ensureDraft() {
+      if (!localDraft) {
+        localDraft = {
+          version: DRAFT_VERSION,
+          case_id: investigationId,
+          revision: server.board.revision,
+          saved_at: 0,
+          board: server.board,
+          elements: server.elements,
+          connections: server.connections,
+        };
+        sync();
+      }
+      return localDraft;
+    }
+
+    function working() {
+      return localDraft || ensureDraft();
+    }
+
+    function persistDraft() {
+      const snapshot = ensureDraft();
+      snapshot.revision = server.board.revision;
+      snapshot.saved_at = Date.now();
+      snapshot.board = d.board;
+      snapshot.elements = d.elements;
+      snapshot.connections = d.connections;
+      storageAvailable = writeDraft(investigationId, {
+        version: DRAFT_VERSION,
+        case_id: investigationId,
+        revision: snapshot.revision,
+        saved_at: snapshot.saved_at,
+        board: snapshot.board,
+        elements: snapshot.elements,
+        connections: snapshot.connections,
+      });
+      return storageAvailable;
+    }
+
+    function limitFeedback(kind) {
+      const message =
+        kind === "connections"
+          ? `Limite de ${LIMITS.connections} conexões atingido.`
+          : `Limite de ${LIMITS.elements} elementos atingido.`;
+      toast(message, "error");
+      announce(message);
+    }
+
+    function updateStatus() {
+      if (conflict) setStatus("Conflito de revisão", "is-error");
+      else if (saving) setStatus("Salvando…", "is-saving");
+      else if (dirty) {
+        setStatus(localDraft ? "Rascunho local · não sincronizado" : "Alterações não salvas", "is-dirty");
+      } else setStatus(`Salvo · revisão ${d.board ? d.board.revision : 0}`, "is-saved");
+    }
+
+    function clampPosition(record, x, y) {
+      return {
+        x: Math.round(clamp(x, LIMITS.minCoordinate, LIMITS.maxCoordinate - record.width)),
+        y: Math.round(clamp(y, LIMITS.minCoordinate, LIMITS.maxCoordinate - record.height)),
+      };
+    }
+
+    function focusNode(id) {
+      nodeEls.get(id)?.focus({ preventScroll: true });
+    }
+
+    async function load(options = {}) {
+      window.clearTimeout(autosaveTimer);
       const [data, relationshipData, investigations] = await Promise.all([
         api(`/api/investigations/${investigationId}/board`),
         api(`/api/relationships?investigation_id=${encodeURIComponent(investigationId)}&limit=500`).catch(() => ({
@@ -190,17 +433,30 @@
         })),
         G.loadInvestigations(),
       ]);
-      board = data.board;
-      elements = data.elements;
-      connections = data.connections;
+      server = {
+        board: data.board,
+        elements: data.elements,
+        connections: data.connections,
+      };
       relationships = relationshipData.items || [];
-      selection = null;
-      dirty = false;
+      const stored = options.keepLocal === false ? null : readDraft(investigationId);
+      if (stored && stored.revision === server.board.revision) {
+        localDraft = stored;
+        dirty = true;
+      } else {
+        localDraft = null;
+        if (stored) clearDraft(investigationId);
+        dirty = false;
+      }
       conflict = false;
+      saving = false;
+      selection = null;
+      keyboardGrab = null;
+      sync();
       const investigation = investigations.find((item) => item.id === investigationId);
       header = pageHeader({
         eyebrow: "QUADRO DE INVESTIGAÇÃO",
-        title: board.name,
+        title: d.board.name,
         description: investigation?.description || "Área de trabalho visual persistente.",
         actions: [
           button("‹ Todos os quadros", () => go("board")),
@@ -211,6 +467,12 @@
       });
       root.replaceChildren(header, shell);
       renderAll();
+      if (localDraft) {
+        toast("Rascunho local restaurado para este caso.", "success");
+        announce(`Rascunho local restaurado para ${d.board.name}. Salve para sincronizar.`);
+      } else if (stored) {
+        announce("Rascunho local descartado porque o quadro mudou no servidor.");
+      }
     }
 
     function setStatus(text, tone = "") {
@@ -221,7 +483,13 @@
     function markDirty() {
       dirty = true;
       conflict = false;
-      setStatus("Alterações não salvas", "is-dirty");
+      const hadDraft = d.hasDraft;
+      const stored = persistDraft();
+      updateStatus();
+      if (!hadDraft) renderToolbar();
+      if (!stored) {
+        announce("Armazenamento local indisponível: as alterações vivem apenas nesta sessão.");
+      }
       window.clearTimeout(autosaveTimer);
       const delay = Math.max(
         300,
@@ -232,11 +500,11 @@
 
     function payload() {
       return {
-        revision: board.revision,
-        name: board.name,
-        viewport: { ...board.viewport },
-        layers: { ...board.layers },
-        elements: elements.map((record) => ({
+        revision: server.board.revision,
+        name: d.board.name,
+        viewport: { ...d.board.viewport },
+        layers: { ...d.board.layers },
+        elements: d.elements.map((record) => ({
           id: record.id,
           element_kind: record.element_kind,
           entity_id: record.entity_id,
@@ -249,7 +517,7 @@
           layer: record.layer,
           z_index: record.z_index,
         })),
-        connections: connections.map((record) => ({
+        connections: d.connections.map((record) => ({
           id: record.id,
           source_element_id: record.source_element_id,
           target_element_id: record.target_element_id,
@@ -261,48 +529,66 @@
     }
 
     async function saveNow() {
-      if (!board || saving || !dirty) {
-        if (board && !dirty) setStatus("Salvo", "is-saved");
+      if (!server || saving || !dirty) {
+        if (server && !dirty) updateStatus();
+        return;
+      }
+      /* Never swap the working set under an active pointer gesture. */
+      if (dragging || panning) {
+        window.clearTimeout(autosaveTimer);
+        autosaveTimer = window.setTimeout(() => saveNow(), 300);
         return;
       }
       window.clearTimeout(autosaveTimer);
       saving = true;
-      setStatus("Salvando…", "is-saving");
+      updateStatus();
       try {
         const result = await api(`/api/investigations/${investigationId}/board`, {
           method: "PUT",
           body: JSON.stringify(payload()),
         });
-        board.revision = result.board.revision;
-        board.updated_at = result.board.updated_at;
+        server = {
+          board: result.board,
+          elements: result.elements,
+          connections: result.connections,
+        };
+        clearDraft(investigationId);
+        localDraft = null;
         dirty = false;
         conflict = false;
-        setStatus(`Salvo · revisão ${board.revision}`, "is-saved");
+        saving = false;
+        sync();
+        const focusedId = document.activeElement?.dataset?.id;
+        renderToolbar();
+        renderWorld();
+        if (focusedId) focusNode(focusedId);
         renderInspector();
+        updateStatus();
+        announce(`Quadro salvo na revisão ${server.board.revision}.`);
       } catch (error) {
         if (error.status === 409) {
           conflict = true;
-          renderToolbar();
-          setStatus("Conflito de revisão", "is-error");
           toast("O quadro foi alterado em outro lugar. Recarregue para continuar com segurança.", "error");
-          renderInspector();
+          announce("Conflito de revisão. Recarregue o quadro para continuar.");
         } else {
-          setStatus("Falha ao salvar", "is-error");
           toast(error.message, "error");
+          announce("Falha ao salvar. O rascunho local foi mantido.");
         }
+        saving = false;
+        renderToolbar();
+        renderInspector();
+        updateStatus();
       } finally {
         saving = false;
       }
     }
 
     function renderAll() {
+      sync();
       renderToolbar();
       renderWorld();
       renderInspector();
-      setStatus(
-        dirty ? "Alterações não salvas" : `Salvo · revisão ${board.revision}`,
-        dirty ? "is-dirty" : "is-saved",
-      );
+      updateStatus();
     }
 
     function renderToolbar() {
@@ -320,20 +606,48 @@
       toolbar.replaceChildren(
         investigationSelector,
         el("span", { class: "toolbar-divider" }),
-        button("＋ Entidade", () => addEntity()),
-        button("＋ Nota", () => addFreeElement("note")),
-        button("＋ Texto", () => addFreeElement("text")),
-        button("＋ Grupo", () => addFreeElement("group")),
+        button("＋ Entidade", () => addEntity(), {
+          disabled: d.atElementLimit,
+          title: d.atElementLimit ? `Limite de ${LIMITS.elements} elementos atingido` : "",
+        }),
+        button("＋ Nota", () => addFreeElement("note"), {
+          disabled: d.atElementLimit,
+          title: d.atElementLimit ? `Limite de ${LIMITS.elements} elementos atingido` : "",
+        }),
+        button("＋ Texto", () => addFreeElement("text"), {
+          disabled: d.atElementLimit,
+          title: d.atElementLimit ? `Limite de ${LIMITS.elements} elementos atingido` : "",
+        }),
+        button("＋ Grupo", () => addFreeElement("group"), {
+          disabled: d.atElementLimit,
+          title: d.atElementLimit ? `Limite de ${LIMITS.elements} elementos atingido` : "",
+        }),
         button("⟷ Conectar", () => addConnection(), {
-          disabled: elements.length < 2,
-          title: elements.length < 2 ? "Adicione pelo menos dois elementos" : "",
+          disabled: d.elements.length < 2 || d.atConnectionLimit,
+          title:
+            d.elements.length < 2
+              ? "Adicione pelo menos dois elementos"
+              : d.atConnectionLimit
+                ? `Limite de ${LIMITS.connections} conexões atingido`
+                : "",
         }),
         el("span", { class: "toolbar-divider" }),
         button("Organizar", () => arrange()),
         button("Exportar SVG", () => exportSvg()),
+        el("span", {
+          class: "mono",
+          title: "Elementos e conexões / limites do quadro",
+        }, `${d.counts.elements}/${LIMITS.elements} · ${d.counts.connections}/${LIMITS.connections}`),
         el("span", { class: "toolbar-spacer" }),
         statusLabel,
       );
+      if (localDraft) {
+        toolbar.append(
+          button("Descartar rascunho local", () => discardDraft(), {
+            title: "Voltar ao estado salvo no servidor",
+          }),
+        );
+      }
       if (conflict) {
         toolbar.append(
           button("Recarregar", () => load(), { variant: "button-danger" }),
@@ -341,13 +655,17 @@
       }
     }
 
+    function discardDraft() {
+      clearDraft(investigationId);
+      return load({ keepLocal: false });
+    }
+
     function nodeById(id) {
-      return elements.find((record) => record.id === id);
+      return d.nodeById(id);
     }
 
     function isVisible(record) {
-      if (!record) return false;
-      return board.layers[record.layer] !== false;
+      return d.isVisible(record);
     }
 
     function connectionPath(connection) {
@@ -364,7 +682,7 @@
     }
 
     function renderWorld() {
-      world.style.transform = `translate(${board.viewport.x}px, ${board.viewport.y}px) scale(${board.viewport.zoom})`;
+      world.style.transform = `translate(${d.board.viewport.x}px, ${d.board.viewport.y}px) scale(${d.board.viewport.zoom})`;
       nodeEls.clear();
       edgeEls.clear();
       for (const child of [...world.children]) {
@@ -372,12 +690,13 @@
       }
       edgeLayer.replaceChildren();
 
-      for (const record of elements) {
+      for (const record of d.elements) {
         const node = buildNode(record);
         world.append(node);
         nodeEls.set(record.id, node);
       }
-      for (const connection of connections) {
+      if (keyboardGrab) nodeEls.get(keyboardGrab.id)?.classList.add("is-dragging");
+      for (const connection of d.connections) {
         const group = svgNode("g", {
           class: "board-edge",
           "data-id": connection.id,
@@ -401,7 +720,7 @@
         updateEdgeGeometry(connection, group);
       }
       updateVisibility();
-      canvas.classList.toggle("is-empty", elements.length === 0);
+      canvas.classList.toggle("is-empty", d.elements.length === 0);
       updateSelection();
     }
 
@@ -414,7 +733,7 @@
           class: `board-node kind-${record.element_kind} layer-${record.layer}`,
           tabindex: "0",
           role: "button",
-          "aria-label": `${G.statusLabel(record.element_kind)}: ${label}`,
+          "aria-label": `${G.statusLabel(record.element_kind)}: ${label}. Enter para pegar, setas para mover, Enter para soltar, Escape para cancelar.`,
           dataset: { id: record.id },
         },
         el(
@@ -454,8 +773,10 @@
         record.z_index || (record.element_kind === "group" ? 0 : 1),
       );
       node.addEventListener("pointerdown", (event) => startDrag(event, record));
+      node.addEventListener("keydown", (event) => onNodeKey(event, record));
       node.addEventListener("click", (event) => {
         event.stopPropagation();
+        if (keyboardGrab) endKeyboardGrab(false);
         selection = { type: "element", id: record.id };
         updateSelection();
       });
@@ -474,7 +795,7 @@
     }
 
     function updateGeometry() {
-      for (const record of elements) {
+      for (const record of d.elements) {
         const node = nodeEls.get(record.id);
         if (!node) continue;
         node.style.left = `${record.x}px`;
@@ -482,17 +803,17 @@
         node.style.width = `${record.width}px`;
         node.style.height = `${record.height}px`;
       }
-      for (const connection of connections) {
+      for (const connection of d.connections) {
         updateEdgeGeometry(connection);
       }
     }
 
     function updateVisibility() {
-      for (const record of elements) {
+      for (const record of d.elements) {
         const node = nodeEls.get(record.id);
         if (node) node.classList.toggle("is-hidden", !isVisible(record));
       }
-      for (const connection of connections) {
+      for (const connection of d.connections) {
         const group = edgeEls.get(connection.id);
         const source = nodeById(connection.source_element_id);
         const target = nodeById(connection.target_element_id);
@@ -527,6 +848,7 @@
     function startDrag(event, record) {
       if (event.button !== 0) return;
       if (event.target.closest(".board-node-actions")) return;
+      if (keyboardGrab) endKeyboardGrab(false);
       event.stopPropagation();
       event.preventDefault();
       canvas.focus({ preventScroll: true });
@@ -543,8 +865,85 @@
         originX: record.x,
         originY: record.y,
         moved: false,
+        clampedNotified: false,
       };
       node.classList.add("is-dragging");
+    }
+
+    /* Keyboard drag: Enter picks up, arrows move, Enter/Space drops and
+       Escape restores the original position. Every step is announced. */
+    function startKeyboardGrab(record) {
+      keyboardGrab = { id: record.id, originX: record.x, originY: record.y };
+      selection = { type: "element", id: record.id };
+      nodeEls.get(record.id)?.classList.add("is-dragging");
+      updateSelection();
+      announce(
+        `${record.label || "Elemento"} selecionado. Setas movem 10 px, Shift 50 px. Enter solta, Escape cancela.`,
+      );
+    }
+
+    function endKeyboardGrab(cancel) {
+      if (!keyboardGrab) return;
+      const record = d.nodeById(keyboardGrab.id);
+      if (cancel && record) {
+        const origin = clampPosition(record, keyboardGrab.originX, keyboardGrab.originY);
+        record.x = origin.x;
+        record.y = origin.y;
+        updateGeometry();
+        markDirty();
+      }
+      nodeEls.get(keyboardGrab.id)?.classList.remove("is-dragging");
+      keyboardGrab = null;
+      announce(
+        cancel
+          ? "Movimento cancelado; posição original restaurada."
+          : "Elemento solto no quadro.",
+      );
+    }
+
+    function onNodeKey(event, record) {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (keyboardGrab?.id === record.id) endKeyboardGrab(false);
+        else {
+          if (keyboardGrab) endKeyboardGrab(false);
+          startKeyboardGrab(record);
+        }
+        return;
+      }
+      if (event.key === "Escape" && keyboardGrab?.id === record.id) {
+        event.preventDefault();
+        event.stopPropagation();
+        endKeyboardGrab(true);
+        return;
+      }
+      const deltas = {
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+        ArrowUp: [0, -1],
+        ArrowDown: [0, 1],
+      };
+      const delta = deltas[event.key];
+      if (!delta) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (keyboardGrab?.id !== record.id) startKeyboardGrab(record);
+      const step = event.shiftKey ? KEYBOARD_STEP_LARGE : KEYBOARD_STEP;
+      const wantedX = record.x + delta[0] * step;
+      const wantedY = record.y + delta[1] * step;
+      const next = clampPosition(record, wantedX, wantedY);
+      record.x = next.x;
+      record.y = next.y;
+      updateGeometry();
+      markDirty();
+      announce(
+        `${record.label || "Elemento"}: x ${record.x}, y ${record.y}${
+          next.x !== Math.round(wantedX) || next.y !== Math.round(wantedY)
+            ? ". Limite do quadro atingido"
+            : ""
+        }.`,
+      );
     }
 
     canvas.addEventListener("pointerdown", (event) => {
@@ -556,8 +955,8 @@
         pointerId: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
-        originX: board.viewport.x,
-        originY: board.viewport.y,
+        originX: d.board.viewport.x,
+        originY: d.board.viewport.y,
       };
       canvas.classList.add("is-panning");
       selection = null;
@@ -566,25 +965,39 @@
 
     canvas.addEventListener("pointermove", (event) => {
       if (dragging && event.pointerId === dragging.pointerId) {
-        const dx = (event.clientX - dragging.startX) / board.viewport.zoom;
-        const dy = (event.clientY - dragging.startY) / board.viewport.zoom;
+        const dx = (event.clientX - dragging.startX) / d.board.viewport.zoom;
+        const dy = (event.clientY - dragging.startY) / d.board.viewport.zoom;
         if (Math.abs(dx) > 1 || Math.abs(dy) > 1) dragging.moved = true;
-        dragging.record.x = Math.round(dragging.originX + dx);
-        dragging.record.y = Math.round(dragging.originY + dy);
+        const wantedX = dragging.originX + dx;
+        const wantedY = dragging.originY + dy;
+        const next = clampPosition(dragging.record, wantedX, wantedY);
+        const clamped =
+          next.x !== Math.round(wantedX) || next.y !== Math.round(wantedY);
+        if (clamped && !dragging.clampedNotified) {
+          dragging.clampedNotified = true;
+          announce("Limite do quadro atingido.");
+        }
+        dragging.record.x = next.x;
+        dragging.record.y = next.y;
         updateGeometry();
         return;
       }
       if (panning && event.pointerId === panning.pointerId) {
-        board.viewport.x = Math.round(panning.originX + event.clientX - panning.startX);
-        board.viewport.y = Math.round(panning.originY + event.clientY - panning.startY);
-        world.style.transform = `translate(${board.viewport.x}px, ${board.viewport.y}px) scale(${board.viewport.zoom})`;
+        d.board.viewport.x = Math.round(panning.originX + event.clientX - panning.startX);
+        d.board.viewport.y = Math.round(panning.originY + event.clientY - panning.startY);
+        world.style.transform = `translate(${d.board.viewport.x}px, ${d.board.viewport.y}px) scale(${d.board.viewport.zoom})`;
       }
     });
 
     function endPointer(event) {
       if (dragging && event.pointerId === dragging.pointerId) {
         dragging.node.classList.remove("is-dragging");
-        if (dragging.moved) markDirty();
+        if (dragging.moved) {
+          markDirty();
+          announce(
+            `${dragging.record.label || "Elemento"}: x ${dragging.record.x}, y ${dragging.record.y}.`,
+          );
+        }
         dragging = null;
       }
       if (panning && event.pointerId === panning.pointerId) {
@@ -603,22 +1016,28 @@
         const rect = canvas.getBoundingClientRect();
         const pointerX = event.clientX - rect.left;
         const pointerY = event.clientY - rect.top;
-        const worldX = (pointerX - board.viewport.x) / board.viewport.zoom;
-        const worldY = (pointerY - board.viewport.y) / board.viewport.zoom;
+        const worldX = (pointerX - d.board.viewport.x) / d.board.viewport.zoom;
+        const worldY = (pointerY - d.board.viewport.y) / d.board.viewport.zoom;
         const next = Math.min(
           3,
-          Math.max(0.2, board.viewport.zoom * Math.exp(-event.deltaY * 0.0012)),
+          Math.max(0.2, d.board.viewport.zoom * Math.exp(-event.deltaY * 0.0012)),
         );
-        board.viewport.zoom = Number(next.toFixed(3));
-        board.viewport.x = pointerX - worldX * board.viewport.zoom;
-        board.viewport.y = pointerY - worldY * board.viewport.zoom;
-        world.style.transform = `translate(${board.viewport.x}px, ${board.viewport.y}px) scale(${board.viewport.zoom})`;
+        d.board.viewport.zoom = Number(next.toFixed(3));
+        d.board.viewport.x = pointerX - worldX * d.board.viewport.zoom;
+        d.board.viewport.y = pointerY - worldY * d.board.viewport.zoom;
+        world.style.transform = `translate(${d.board.viewport.x}px, ${d.board.viewport.y}px) scale(${d.board.viewport.zoom})`;
         markDirty();
       },
       { passive: false },
     );
 
     canvas.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && keyboardGrab) {
+        event.preventDefault();
+        event.stopPropagation();
+        endKeyboardGrab(true);
+        return;
+      }
       if (!selection) return;
       if (event.key === "Excluir" || event.key === "Backspace") {
         event.preventDefault();
@@ -660,25 +1079,25 @@
       const rect = canvas.getBoundingClientRect();
       const pointerX = rect.width / 2;
       const pointerY = rect.height / 2;
-      const worldX = (pointerX - board.viewport.x) / board.viewport.zoom;
-      const worldY = (pointerY - board.viewport.y) / board.viewport.zoom;
-      board.viewport.zoom = Number(
-        Math.min(3, Math.max(0.2, board.viewport.zoom * factor)).toFixed(3),
+      const worldX = (pointerX - d.board.viewport.x) / d.board.viewport.zoom;
+      const worldY = (pointerY - d.board.viewport.y) / d.board.viewport.zoom;
+      d.board.viewport.zoom = Number(
+        Math.min(3, Math.max(0.2, d.board.viewport.zoom * factor)).toFixed(3),
       );
-      board.viewport.x = pointerX - worldX * board.viewport.zoom;
-      board.viewport.y = pointerY - worldY * board.viewport.zoom;
-      world.style.transform = `translate(${board.viewport.x}px, ${board.viewport.y}px) scale(${board.viewport.zoom})`;
+      d.board.viewport.x = pointerX - worldX * d.board.viewport.zoom;
+      d.board.viewport.y = pointerY - worldY * d.board.viewport.zoom;
+      world.style.transform = `translate(${d.board.viewport.x}px, ${d.board.viewport.y}px) scale(${d.board.viewport.zoom})`;
       markDirty();
     }
 
     function fit(mark = true) {
-      if (!elements.length) {
-        board.viewport = { x: 0, y: 0, zoom: 1 };
+      if (!d.elements.length) {
+        working().board.viewport = { x: 0, y: 0, zoom: 1 };
       } else {
-        const minX = Math.min(...elements.map((record) => record.x));
-        const minY = Math.min(...elements.map((record) => record.y));
-        const maxX = Math.max(...elements.map((record) => record.x + record.width));
-        const maxY = Math.max(...elements.map((record) => record.y + record.height));
+        const minX = Math.min(...d.elements.map((record) => record.x));
+        const minY = Math.min(...d.elements.map((record) => record.y));
+        const maxX = Math.max(...d.elements.map((record) => record.x + record.width));
+        const maxY = Math.max(...d.elements.map((record) => record.y + record.height));
         const rect = canvas.getBoundingClientRect();
         const width = Math.max(1, maxX - minX);
         const height = Math.max(1, maxY - minY);
@@ -686,39 +1105,51 @@
           1.1,
           Math.max(0.2, Math.min((rect.width - 140) / width, (rect.height - 140) / height)),
         );
-        board.viewport.zoom = Number(zoom.toFixed(3));
-        board.viewport.x = Math.round((rect.width - width * zoom) / 2 - minX * zoom);
-        board.viewport.y = Math.round((rect.height - height * zoom) / 2 - minY * zoom);
+        d.board.viewport.zoom = Number(zoom.toFixed(3));
+        d.board.viewport.x = Math.round((rect.width - width * zoom) / 2 - minX * zoom);
+        d.board.viewport.y = Math.round((rect.height - height * zoom) / 2 - minY * zoom);
       }
-      world.style.transform = `translate(${board.viewport.x}px, ${board.viewport.y}px) scale(${board.viewport.zoom})`;
+      world.style.transform = `translate(${d.board.viewport.x}px, ${d.board.viewport.y}px) scale(${d.board.viewport.zoom})`;
       if (mark) markDirty();
     }
 
     function arrange() {
-      const placed = elements.filter((record) => record.element_kind !== "group");
-      const groups = elements.filter((record) => record.element_kind === "group");
-      const columns = Math.max(1, Math.ceil(Math.sqrt(placed.length)));
+      const placed = d.elements.filter((record) => record.element_kind !== "group");
+      const groups = d.elements.filter((record) => record.element_kind === "group");
+      const wantedColumns = Math.max(1, Math.ceil(Math.sqrt(placed.length)));
+      const columns = Math.min(LIMITS.arrangeColumns, wantedColumns);
       placed.forEach((record, index) => {
-        record.x = 80 + (index % columns) * 300;
-        record.y = 80 + Math.floor(index / columns) * 200;
+        const next = clampPosition(record, 80 + (index % columns) * 300, 80 + Math.floor(index / columns) * 200);
+        record.x = next.x;
+        record.y = next.y;
       });
       groups.forEach((record, index) => {
-        record.x = 40 + index * 20;
-        record.y = 40 + index * 20;
+        const next = clampPosition(record, 40 + index * 20, 40 + index * 20);
+        record.x = next.x;
+        record.y = next.y;
       });
       updateGeometry();
       markDirty();
       renderInspector();
+      announce(
+        wantedColumns > columns
+          ? `Organização limitada a ${columns} colunas; ${placed.length} elementos posicionados.`
+          : `${placed.length} elementos organizados em ${columns} colunas.`,
+      );
     }
 
     function viewportCenter() {
       return {
-        x: Math.round((canvas.clientWidth / 2 - board.viewport.x) / board.viewport.zoom - 120),
-        y: Math.round((canvas.clientHeight / 2 - board.viewport.y) / board.viewport.zoom - 70),
+        x: Math.round((canvas.clientWidth / 2 - d.board.viewport.x) / d.board.viewport.zoom - 120),
+        y: Math.round((canvas.clientHeight / 2 - d.board.viewport.y) / d.board.viewport.zoom - 70),
       };
     }
 
     async function addEntity() {
+      if (d.atElementLimit) {
+        limitFeedback("elements");
+        return;
+      }
       let data;
       try {
         data = await api(
@@ -729,7 +1160,7 @@
         return;
       }
       const placed = new Set(
-        elements.filter((record) => record.entity_id).map((record) => record.entity_id),
+        d.elements.filter((record) => record.entity_id).map((record) => record.entity_id),
       );
       const available = data.items.filter((entity) => !placed.has(entity.id));
       if (!available.length) {
@@ -758,12 +1189,16 @@
         ],
         submitLabel: "Adicionar ao quadro",
         onSubmit: async (values) => {
+          if (d.atElementLimit) {
+            limitFeedback("elements");
+            return;
+          }
           const entity = available.find((item) => item.id === values.entity_id);
           if (!entity) throw new Error("Selecione uma entidade.");
           const center = viewportCenter();
-          elements.push({
+          const record = {
             id: uid("el"),
-            board_id: board.id,
+            board_id: d.board.id,
             element_kind: "entity",
             entity_id: entity.id,
             entity_name: entity.name,
@@ -777,16 +1212,25 @@
             width: 240,
             height: 140,
             layer: ENTITY_LAYER[entity.entity_type] || "other",
-            z_index: Math.max(1, ...elements.map((record) => record.z_index || 0)),
-          });
-          selection = { type: "element", id: elements[elements.length - 1].id };
+            z_index: Math.max(1, ...d.elements.map((item) => item.z_index || 0)),
+          };
+          clampGeometry(record);
+          working().elements.push(record);
+          selection = { type: "element", id: record.id };
+          sync();
           renderWorld();
+          focusNode(record.id);
           markDirty();
+          announce(`${entity.name} adicionada ao quadro.`);
         },
       });
     }
 
     async function addFreeElement(kind) {
+      if (d.atElementLimit) {
+        limitFeedback("elements");
+        return;
+      }
       await formDialog({
         eyebrow: `ADICIONAR ${G.statusLabel(kind).toUpperCase()}`,
         title:
@@ -814,10 +1258,14 @@
         ],
         submitLabel: "Adicionar",
         onSubmit: async (values) => {
+          if (d.atElementLimit) {
+            limitFeedback("elements");
+            return;
+          }
           const center = viewportCenter();
           const record = {
             id: uid("el"),
-            board_id: board.id,
+            board_id: d.board.id,
             element_kind: kind,
             entity_id: null,
             label: values.label,
@@ -829,20 +1277,28 @@
             layer: KIND_LAYER[kind] || "notes",
             z_index: kind === "group" ? 0 : 10,
           };
-          elements.unshift(record);
+          clampGeometry(record);
+          working().elements.unshift(record);
           selection = { type: "element", id: record.id };
+          sync();
           renderWorld();
+          focusNode(record.id);
           markDirty();
+          announce(`${values.label} adicionado ao quadro.`);
         },
       });
     }
 
     async function addConnection() {
-      if (elements.length < 2) {
+      if (d.elements.length < 2) {
         toast("Adicione pelo menos dois elementos antes de conectar.", "error");
         return;
       }
-      const options = elements.map((record) => [
+      if (d.atConnectionLimit) {
+        limitFeedback("connections");
+        return;
+      }
+      const options = d.elements.map((record) => [
         record.id,
         `${record.label || G.statusLabel(record.element_kind)} (${G.statusLabel(record.element_kind)})`,
       ]);
@@ -866,11 +1322,15 @@
         ],
         submitLabel: "Conectar",
         onSubmit: async (values) => {
+          if (d.atConnectionLimit) {
+            limitFeedback("connections");
+            return;
+          }
           if (values.source_element_id === values.target_element_id) {
             throw new Error("Escolha dois elementos diferentes.");
           }
           if (
-            connections.some(
+            d.connections.some(
               (record) =>
                 (record.source_element_id === values.source_element_id &&
                   record.target_element_id === values.target_element_id) ||
@@ -893,9 +1353,9 @@
             );
             relationshipId = match?.id || null;
           }
-          connections.push({
+          working().connections.push({
             id: uid("cn"),
-            board_id: board.id,
+            board_id: d.board.id,
             source_element_id: values.source_element_id,
             target_element_id: values.target_element_id,
             relationship_id: relationshipId,
@@ -908,27 +1368,34 @@
               ? relationships.find((item) => item.id === relationshipId)?.relationship_type
               : null,
           });
+          sync();
           renderWorld();
           markDirty();
+          announce("Conexão criada no quadro.");
         },
       });
     }
 
     function removeSelection() {
       if (!selection) return;
+      const target = working();
+      const removed = selection.type === "element" ? "Elemento" : "Conexão";
       if (selection.type === "element") {
-        elements = elements.filter((record) => record.id !== selection.id);
-        connections = connections.filter(
+        target.elements = target.elements.filter((record) => record.id !== selection.id);
+        target.connections = target.connections.filter(
           (record) =>
             record.source_element_id !== selection.id &&
             record.target_element_id !== selection.id,
         );
       } else if (selection.type === "connection") {
-        connections = connections.filter((record) => record.id !== selection.id);
+        target.connections = target.connections.filter((record) => record.id !== selection.id);
       }
       selection = null;
+      keyboardGrab = null;
+      sync();
       renderWorld();
       markDirty();
+      announce(`${removed} removido do quadro.`);
     }
 
     /* ------------------------------------------------------------ */
@@ -937,9 +1404,10 @@
 
     function renderInspector() {
       if (selection?.type === "element") {
-        const record = nodeById(selection.id);
+        const record = d.selectedElement;
         if (!record) {
           selection = null;
+          sync();
           return renderInspector();
         }
         const isEntity = record.element_kind === "entity";
@@ -1010,9 +1478,10 @@
         return;
       }
       if (selection?.type === "connection") {
-        const record = connections.find((item) => item.id === selection.id);
+        const record = d.selectedConnection;
         if (!record) {
           selection = null;
+          sync();
           return renderInspector();
         }
         const type = el(
@@ -1081,11 +1550,13 @@
       const layerToggles = Object.entries(LAYER_LABELS).map(([key, label]) => {
         const input = el("input", {
           type: "checkbox",
-          checked: board.layers[key] !== false,
+          checked: d.board.layers[key] !== false,
           onChange: (event) => {
-            board.layers[key] = event.target.checked;
+            working().board.layers[key] = event.target.checked;
+            sync();
             updateVisibility();
             markDirty();
+            announce(`Camada ${label} ${event.target.checked ? "visível" : "oculta"}.`);
           },
         });
         return el(
@@ -1098,18 +1569,23 @@
       });
       const nameInput = el("input", {
         class: "input",
-        value: board.name,
+        value: d.board.name,
         maxlength: 200,
         "aria-label": "Nome do quadro",
       });
+      const layerCounts = Object.entries(d.counts.byLayer)
+        .filter(([, count]) => count > 0)
+        .map(([key, count]) => `${LAYER_LABELS[key]}: ${count}`)
+        .join(" · ");
       inspector.replaceChildren(
         panel(
           { eyebrow: "QUADRO", title: "Propriedades do layout" },
           G.kvList([
-            ["Revisão", String(board.revision)],
-            ["Elementos", String(elements.length)],
-            ["Conexões", String(connections.length)],
-            ["Atualização", formatDate(board.updated_at, { time: true })],
+            ["Revisão", String(d.board.revision)],
+            ["Elementos", `${d.counts.elements} / ${LIMITS.elements}`],
+            ["Conexões", `${d.counts.connections} / ${LIMITS.connections}`],
+            ["Camadas em uso", String(d.counts.layersInUse)],
+            ["Atualização", formatDate(d.board.updated_at, { time: true })],
           ]),
           el("div", { class: "field" }, el("label", {}, "Nome do quadro"), nameInput),
           button(
@@ -1119,13 +1595,21 @@
                 toast("Um nome de quadro é obrigatório.", "error");
                 return;
               }
-              board.name = nameInput.value.trim();
+              working().board.name = nameInput.value.trim();
+              sync();
               if (header) {
                 const heading = header.querySelector("h1");
-                if (heading) heading.textContent = board.name;
+                if (heading) heading.textContent = d.board.name;
               }
               markDirty();
             },
+          ),
+          el(
+            "p",
+            { class: "panel-note" },
+            layerCounts
+              ? `Cartas por camada: ${layerCounts}.`
+              : "Nenhuma carta no quadro.",
           ),
         ),
         panel(
@@ -1138,15 +1622,30 @@
           ),
         ),
         panel(
+          { eyebrow: "TECLADO", title: "Mover sem mouse" },
+          el(
+            "p",
+            { class: "panel-note" },
+            "Tab até uma carta; Enter pega, setas movem 10 px (Shift: 50 px), Enter ou Espaço solta, Escape cancela. Excluir remove a seleção.",
+          ),
+        ),
+        panel(
           { eyebrow: "SINCRONIZAÇÃO", title: "Persistência" },
           el(
             "p",
             { class: "panel-note" },
             `Salvamento automático após ${Math.round(
               Number(G.state.settings?.["board.autosave_delay_ms"] || 1200) / 1000,
-            )}s de inatividade. Os salvamentos usam revisões otimistas para evitar sobrescrever outra sessão.`,
+            )}s de inatividade. Cada alteração também vira um rascunho local deste caso neste navegador e é removida após um salvamento bem-sucedido. Os salvamentos usam revisões otimistas para evitar sobrescrever outra sessão.${
+              storageAvailable ? "" : " Armazenamento local indisponível: o rascunho vive apenas nesta sessão."
+            }`,
           ),
           button("Salvar agora", () => saveNow(), { variant: "button-primary" }),
+          localDraft
+            ? button("Descartar rascunho local", () => discardDraft(), {
+                title: "Voltar ao estado salvo no servidor",
+              })
+            : null,
           conflict
             ? button("Recarregar do servidor", () => load(), { variant: "button-danger" })
             : null,
@@ -1159,22 +1658,22 @@
     /* ------------------------------------------------------------ */
 
     function exportSvg() {
-      if (!elements.length) {
+      if (!d.elements.length) {
         toast("O quadro está vazio.", "error");
         return;
       }
       const padding = 80;
-      const minX = Math.min(...elements.map((record) => record.x)) - padding;
-      const minY = Math.min(...elements.map((record) => record.y)) - padding;
-      const maxX = Math.max(...elements.map((record) => record.x + record.width)) + padding;
-      const maxY = Math.max(...elements.map((record) => record.y + record.height)) + padding;
+      const minX = Math.min(...d.elements.map((record) => record.x)) - padding;
+      const minY = Math.min(...d.elements.map((record) => record.y)) - padding;
+      const maxX = Math.max(...d.elements.map((record) => record.x + record.width)) + padding;
+      const maxY = Math.max(...d.elements.map((record) => record.y + record.height)) + padding;
       const width = maxX - minX;
       const height = maxY - minY;
       const parts = [
         `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(width)}" height="${Math.round(height)}" viewBox="${minX} ${minY} ${width} ${height}">`,
         `<rect x="${minX}" y="${minY}" width="${width}" height="${height}" fill="#0a0d12"/>`,
       ];
-      for (const record of elements) {
+      for (const record of d.elements) {
         if (!isVisible(record)) continue;
         const fill = record.element_kind === "group" ? "rgba(255,255,255,0.03)" : "#12171f";
         const stroke = record.element_kind === "group" ? "#4b5a70" : "#2c3644";
@@ -1207,7 +1706,7 @@
           });
         }
       }
-      for (const connection of connections) {
+      for (const connection of d.connections) {
         const source = nodeById(connection.source_element_id);
         const target = nodeById(connection.target_element_id);
         if (!source || !target || !isVisible(source) || !isVisible(target)) continue;
@@ -1231,6 +1730,7 @@
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(link.href), 2000);
       toast("Quadro exportado como SVG.");
+      announce(`Quadro exportado com ${d.counts.elements} elementos e ${d.counts.connections} conexões.`);
     }
 
     /* ------------------------------------------------------------ */

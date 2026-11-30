@@ -15,12 +15,15 @@ from html import escape
 from typing import Any
 
 from .db import _connection
+from .reporting import clean_text
 
 SECTIONS = (
     "summary", "methodology", "entities", "relationships", "graph", "evidence", "custody",
     "sources", "observations", "indicators", "correlations", "techniques", "limitations",
 )
 MAX_GRAPH_NODES = 150
+MAX_GRAPH_EDGES = 600
+MAX_GRAPH_LABEL_CHARS = 28
 SHADES = {
     "domain": "#B4BAC0", "url": "#A5ACB3", "ipv4": "#969DA4", "ipv6": "#969DA4", "email": "#D2D6DA",
     "organization": "#C3C8CD", "hash": "#6C737A", "file": "#7A8188", "image": "#7A8188",
@@ -78,11 +81,14 @@ def methodology(database: str, investigation_id: str) -> dict[str, Any]:
             "SELECT verification_status AS status, COUNT(*) AS count FROM relationships WHERE investigation_id = ? GROUP BY verification_status",
             investigation_id,
         )
-        imports = all_rows(
-            """SELECT summary, created_at FROM activities
-               WHERE investigation_id = ? AND action = 'import' ORDER BY created_at""",
-            investigation_id,
-        )
+        imports = [
+            {"summary": clean_text(row["summary"]), "created_at": row["created_at"]}
+            for row in all_rows(
+                """SELECT summary, created_at FROM activities
+                   WHERE investigation_id = ? AND action = 'import' ORDER BY created_at""",
+                investigation_id,
+            )
+        ]
         period = connection.execute(
             """SELECT MIN(at) AS first_at, MAX(at) AS last_at FROM (
                    SELECT observed_at AS at FROM observations WHERE investigation_id = ?
@@ -108,12 +114,16 @@ def methodology(database: str, investigation_id: str) -> dict[str, Any]:
 
 def techniques(database: str, investigation_id: str) -> list[dict[str, Any]]:
     with _connection(database) as connection:
-        return [dict(row) for row in connection.execute(
+        rows = [dict(row) for row in connection.execute(
             """SELECT c.technique_id, COALESCE(t.name, '') AS name, COALESCE(t.tactics, '') AS tactics, c.note, c.source, c.created_at
                FROM case_techniques c LEFT JOIN attack_techniques t ON t.id = c.technique_id
                WHERE c.investigation_id = ? ORDER BY c.technique_id""",
             (investigation_id,),
         )]
+    return [
+        {**row, **{key: clean_text(row[key]) for key in ("name", "tactics", "note", "source")}}
+        for row in rows
+    ]
 
 
 def custody_summary(database: str, evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -125,11 +135,11 @@ def custody_summary(database: str, evidence: list[dict[str, Any]]) -> list[dict[
         summary.append(
             {
                 "evidence_id": record["id"],
-                "title": record.get("title", ""),
+                "title": clean_text(record.get("title", "")),
                 "events": len(log["events"]),
                 "intact": log["intact"],
                 "head": log["head"],
-                "actions": [event["action"] for event in log["events"]],
+                "actions": [clean_text(event["action"]) for event in log["events"]],
                 "last_at": log["events"][-1]["occurred_at"] if log["events"] else "",
             }
         )
@@ -142,12 +152,14 @@ def graph_svg(entities: list[dict[str, Any]], relationships: list[dict[str, Any]
     index = {item["id"]: position for position, item in enumerate(nodes)}
     edges = [
         (index[item["source_entity_id"]], index[item["target_entity_id"]])
-        for item in relationships
+        for item in relationships[:MAX_GRAPH_EDGES]
         if item.get("source_entity_id") in index and item.get("target_entity_id") in index
     ]
     if not nodes:
         return ""
     positions, width, height = _layout(len(nodes), edges)
+    if not all(math.isfinite(value) for point in positions for value in point):
+        return ""
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {int(width)} {int(height)}" role="img" aria-label="Case graph">',
         f'<rect width="{int(width)}" height="{int(height)}" fill="#101214"/>',
@@ -157,11 +169,12 @@ def graph_svg(entities: list[dict[str, Any]], relationships: list[dict[str, Any]
             f'<line x1="{positions[a][0]:.1f}" y1="{positions[a][1]:.1f}" x2="{positions[b][0]:.1f}" y2="{positions[b][1]:.1f}" stroke="#4a5157" stroke-width="1.2"/>'
         )
     for item, (x, y) in zip(nodes, positions):
-        label = item.get("name") or item.get("identifier") or ""
-        label = label if len(label) <= 28 else label[:26] + "…"
-        parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="7" fill="{SHADES.get(item.get("entity_type"), "#5F666D")}" stroke="#101214" stroke-width="1.5"/>')
+        label = clean_text(item.get("name") or item.get("identifier") or "", limit=MAX_GRAPH_LABEL_CHARS)
+        label = label if len(label) <= MAX_GRAPH_LABEL_CHARS else label[:MAX_GRAPH_LABEL_CHARS - 1] + "…"
+        shade = SHADES.get(item.get("entity_type"), "#5F666D")
+        parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="7" fill="{shade}" stroke="#101214" stroke-width="1.5"/>')
         parts.append(
-            f'<text x="{x:.1f}" y="{y + 19:.1f}" fill="#c9ced3" font-family="sans-serif" font-size="10" text-anchor="middle">{escape(label)}</text>'
+            f'<text x="{x:.1f}" y="{y + 19:.1f}" fill="#c9ced3" font-family="sans-serif" font-size="10" text-anchor="middle">{escape(label, quote=True)}</text>'
         )
     if len(entities) > MAX_GRAPH_NODES:
         parts.append(f'<text x="12" y="{int(height) - 12}" fill="#8a939b" font-family="sans-serif" font-size="11">Showing {MAX_GRAPH_NODES} of {len(entities)} entities.</text>')

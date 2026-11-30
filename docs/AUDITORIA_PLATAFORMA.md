@@ -17,7 +17,7 @@ qualquer implementação nova.
 | Análise de arquivos | PDF, ZIP/OOXML, TAR, GZIP, imagens, ELF, PE, Mach-O, OLE (doc/xls/ppt/msg/msi) com VBA, LNK, ISO 9660, RTF; TLSH/ssdeep; assinaturas embutidas; YARA próprio |
 | CTI | Indicadores com proveniência, CISA KEV, EPSS, NVD, OSV, OTX, VirusTotal, AbuseIPDB, GreyNoise, Shodan, abuse.ch, ATT&CK offline com mapeamento por caso, exportação STIX 2.1, MISP e CSV |
 | Visualização | Grafo com 8 layouts, métricas, comunidades, caminho, pivô, foco por saltos, matriz, linha do tempo, exportação SVG; quadro de investigação; painel analítico |
-| Testes | 30 arquivos, 226 testes passando |
+| Testes | 30 arquivos, 226 testes passando na data da auditoria; em 2026-11-29 a suíte consolidada tem 221 arquivos e 3723 testes (34 pulados, 3689 executados e aprovados) |
 
 ## 2. Seções do prompt contra o que existe
 

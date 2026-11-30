@@ -20,11 +20,16 @@ from typing import Any
 from . import intel, llm
 from .db import _connection, new_id, record_activity, require_module, utc_now
 from .errors import NotFoundError, ValidationError
+from .redaction import mask_secrets
 from .validation import clean_text
 
 MAX_STEPS = 10
 DEFAULT_STEPS = 6
 MAX_RESULT_LINES = 80
+# Kept in steps_json so a session can be resumed after a restart without
+# repeating a query and without asking the model to redo work it already did.
+MAX_STEP_RESULT_CHARS = 4_000
+INTERRUPTED = "interrupted"
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai-investigator")
 _JSON = re.compile(r"\{.*\}", re.DOTALL)
 
@@ -110,6 +115,34 @@ def start_session(database: str, payload: Any, *, wait: bool = False) -> dict[st
     return get_session(database, session_id)
 
 
+def recover_sessions(database: str) -> int:
+    """Make sessions left 'running' by an earlier process resumable.
+
+    The row is kept intact — question, model, steps and their saved results —
+    so ``resume_session`` continues from the last step instead of starting the
+    investigation over. Called by ``assistant.recover`` at startup.
+    """
+    with _connection(database) as connection:
+        return connection.execute(
+            "UPDATE ai_sessions SET status = ?, error = '', finished_at = ? WHERE status = 'running'",
+            (INTERRUPTED, utc_now()),
+        ).rowcount
+
+
+def resume_session(database: str, session_id: str, *, wait: bool = False) -> dict[str, Any]:
+    """Continue an interrupted session from the steps already saved."""
+    session = get_session(database, session_id)
+    if session["status"] != INTERRUPTED:
+        raise ValidationError(f"only a {INTERRUPTED} session can be resumed")
+    _save(database, session_id, status="running", error="", finished_at="")
+    job = lambda: _run(database, session_id)  # noqa: E731
+    if wait:
+        job()
+    else:
+        _POOL.submit(job)
+    return get_session(database, session_id)
+
+
 def _parse_action(text: str) -> dict[str, Any] | None:
     match = _JSON.search(text)
     if not match:
@@ -139,13 +172,31 @@ def _summarise(run: dict[str, Any]) -> str:
 
 def _run(database: str, session_id: str) -> None:
     session = get_session(database, session_id)
-    steps: list[dict[str, Any]] = []
+    # A resumed session already has steps in the database. Rebuild the same
+    # conversation from them so the model sees its own earlier queries and
+    # never spends the budget twice on the same artifact.
+    steps: list[dict[str, Any]] = [dict(step) for step in session["steps"] if isinstance(step, dict)]
     messages: list[dict[str, str]] = [
         {"role": "user", "content": f"Question: {session['question']}\n\nYou have {session['max_steps']} queries. Reply with one JSON action."}
     ]
     done_queries: set[str] = set()
+    left = max(0, session["max_steps"] - len(steps))
+    for step in steps:
+        value = str(step.get("value") or "")
+        if not value:
+            continue
+        done_queries.add(value.lower())
+        messages.append({"role": "assistant", "content": json.dumps(
+            {"action": "query", "value": value, "reason": step.get("reason", "")}, ensure_ascii=False)})
+        result = str(step.get("result_text") or step.get("note") or "(result unavailable)")
+        messages.append({
+            "role": "user",
+            "content": f"<query_result value={json.dumps(value)} untrusted=\"true\">\n{result[:MAX_STEP_RESULT_CHARS]}\n</query_result>\n"
+                       f"Queries left: {left}. Reply with one JSON action.",
+        })
+    secret = llm.api_key(database)
     try:
-        for index in range(session["max_steps"] + 1):
+        for index in range(min(len(steps), session["max_steps"]), session["max_steps"] + 1):
             final = index == session["max_steps"]
             if final:
                 messages.append({"role": "user", "content": "The query budget is used. Reply now with the finish action and the full report."})
@@ -176,6 +227,7 @@ def _run(database: str, session_id: str) -> None:
                 except ValidationError as exc:
                     step.update(status="rejected", note=str(exc)[:300])
                     result_text = f"GARBAGE rejected this artifact: {exc}"
+            step["result_text"] = result_text[:MAX_STEP_RESULT_CHARS]
             steps.append(step)
             _save(database, session_id, steps=steps)
             messages.append(
@@ -186,14 +238,15 @@ def _run(database: str, session_id: str) -> None:
                 }
             )
     except (llm.LLMError, ValidationError) as exc:
-        _save(database, session_id, steps=steps, status="error", error=str(exc)[:500], finished_at=utc_now())
+        _save(database, session_id, steps=steps, status="error", error=mask_secrets(exc, secret)[:500], finished_at=utc_now())
     except Exception as exc:  # noqa: BLE001 - a background job must always close its session
-        _save(database, session_id, steps=steps, status="error", error=f"internal error: {str(exc)[:300]}", finished_at=utc_now())
+        _save(database, session_id, steps=steps, status="error",
+              error=f"internal error: {mask_secrets(exc, secret)[:300]}", finished_at=utc_now())
 
 
 def test_connection(database: str) -> dict[str, Any]:
     try:
         reply = llm.chat(database, "Reply with the single word OK.", [{"role": "user", "content": "Connection test."}], max_tokens=200)
     except llm.LLMError as exc:
-        return {"ok": False, "error": str(exc), "config": llm.config(database)}
+        return {"ok": False, "error": mask_secrets(exc, llm.api_key(database)), "config": llm.config(database)}
     return {"ok": True, "reply": reply.strip()[:200], "config": llm.config(database)}

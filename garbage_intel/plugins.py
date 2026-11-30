@@ -21,11 +21,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import pkgutil
 import queue
 import re
+import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -57,6 +60,13 @@ PERSONAL_TYPES = frozenset({"person", "username", "profile"})
 MAX_FINDINGS = 200
 MAX_PLUGIN_FILES = 50
 MAX_PLUGIN_BYTES = 2 * 1024 * 1024
+MAX_MANIFEST_BYTES = 64 * 1024
+MAX_FETCH_BYTES = 2 * 1024 * 1024
+SENSITIVE_HEADERS = frozenset({
+    "host", "cookie", "set-cookie", "authorization", "proxy-authorization",
+    "x-api-key", "api-key", "content-length", "connection", "transfer-encoding",
+})
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 DEFAULTS = {"network": [], "contacts_target": False, "max_requests": 10, "timeout_seconds": 20, "max_output_kb": 256}
 LIMITS = {"max_requests": 50, "timeout_seconds": 60, "max_output_kb": 1024}
 
@@ -132,19 +142,62 @@ def validate_manifest(raw: Any) -> dict[str, Any]:
     return {"id": plugin_id, **texts, "entry": entry, "accepts": sorted(set(accepts)), "outputs": outputs, "permissions": permissions}
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValidationError(f"duplicate manifest field: {key}")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(value: str) -> Any:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _parse_manifest(data: bytes) -> dict[str, Any]:
+    """Decode a manifest strictly: no duplicate keys, NaN or Infinity."""
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise ValidationError(f"plugin.json exceeds {MAX_MANIFEST_BYTES // 1024} KiB")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValidationError("plugin.json must be UTF-8") from exc
+    try:
+        return json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_constant=_invalid_constant)
+    except ValidationError:
+        raise
+    except ValueError as exc:
+        raise ValidationError(f"plugin.json is not valid JSON: {exc}") from exc
+
+
 def _code_digest(folder: Path, manifest_bytes: bytes) -> str:
-    """SHA-256 over the manifest and every .py file, in name order."""
+    """SHA-256 over the manifest and every regular file, in name order.
+
+    Any file in the folder can influence a run (data, templates, imports), so
+    all files are covered, not only ``.py``. Symlinks are refused: they could
+    point at code outside the folder the analyst reviewed.
+    """
     digest = hashlib.sha256(b"manifest\0" + manifest_bytes)
-    files = sorted(path for path in folder.rglob("*.py") if "__pycache__" not in path.parts)
+    files: list[tuple[str, Path]] = []
+    for root, dirnames, filenames in os.walk(folder, followlinks=False):
+        dirnames[:] = sorted(name for name in dirnames if name != "__pycache__" and not name.startswith("."))
+        for name in dirnames + filenames:
+            path = Path(root) / name
+            if path.is_symlink():
+                raise ValidationError(f"symlinks are not allowed in a plugin: {path.relative_to(folder)}")
+        for name in sorted(filenames):
+            path = Path(root) / name
+            files.append((path.relative_to(folder).as_posix(), path))
     if len(files) > MAX_PLUGIN_FILES:
-        raise ValidationError(f"a plugin may hold at most {MAX_PLUGIN_FILES} Python files")
+        raise ValidationError(f"a plugin may hold at most {MAX_PLUGIN_FILES} files")
     total = 0
-    for path in files:
+    for relative, path in sorted(files):
         data = path.read_bytes()
         total += len(data)
         if total > MAX_PLUGIN_BYTES:
             raise ValidationError("plugin code exceeds 2 MiB")
-        digest.update(b"\0" + str(path.relative_to(folder)).encode() + b"\0" + data)
+        digest.update(b"\0" + relative.encode("utf-8") + b"\0" + data)
     return digest.hexdigest()
 
 
@@ -158,15 +211,27 @@ def discover(database: str) -> list[dict[str, Any]]:
         item: dict[str, Any] = {"folder": folder.name, "path": str(folder)}
         try:
             manifest_bytes = (folder / MANIFEST).read_bytes()
-            manifest = validate_manifest(json.loads(manifest_bytes.decode("utf-8")))
-            if not (folder / manifest["entry"]).is_file():
+            manifest = validate_manifest(_parse_manifest(manifest_bytes))
+            entry = folder / manifest["entry"]
+            if not entry.is_file() or entry.is_symlink():
                 raise ValidationError(f"entry file {manifest['entry']} is missing")
             item.update(manifest=manifest, sha256=_code_digest(folder, manifest_bytes), error="")
         except FileNotFoundError:
             item.update(manifest=None, sha256="", error="plugin.json is missing")
+        except OSError as exc:
+            item.update(manifest=None, sha256="", error=f"cannot read plugin: {exc.strerror or exc}"[:300])
         except (ValueError, ValidationError) as exc:
             item.update(manifest=None, sha256="", error=str(exc)[:300])
         found.append(item)
+    by_id: dict[str, list[dict[str, Any]]] = {}
+    for item in found:
+        if item["manifest"]:
+            by_id.setdefault(item["manifest"]["id"], []).append(item)
+    for plugin_id, items in by_id.items():
+        if len(items) > 1:
+            folders = ", ".join(sorted(item["folder"] for item in items))
+            for item in items:
+                item.update(manifest=None, sha256="", error=f"duplicate plugin id {plugin_id} in: {folders}"[:300])
     return found
 
 
@@ -210,15 +275,22 @@ def _find(database: str, plugin_id: str) -> dict[str, Any]:
     raise NotFoundError(f"plugin not found: {plugin_id}")
 
 
+def _validated_digest(value: object) -> str:
+    if not isinstance(value, str) or not _SHA256.fullmatch(value.lower()):
+        raise ValidationError("sha256 must be 64 hexadecimal characters")
+    return value.lower()
+
+
 def enable(database: str, plugin_id: str, *, sha256: object) -> dict[str, Any]:
     """Approve the plugin's current code and permissions and load it.
 
     ``sha256`` must be the digest the analyst reviewed, so code that changed
     between listing and approval is not approved by accident."""
+    reviewed = _validated_digest(sha256)
     item = _find(database, plugin_id)
     if item["error"]:
         raise ConflictError(f"the plugin is invalid: {item['error']}")
-    if sha256 != item["sha256"]:
+    if not hmac.compare_digest(reviewed, item["sha256"]):
         raise ConflictError("the plugin changed since it was listed; review it again")
     manifest = item["manifest"]
     if connector_id(plugin_id) in {connector.connector_id for connector in connectors()} and plugin_id not in _LOADED:
@@ -329,32 +401,80 @@ def _environment() -> dict[str, str]:
     return env
 
 
-def _broker(manifest: dict[str, Any], request: dict[str, Any], used: int) -> dict[str, Any]:
+def _fetch_bytes(manifest: dict[str, Any]) -> int:
+    """A response must fit in one protocol line, so cap it by the output budget."""
+    return min(MAX_FETCH_BYTES, manifest["permissions"]["max_output_kb"] * 1024)
+
+
+def _protocol_limits(manifest: dict[str, Any]) -> tuple[int, int]:
+    """Maximum length of one line and of the whole protocol stream."""
     permissions = manifest["permissions"]
+    line = int(_fetch_bytes(manifest) * 4 / 3) + 16 * 1024
+    total = 2 * permissions["max_output_kb"] * 1024 + permissions["max_requests"] * line
+    return line, total
+
+
+def _child_limits(manifest: dict[str, Any]) -> dict[str, int]:
+    permissions = manifest["permissions"]
+    return {
+        "memory_mb": min(768, max(192, permissions["max_output_kb"] // 2 + 128)),
+        "file_kb": min(4096, max(256, permissions["max_output_kb"] * 2)),
+    }
+
+
+def _broker(manifest: dict[str, Any], request: dict[str, Any], used: int) -> dict[str, Any]:
+    """Answer one fetch request; the network policy lives in net.fetch."""
+    permissions = manifest["permissions"]
+    request_id = request.get("id")
+    if isinstance(request_id, bool) or not isinstance(request_id, int) or request_id < 1:
+        return {"id": request_id, "error": "invalid request id"}
     if not permissions["network"]:
-        return {"id": request.get("id"), "error": "this plugin declared no network access"}
+        return {"id": request_id, "error": "this plugin declared no network access"}
     if used > permissions["max_requests"]:
-        return {"id": request.get("id"), "error": f"request limit of {permissions['max_requests']} reached"}
-    headers = request.get("headers") if isinstance(request.get("headers"), dict) else {}
+        return {"id": request_id, "error": f"request limit of {permissions['max_requests']} reached"}
+    url = request.get("url")
+    if not isinstance(url, str) or len(url) > 4096:
+        return {"id": request_id, "error": "invalid request url"}
+    supplied = request.get("headers")
+    headers = supplied if isinstance(supplied, dict) else {}
     headers = {str(key)[:100]: str(value)[:1000] for key, value in list(headers.items())[:20]
-               if str(key).lower() not in {"host", "cookie", "authorization", "proxy-authorization"}}
+               if str(key).lower() not in SENSITIVE_HEADERS}
     try:
         result = FETCH(
-            str(request.get("url", "")),
+            url,
             headers=headers,
             allowed_hosts=tuple(permissions["network"]),
-            max_bytes=permissions["max_output_kb"] * 1024 * 4,
+            max_bytes=_fetch_bytes(manifest),
             timeout=min(30.0, float(permissions["timeout_seconds"])),
         )
     except (NetworkError, NetworkPolicyError) as exc:
-        return {"id": request.get("id"), "error": str(exc)[:300]}
+        return {"id": request_id, "error": str(exc)[:300]}
+    body = result.body[:_fetch_bytes(manifest)]
     return {
-        "id": request.get("id"),
+        "id": request_id,
         "status": result.status,
         "headers": dict(result.headers),
         "final_url": result.final_url,
-        "body_base64": base64.b64encode(result.body).decode("ascii"),
+        "body_base64": base64.b64encode(body).decode("ascii"),
     }
+
+
+def _decode_message(line: str, token: str, expected_id: int) -> dict[str, Any]:
+    """Parse one child message, checking the session token and request id."""
+    try:
+        message = json.loads(line, parse_constant=_invalid_constant)
+    except ValueError as exc:
+        raise NetworkError("the plugin broke the protocol") from exc
+    if not isinstance(message, dict) or message.get("token") != token:
+        raise NetworkError("the plugin broke the protocol")
+    operation = message.get("op")
+    if operation not in {"fetch", "result", "error"}:
+        raise NetworkError("the plugin broke the protocol")
+    if operation == "fetch":
+        request_id = message.get("id")
+        if isinstance(request_id, bool) or not isinstance(request_id, int) or request_id != expected_id:
+            raise NetworkError("the plugin broke the protocol")
+    return message
 
 
 def _clean_findings(manifest: dict[str, Any], raw: Any) -> list[Finding]:
@@ -380,10 +500,12 @@ def _clean_findings(manifest: dict[str, Any], raw: Any) -> list[Finding]:
 
 
 def execute(manifest: dict[str, Any], folder: Path, query_type: str, query_value: str) -> list[Finding]:
-    """Run the plugin once in a child process and return its findings."""
+    """Run the plugin once in an isolated child process and return its findings."""
     permissions = manifest["permissions"]
     timeout = permissions["timeout_seconds"]
-    limit = permissions["max_output_kb"] * 1024
+    token = secrets.token_hex(16)
+    line_limit, total_limit = _protocol_limits(manifest)
+    new_session = os.name == "posix"
     process = subprocess.Popen(
         [sys.executable, "-I", "-X", "utf8", "-c", _runner_source()],
         stdin=subprocess.PIPE,
@@ -394,6 +516,7 @@ def execute(manifest: dict[str, Any], folder: Path, query_type: str, query_value
         text=True,
         encoding="utf-8",
         errors="replace",
+        start_new_session=new_session,
     )
     lines: queue.Queue[str | None] = queue.Queue()
 
@@ -402,8 +525,8 @@ def execute(manifest: dict[str, Any], folder: Path, query_type: str, query_value
         received = 0
         for line in process.stdout:
             received += len(line)
-            if received > limit * 2:
-                lines.put('{"op": "error", "message": "output limit exceeded"}')
+            if len(line) > line_limit or received > total_limit:
+                lines.put(json.dumps({"op": "error", "message": "output limit exceeded", "token": token}) + "\n")
                 break
             lines.put(line)
         lines.put(None)
@@ -419,7 +542,16 @@ def execute(manifest: dict[str, Any], folder: Path, query_type: str, query_value
     requests = 0
     try:
         assert process.stdin is not None
-        process.stdin.write(json.dumps({"plugin_dir": str(folder), "entry": manifest["entry"], "input": {"type": query_type, "value": query_value}, "timeout": timeout}) + "\n")
+        job = {
+            "plugin_dir": str(folder),
+            "entry": manifest["entry"],
+            "input": {"type": query_type, "value": query_value},
+            "timeout": timeout,
+            "max_requests": permissions["max_requests"],
+            "token": token,
+            **_child_limits(manifest),
+        }
+        process.stdin.write(json.dumps(job) + "\n")
         process.stdin.flush()
         while True:
             remaining = deadline - time.monotonic()
@@ -431,27 +563,33 @@ def execute(manifest: dict[str, Any], folder: Path, query_type: str, query_value
                 continue
             if line is None:
                 raise NetworkError("the plugin exited without a result")
-            try:
-                message = json.loads(line)
-            except ValueError as exc:
-                raise NetworkError("the plugin broke the protocol") from exc
-            operation = message.get("op") if isinstance(message, dict) else None
+            message = _decode_message(line, token, requests + 1)
+            operation = message["op"]
             if operation == "fetch":
                 requests += 1
                 process.stdin.write(json.dumps(_broker(manifest, message, requests)) + "\n")
                 process.stdin.flush()
             elif operation == "result":
                 return _clean_findings(manifest, message.get("findings"))
-            elif operation == "error":
-                raise NetworkError(f"the plugin failed: {str(message.get('message', ''))[:300]}")
             else:
-                raise NetworkError("the plugin broke the protocol")
+                raise NetworkError(f"the plugin failed: {str(message.get('message', ''))[:300]}")
     except BrokenPipeError as exc:
         raise NetworkError("the plugin exited without a result") from exc
     finally:
         if process.poll() is None:
+            if new_session:
+                # Kill the whole process group: a plugin may have spawned helpers.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                process.kill()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
             process.kill()
-        process.wait(timeout=5)
+            process.wait(timeout=5)
         for stream in (process.stdin, process.stdout, process.stderr):
             try:
                 if stream is not None:

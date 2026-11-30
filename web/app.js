@@ -71,6 +71,19 @@ G.NAV = [
     ],
   },
   {
+    key: "w3",
+    label: "Análises W3",
+    icon: "radar",
+    items: [
+      { view: "w3Acq", label: "Aquisição / forense", tab: "Aquisição", icon: "evidence" },
+      { view: "w3Macos", label: "Artefatos de host", tab: "Host", icon: "files" },
+      { view: "w3CloudAudit", label: "Nuvem / infra", tab: "Nuvem", icon: "globe" },
+      { view: "w3Sbom", label: "Superfície de ataque", tab: "Ataque", icon: "activity" },
+      { view: "w3Malware", label: "Resposta", tab: "Resposta", icon: "radar" },
+      { view: "w3Privacy", label: "Privacidade / governança", tab: "Privacidade", icon: "settings" },
+    ],
+  },
+  {
     key: "analysis",
     label: "Análise",
     icon: "chart",
@@ -101,12 +114,26 @@ G.NAV = [
     ],
   },
   {
+    key: "tools",
+    label: "Ferramentas",
+    icon: "clock",
+    items: [
+      { view: "toolsTimestamp", label: "Conversor de timestamp", tab: "Timestamp", icon: "clock" },
+      { view: "toolsSubnet", label: "Calculadora de sub-redes", tab: "Sub-redes", icon: "globe" },
+      { view: "toolsJson", label: "Visualizador de JSON", tab: "JSON", icon: "list" },
+      { view: "hexview", label: "Visualizador hexadecimal", tab: "Hex", icon: "list" },
+      { view: "a11y", label: "Acessibilidade", tab: "Acessibilidade", icon: "activity" },
+      { view: "keyboard", label: "Atalhos de teclado", tab: "Teclado", icon: "keyboard" },
+    ],
+  },
+  {
     key: "settings",
     label: "Configurações",
     icon: "settings",
     bottom: true,
     items: [
       { view: "settings", label: "Configurações", tab: "Configurações", icon: "settings", module: "settings" },
+      { view: "ops", label: "Operações e auditoria", tab: "Operações", icon: "activity" },
     ],
   },
 ];
@@ -117,15 +144,45 @@ G.EXTRA_VIEWS = [
   { view: "investigations", label: "Investigações", icon: "investigations", module: "investigations", group: "Configurações", home: "settings" },
   { view: "activity", label: "Linha do tempo", icon: "activity", module: "activity-log", group: "Configurações", home: "settings" },
   { view: "modules", label: "Gerenciador de módulos", icon: "modules", module: "module-manager", group: "Configurações", home: "settings" },
+  { view: "schemaAudit", label: "Auditoria de schema", tab: "Schema", icon: "activity", module: "settings", group: "Configurações", home: "ops" },
+  { view: "deletionAudit", label: "Auditoria de exclusão", tab: "Exclusão", icon: "trash", module: "settings", group: "Configurações", home: "ops" },
+  { view: "parserCache", label: "Cache de parser", tab: "Cache", icon: "list", module: "settings", group: "Configurações", home: "ops" },
   { view: "compare", label: "Comparar consultas", icon: "radar", module: "intel-orchestrator", group: "Pesquisa", home: "multisearch" },
+  { view: "w3Part", label: "Partições", icon: "list", group: "Análises W3", home: "w3Acq" },
+  { view: "w3Win", label: "Artefatos Windows", icon: "files", group: "Análises W3", home: "w3Acq" },
+  { view: "w3Unix", label: "Artefatos Unix", icon: "files", group: "Análises W3", home: "w3Acq" },
+  { view: "w3Browser", label: "Navegadores", icon: "files", group: "Análises W3", home: "w3Macos" },
+  { view: "w3Mobile", label: "Dispositivos móveis", icon: "files", group: "Análises W3", home: "w3Macos" },
+  { view: "w3Documents", label: "Documentos", icon: "files", group: "Análises W3", home: "w3Macos" },
+  { view: "w3ContainerAudit", label: "Contêineres", icon: "globe", group: "Análises W3", home: "w3CloudAudit" },
+  { view: "w3NetworkReview", label: "Revisão de rede", icon: "globe", group: "Análises W3", home: "w3CloudAudit" },
+  { view: "w3ProtocolReview", label: "Revisão de protocolos", icon: "globe", group: "Análises W3", home: "w3CloudAudit" },
+  { view: "w3VulnContext", label: "Contexto de vulnerabilidades", icon: "activity", group: "Análises W3", home: "w3Sbom" },
+  { view: "w3VulnLifecycle", label: "Ciclo de vulnerabilidades", icon: "activity", group: "Análises W3", home: "w3Sbom" },
+  { view: "w3SupplyChain", label: "Cadeia de suprimentos", icon: "activity", group: "Análises W3", home: "w3Sbom" },
+  { view: "w3CodeAudit", label: "Auditoria de código", icon: "activity", group: "Análises W3", home: "w3Sbom" },
+  { view: "w3IacAudit", label: "Auditoria de IaC", icon: "activity", group: "Análises W3", home: "w3Sbom" },
+  { view: "w3ReverseStatic", label: "Análise estática reversa", icon: "activity", group: "Análises W3", home: "w3Sbom" },
+  { view: "w3Detection", label: "Detecções", icon: "radar", group: "Análises W3", home: "w3Malware" },
+  { view: "w3Hunt", label: "Caçada", icon: "radar", group: "Análises W3", home: "w3Malware" },
+  { view: "w3Incident", label: "Incidentes", icon: "radar", group: "Análises W3", home: "w3Malware" },
+  { view: "w3Governance", label: "Governança", icon: "settings", group: "Análises W3", home: "w3Privacy" },
+  { view: "w3Reliability", label: "Confiabilidade", icon: "activity", group: "Análises W3", home: "w3Privacy" },
 ];
 
-G.VIEW_LABELS = Object.fromEntries([
-  ...G.NAV.flatMap((group) => group.items.map((item) => [item.view, item.label])),
-  ...G.EXTRA_VIEWS.map((item) => [item.view, item.label]),
-]);
-G.VIEW_GROUPS = Object.fromEntries(
+/* One registry feeds labels, groups, tabs and the command palette, so an
+   extra view behaves like any dock entry. `home` points at the dock area
+   highlighted while the extra view is open; `group` is its command group. */
+const NAV_GROUP_LABELS = new Map(
   G.NAV.flatMap((group) => group.items.map((item) => [item.view, group.label])),
+);
+G.ALL_VIEWS = [...G.NAV.flatMap((group) => group.items), ...G.EXTRA_VIEWS];
+G.VIEW_LABELS = Object.fromEntries(G.ALL_VIEWS.map((item) => [item.view, item.label]));
+G.VIEW_GROUPS = Object.fromEntries(
+  G.ALL_VIEWS.map((item) => [
+    item.view,
+    item.group || NAV_GROUP_LABELS.get(item.view) || "Configurações",
+  ]),
 );
 
 G.ENTITY_TYPES = [
@@ -212,6 +269,7 @@ G.state = {
   investigations: [],
   currentView: "",
   currentParams: [],
+  currentQuery: "",
   searchIndex: -1,
   pendingIndicatorSearch: "",
 };
@@ -1639,11 +1697,30 @@ function renderNav() {
   container.append(section);
 }
 
+/* An open case belongs to the main flow; the case index to Configurações.
+   The same resolution drives the highlighted dock entry and the area tabs. */
+function extraHomeFor(view, params = []) {
+  const extra = G.EXTRA_VIEWS.find((item) => item.view === view);
+  if (!extra) return null;
+  if (view === "investigations" && params.length) return "overview";
+  return extra.home || null;
+}
+
+function navGroupForView(view, params = []) {
+  const home = extraHomeFor(view, params) || view;
+  return G.NAV.find((group) => group.items.some((item) => item.view === home)) || null;
+}
+
 /* Underline tabs between the routes of one area, above the screen. */
-function areaTabs(view) {
-  const group = G.NAV.find((entry) => entry.items.some((item) => item.view === view));
+function areaTabs(view, params = []) {
+  const group = navGroupForView(view, params);
   if (!group) return null;
-  const items = group.items.filter((item) => moduleEnabled(item.module));
+  const extra = G.EXTRA_VIEWS.find((item) => item.view === view);
+  const items = [...group.items, ...(extra ? [extra] : [])].filter(
+    (item, index, list) =>
+      moduleEnabled(item.module) &&
+      list.findIndex((entry) => entry.view === item.view) === index,
+  );
   if (items.length < 2) return null;
   return el(
     "nav",
@@ -1653,7 +1730,7 @@ function areaTabs(view) {
         "a",
         {
           class: `area-tab${item.view === view ? " is-active" : ""}`,
-          href: `#/${item.view}`,
+          href: buildHash(item.view),
           "aria-current": item.view === view ? "page" : null,
         },
         item.tab || item.label,
@@ -1672,11 +1749,8 @@ function renderShellState() {
   }
 }
 
-function markActiveNav(view) {
-  const extra = G.EXTRA_VIEWS.find((item) => item.view === view);
-  // An open case belongs to the main flow; the case index to Configurações.
-  const params = G.state.currentParams || [];
-  const home = view === "investigations" && params.length ? "overview" : extra?.home || view;
+function markActiveNav(view, params = []) {
+  const home = extraHomeFor(view, params) || view;
   document.querySelectorAll(".nav-link").forEach((link) => {
     const active = (link.dataset.views || "").split(" ").includes(home);
     link.classList.toggle("is-active", active);
@@ -1692,8 +1766,85 @@ function setBreadcrumb(view) {
   document.title = `${label} · GARBAGE`;
 }
 
+/* ------------------------------------------------------------------ */
+/* Hash router                                                        */
+/* ------------------------------------------------------------------ */
+
+const DEFAULT_VIEW = "overview";
+G.DEFAULT_VIEW = DEFAULT_VIEW;
+
+/* A caller may pass separate parts (go("entities", id)) or a slash-separated
+   path (go("sniper/history")); both become one segment per path component. */
+function routeSegments(parts) {
+  return parts
+    .flatMap((part) => String(part).split("/"))
+    .filter((part) => part !== "");
+}
+
+function decodeSegment(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function buildHash(view, params = [], query = "") {
+  /* params are already individual segments (go() splits slash-separated
+     input); re-splitting here would break encoded "/" inside a param. */
+  const list = Array.isArray(params) ? params : [params];
+  const path = [view, ...list]
+    .map((part) => encodeURIComponent(String(part)))
+    .filter(Boolean)
+    .join("/");
+  const suffix = query ? `?${String(query).replace(/^\?/, "")}` : "";
+  return `#/${path}${suffix}`;
+}
+
+/* Parse a fragment into view, decoded params and the raw query string.
+   Views read the query themselves from location.hash (e.g. hashQuery());
+   it is kept here so normalization never drops it from a valid route. */
+function parseRoute(hash = location.hash) {
+  const raw = String(hash || "").replace(/^#\/?/, "");
+  const separator = raw.indexOf("?");
+  const path = separator === -1 ? raw : raw.slice(0, separator);
+  const query = separator === -1 ? "" : raw.slice(separator + 1);
+  const segments = path.split("/").filter(Boolean);
+  const candidate = segments[0] || DEFAULT_VIEW;
+  const known = typeof G.views[candidate] === "function";
+  const view = known ? candidate : DEFAULT_VIEW;
+  const params = known ? segments.slice(1).map(decodeSegment) : [];
+  return {
+    view,
+    params,
+    query: known ? query : "",
+    canonical: buildHash(view, params, known ? query : ""),
+  };
+}
+
+G.parseRoute = parseRoute;
+G.buildHash = buildHash;
+
+/* A Back/Forward step may raise both popstate and hashchange. Coalesce them
+   into one render without comparing hashes: a view can pushState a detail
+   route itself, so going back to a previously rendered hash still has to
+   restore the screen. */
+let routeFrame = null;
+
+function handleHistoryNavigation() {
+  if (routeFrame !== null) return;
+  routeFrame = window.requestAnimationFrame(() => {
+    routeFrame = null;
+    route();
+  });
+}
+
 function go(...parts) {
-  const target = `#/${parts.filter(Boolean).join("/")}`;
+  // An optional trailing "?..." is the query string, not a path segment.
+  const queryAt = parts.findIndex((part) => typeof part === "string" && part.startsWith("?"));
+  const query = queryAt === -1 ? "" : parts[queryAt].slice(1);
+  const segments = routeSegments(queryAt === -1 ? parts : parts.slice(0, queryAt));
+  const target = buildHash(segments[0] || DEFAULT_VIEW, segments.slice(1), query);
   if (location.hash === target) route();
   else location.hash = target;
 }
@@ -1710,15 +1861,14 @@ async function route() {
       /* cleanup is best effort */
     }
   }
-  // "?key=value" after the path is read by the view itself (hashQuery).
-  const raw = location.hash.replace(/^#\/?/, "").split("?")[0];
-  const segments = raw.split("/").filter(Boolean);
-  const candidate = segments[0] || "overview";
-  const view = G.views[candidate] ? candidate : "overview";
-  const params = segments.slice(1);
+  const { view, params, query, canonical } = parseRoute();
+  // Normalize in place: an unknown or empty route becomes #/overview without
+  // adding a bogus destination to history. replaceState emits no hashchange.
+  if (location.hash !== canonical) history.replaceState(null, "", canonical);
   G.state.currentView = view;
   G.state.currentParams = params;
-  markActiveNav(view);
+  G.state.currentQuery = query;
+  markActiveNav(view, params);
   setBreadcrumb(view);
   hideTooltip();
   viewRoot.dataset.view = view;
@@ -1729,7 +1879,7 @@ async function route() {
     const tabHost = document.querySelector("#area-tabs-host");
     if (tabHost) {
       tabHost.dataset.view = view;
-      tabHost.replaceChildren(...[areaTabs(view)].filter(Boolean));
+      tabHost.replaceChildren(...[areaTabs(view, params)].filter(Boolean));
     }
     await G.views[view](viewRoot, params);
   } catch (error) {
@@ -1916,20 +2066,21 @@ function commandActions() {
 }
 
 function commandNavItems() {
-  const groups = [
-    ...G.NAV,
-    { label: "Configurações", items: G.EXTRA_VIEWS },
-  ];
-  return groups.flatMap((group) =>
-    group.items
-      .filter((item) => moduleEnabled(item.module))
-      .map((item) => ({
-        label: item.label,
-        subtitle: group.label.toLowerCase(),
-        icon: item.icon,
-        keywords: `${item.label} ${group.label}`,
-        run: () => go(item.view),
-      })),
+  const groups = new Map();
+  for (const item of G.ALL_VIEWS) {
+    if (!moduleEnabled(item.module)) continue;
+    const label = G.VIEW_GROUPS[item.view] || "Configurações";
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(item);
+  }
+  return [...groups].flatMap(([label, items]) =>
+    items.map((item) => ({
+      label: item.label,
+      subtitle: label.toLowerCase(),
+      icon: item.icon,
+      keywords: `${item.label} ${label}`,
+      run: () => go(item.view),
+    })),
   );
 }
 
@@ -2446,9 +2597,11 @@ async function boot() {
   bindShell();
   if (!boot.retryBound) {
     boot.retryBound = true;
-    window.addEventListener("hashchange", () => {
-      route();
-    });
+    // hashchange covers typed/anchor URLs, popstate covers entries created
+    // with pushState (e.g. a multisearch run). handleHistoryNavigation
+    // renders once when both events report the same Back/Forward step.
+    window.addEventListener("hashchange", handleHistoryNavigation);
+    window.addEventListener("popstate", handleHistoryNavigation);
   }
   try {
     const [modules, settings] = await Promise.all([api("/api/modules"), api("/api/settings")]);
@@ -2456,8 +2609,8 @@ async function boot() {
     G.state.settings = settings.values;
     applySettings();
     renderShellState();
-    if (!location.hash) {
-      history.replaceState(null, "", "#/overview");
+    if (!location.hash || location.hash === "#") {
+      history.replaceState(null, "", buildHash(DEFAULT_VIEW));
     }
     await route();
   } catch (error) {
@@ -2473,5 +2626,14 @@ async function boot() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  /* keyboard.js é carregado depois do núcleo; proteja os atalhos que já
+     pertencem à aplicação antes que o módulo distribua os seus. */
+  if (G.keyboard && typeof G.keyboard.declareExternal === "function") {
+    G.keyboard.declareExternal([
+      { id: "search", combo: "Ctrl+K", label: "Pesquisa e comandos" },
+      { id: "help", combo: "?", label: "Ajuda da aplicação" },
+      { id: "focus-search", combo: "/", label: "Focar a pesquisa" },
+    ]);
+  }
   boot();
 });

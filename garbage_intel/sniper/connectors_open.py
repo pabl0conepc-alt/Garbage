@@ -5,6 +5,21 @@ Every connector is a passive lookup at a third-party registry or explorer;
 none contacts the artifact's own servers. Name searches (GLEIF, SEC EDGAR,
 Wikidata, ICIJ Offshore Leaks) return candidates, never an identification:
 homonyms are common and the confidence layer marks them as leads.
+
+**Validation status:** in this repository these connectors were exercised
+only against recorded responses (``tests/test_sniper_connectors.py``), never
+against a live endpoint. Their documented interfaces are a best effort; an
+operator should validate a provider before relying on its output. Sources
+that answer with names of private individuals (PNCP suppliers classified as
+PF) are omitted at parse time. No person search was added. See
+``docs/SNIPER_CONNECTORS_IMPROVEMENTS.md``.
+
+Every request carries an explicit ``REQUEST_TIMEOUT_SECONDS`` budget. One
+call with request_json's single retry can use at most
+``10 + 1.5 + 10 = 21.5 s``, below the runtime's 30 s default. The two-call
+connectors (mempool.space, SEC EDGAR, Wikidata) declare a 45 s orchestration
+budget, above their worst case of ``2 * 21.5 = 43 s``. PNCP is the slow
+exception: 55 s request timeout inside a 60 s orchestration budget.
 """
 
 from __future__ import annotations
@@ -19,6 +34,10 @@ from ..modules import intel_open_connectors as shared
 
 SATOSHI = 100_000_000
 WEI = 10**18
+REQUEST_TIMEOUT_SECONDS = 10.0
+# Two calls, each with one retry: 2 * (10 + 1.5 + 10) = 43 s < 45 s.
+TWO_CALL_TIMEOUT_SECONDS = 45
+PNCP_TIMEOUT_SECONDS = 55.0
 
 
 def _text(value: Any, limit: int = 300) -> str:
@@ -36,7 +55,8 @@ def _digits(value: str) -> str:
 def _mempool(context: ConnectorContext) -> list[Finding]:
     address = context.query_value
     data, result = shared.request_json(
-        f"https://mempool.space/api/address/{quote(address)}", hosts=("mempool.space",), not_found=(400, 404)
+        f"https://mempool.space/api/address/{quote(address)}", hosts=("mempool.space",), not_found=(400, 404),
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     if not isinstance(data, dict):
         return []
@@ -52,7 +72,8 @@ def _mempool(context: ConnectorContext) -> list[Finding]:
         Finding("total-sent", f"{spent / SATOSHI:.8f} BTC", {"inputs": int(chain.get("spent_txo_count") or 0)}, *source),
     ]
     txs, tx_result = shared.request_json(
-        f"https://mempool.space/api/address/{quote(address)}/txs", hosts=("mempool.space",), not_found=(400, 404)
+        f"https://mempool.space/api/address/{quote(address)}/txs", hosts=("mempool.space",), not_found=(400, 404),
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     if isinstance(txs, list):
         for tx in txs[:10]:
@@ -81,7 +102,8 @@ def _mempool(context: ConnectorContext) -> list[Finding]:
 
 def _blockscout(context: ConnectorContext) -> list[Finding]:
     data, result = shared.request_json(
-        f"https://eth.blockscout.com/api/v2/addresses/{context.query_value}", hosts=("eth.blockscout.com",), not_found=(404, 422)
+        f"https://eth.blockscout.com/api/v2/addresses/{context.query_value}", hosts=("eth.blockscout.com",), not_found=(404, 422),
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     if not isinstance(data, dict):
         return []
@@ -122,6 +144,7 @@ def _blockchair(context: ConnectorContext) -> list[Finding]:
         f"https://api.blockchair.com/{chain}/dashboards/address/{quote(context.query_value)}?limit=0",
         hosts=("api.blockchair.com",),
         not_found=(400, 404),
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     if not isinstance(data, dict) or not isinstance(data.get("data"), dict):
         return []
@@ -163,7 +186,7 @@ def _gleif(context: ConnectorContext) -> list[Finding]:
         query = {"filter[fulltext]": context.query_value, "page[size]": "10"}
     data, result = shared.request_json(
         "https://api.gleif.org/api/v1/lei-records?" + urlencode(query), hosts=("api.gleif.org",),
-        headers={"Accept": "application/vnd.api+json"},
+        headers={"Accept": "application/vnd.api+json"}, timeout=REQUEST_TIMEOUT_SECONDS,
     )
     findings: list[Finding] = []
     for record in (data or {}).get("data", [])[:10] if isinstance(data, dict) else []:
@@ -202,7 +225,7 @@ def _gleif(context: ConnectorContext) -> list[Finding]:
 def _sec_edgar(context: ConnectorContext) -> list[Finding]:
     data, result = shared.request_json(
         "https://efts.sec.gov/LATEST/search-index?" + urlencode({"keysTyped": context.query_value}),
-        hosts=("efts.sec.gov",),
+        hosts=("efts.sec.gov",), timeout=REQUEST_TIMEOUT_SECONDS,
     )
     hits = (((data or {}).get("hits") or {}).get("hits") or []) if isinstance(data, dict) else []
     findings: list[Finding] = []
@@ -224,7 +247,8 @@ def _sec_edgar(context: ConnectorContext) -> list[Finding]:
         return []
     top = findings[0].data["cik"]
     detail, detail_result = shared.request_json(
-        f"https://data.sec.gov/submissions/CIK{int(top):010d}.json", hosts=("data.sec.gov",)
+        f"https://data.sec.gov/submissions/CIK{int(top):010d}.json", hosts=("data.sec.gov",),
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     if isinstance(detail, dict):
         source = (f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={top}", detail_result.sha256)
@@ -266,7 +290,7 @@ def _wikidata_org(context: ConnectorContext) -> list[Finding]:
         "https://www.wikidata.org/w/api.php?" + urlencode(
             {"action": "wbsearchentities", "search": context.query_value, "language": "pt", "uselang": "pt", "type": "item", "limit": "5", "format": "json"}
         ),
-        hosts=hosts,
+        hosts=hosts, timeout=REQUEST_TIMEOUT_SECONDS,
     )
     items = (search or {}).get("search") or [] if isinstance(search, dict) else []
     findings: list[Finding] = []
@@ -285,7 +309,7 @@ def _wikidata_org(context: ConnectorContext) -> list[Finding]:
     top = items[0].get("id", "")
     detail, detail_result = shared.request_json(
         "https://www.wikidata.org/w/api.php?" + urlencode({"action": "wbgetentities", "ids": top, "props": "claims", "format": "json"}),
-        hosts=hosts,
+        hosts=hosts, timeout=REQUEST_TIMEOUT_SECONDS,
     )
     claims = (((detail or {}).get("entities") or {}).get(top) or {}).get("claims") or {} if isinstance(detail, dict) else {}
     source = (f"https://www.wikidata.org/wiki/{top}", detail_result.sha256)
@@ -315,6 +339,7 @@ def _icij(context: ConnectorContext) -> list[Finding]:
         method="POST",
         headers={"Content-Type": "application/json"},
         body=body,
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     results = (((data or {}).get("q0") or {}).get("result") or []) if isinstance(data, dict) else []
     findings: list[Finding] = []
@@ -347,7 +372,8 @@ def _icij(context: ConnectorContext) -> list[Finding]:
 
 def _circl_vulnerability(context: ConnectorContext) -> list[Finding]:
     data, result = shared.request_json(
-        f"https://vulnerability.circl.lu/api/vulnerability/{quote(context.query_value)}", hosts=("vulnerability.circl.lu",)
+        f"https://vulnerability.circl.lu/api/vulnerability/{quote(context.query_value)}", hosts=("vulnerability.circl.lu",),
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     if not isinstance(data, dict) or "containers" not in data:
         return []
@@ -396,7 +422,7 @@ def _pncp(context: ConnectorContext) -> list[Finding]:
         "https://pncp.gov.br/api/consulta/v1/contratos?" + urlencode(query),
         hosts=("pncp.gov.br",),
         not_found=(204, 404),
-        timeout=55.0,
+        timeout=PNCP_TIMEOUT_SECONDS,
     )
     rows = (data or {}).get("data") or [] if isinstance(data, dict) else []
     findings: list[Finding] = []
@@ -437,7 +463,8 @@ def _pncp(context: ConnectorContext) -> list[Finding]:
 
 for _connector in (
     Connector("mempool-space", "mempool.space", "Balance, totals and latest transactions of a Bitcoin address.",
-              ("btc-address",), _mempool, network=True, rate_per_minute=30, ttl_seconds=900, source_url="https://mempool.space/"),
+              ("btc-address",), _mempool, network=True, rate_per_minute=30, ttl_seconds=900,
+              source_url="https://mempool.space/", timeout_seconds=TWO_CALL_TIMEOUT_SECONDS),
     Connector("blockscout-eth", "Blockscout (Ethereum)", "Balance, contract status, ENS name, public tags and creator of an Ethereum address.",
               ("eth-address",), _blockscout, network=True, rate_per_minute=30, ttl_seconds=900, source_url="https://eth.blockscout.com/"),
     Connector("blockchair", "Blockchair", "Second explorer for Bitcoin and Ethereum addresses: balance, transaction count, first and last activity.",
@@ -445,9 +472,11 @@ for _connector in (
     Connector("gleif", "GLEIF", "Legal Entity Identifier records by organisation name or CNPJ: legal name, status, country.",
               ("organization", "cnpj"), _gleif, network=True, rate_per_minute=30, ttl_seconds=7 * 24 * 3600, source_url="https://www.gleif.org/"),
     Connector("sec-edgar", "SEC EDGAR", "US SEC filers matching a name, with the best match's industry, website and latest filings.",
-              ("organization",), _sec_edgar, network=True, rate_per_minute=10, ttl_seconds=24 * 3600, source_url="https://www.sec.gov/edgar/search/"),
+              ("organization",), _sec_edgar, network=True, rate_per_minute=10, ttl_seconds=24 * 3600,
+              source_url="https://www.sec.gov/edgar/search/", timeout_seconds=TWO_CALL_TIMEOUT_SECONDS),
     Connector("wikidata-org", "Wikidata (organisations)", "Wikidata items matching a name and the best match's official website, country, LEI and inception.",
-              ("organization",), _wikidata_org, network=True, rate_per_minute=30, ttl_seconds=7 * 24 * 3600, source_url="https://www.wikidata.org/"),
+              ("organization",), _wikidata_org, network=True, rate_per_minute=30, ttl_seconds=7 * 24 * 3600,
+              source_url="https://www.wikidata.org/", timeout_seconds=TWO_CALL_TIMEOUT_SECONDS),
     Connector("icij-offshore", "ICIJ Offshore Leaks", "Offshore entities with a matching name in the ICIJ databases (entities only).",
               ("organization",), _icij, network=True, rate_per_minute=10, ttl_seconds=7 * 24 * 3600, source_url="https://offshoreleaks.icij.org/"),
     Connector("circl-vulnerability", "CIRCL Vulnerability-Lookup", "CVE record from CIRCL: title, affected products, CVSS and CWE.",

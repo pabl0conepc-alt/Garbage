@@ -21,6 +21,8 @@ import subprocess
 import time
 from typing import Any
 
+from ..offline_guard import assert_network_allowed
+
 SOCKETS = ("/run/clamav/clamd.ctl", "/var/run/clamav/clamd.ctl", "/run/clamd.scan/clamd.sock", "/var/run/clamd.scan/clamd.sock", "tcp://127.0.0.1:3310")
 DAEMON_TIMEOUT_SECONDS = 60
 CLAMSCAN_TIMEOUT_SECONDS = 180
@@ -29,6 +31,9 @@ _ENGINE: dict[str, Any] = {}
 
 
 def _connect(address: str, timeout: float) -> socket.socket:
+    # Offline mode is a local policy hook: it opens nothing itself, but every
+    # socket (including the loopback clamd one) must be refused while enabled.
+    assert_network_allowed("clamd_local")
     if address.startswith("tcp://"):
         host, _, port = address[6:].rpartition(":")
         if host not in ("127.0.0.1", "localhost", "::1"):

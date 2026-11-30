@@ -17,6 +17,7 @@ from urllib.parse import quote, urlencode
 
 from ..intel import Connector, ConnectorContext, Finding, register_connector
 from ..net import NetworkError
+from ..redaction import mask_secrets
 from . import intel_open_connectors as shared
 
 _text = shared._text
@@ -130,7 +131,8 @@ def _openalex(context: ConnectorContext) -> list[Finding]:
         params["api_key"] = context.api_key
     url = "https://api.openalex.org/works?" + urlencode(params)
     data, result = shared.request_json(url, hosts=("api.openalex.org",))
-    source_url = result.final_url.replace(f"api_key={context.api_key}", "api_key=***") if context.api_key else result.final_url
+    # A provider may echo the key in a redirect URL, encoded or verbatim.
+    source_url = mask_secrets(result.final_url, context.api_key)
     findings = []
     for item in _list((data or {}).get("results"), 15) if isinstance(data, dict) else []:
         if not isinstance(item, dict):

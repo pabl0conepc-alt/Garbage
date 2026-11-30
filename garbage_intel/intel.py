@@ -20,7 +20,6 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
-from urllib.parse import quote, quote_plus
 
 from .db import (
     _connection,
@@ -36,6 +35,7 @@ from .errors import NotFoundError, ValidationError
 from .intel_keys import configured_providers, get_secret
 from .modules.indicator_tools import inspect_value
 from .net import NetworkError, NetworkPolicyError
+from .redaction import mask_secrets
 from .validation import clean_text
 
 INDICATOR_TYPES = (
@@ -91,7 +91,14 @@ RESULT_STATUSES = (
 )
 DEFAULT_CONNECTOR_TIMEOUT_SECONDS = 30
 MAX_FINDINGS_PER_CONNECTOR = 200
+# Hard ceiling for findings persisted in one run (shared by every source).
+MAX_RESULTS_PER_RUN = 1000
 MAX_RUNS_LISTED = 100
+# A run is considered alive while its heartbeat is younger than this. Recovery
+# only closes runs whose heartbeat is missing or older than the threshold.
+HEARTBEAT_STALE_SECONDS = 120
+_HEARTBEAT_INTERVAL_SECONDS = 2.0
+_MAX_BACKGROUND_WORKERS = 16
 _CVE = re.compile(r"CVE-(\d{4})-(\d{4,7})", re.IGNORECASE)
 _DISCORD_ID = re.compile(r"discord:\s*(\d{15,20})", re.IGNORECASE)
 _DISCORD_INVITE = re.compile(
@@ -247,6 +254,25 @@ class RateLimiter:
 
 # Runs started with wait=False execute here, one thread per run.
 _BACKGROUND = ThreadPoolExecutor(max_workers=4, thread_name_prefix="intel-run")
+_BACKGROUND_LOCK = threading.Lock()
+
+
+def _resize_background_pool(workers: int) -> None:
+    """Apply ``intel.max_workers`` to the shared background run pool.
+
+    The executor itself is kept (queued jobs and ``cancel_run`` rely on it);
+    only its worker count follows the setting. ``ThreadPoolExecutor`` grows
+    lazily on the next ``submit`` when ``_max_workers`` is raised, so no
+    private thread bookkeeping needs to be touched here.
+    """
+    limit = max(1, min(int(workers), _MAX_BACKGROUND_WORKERS))
+    with _BACKGROUND_LOCK:
+        if getattr(_BACKGROUND, "_max_workers", None) != limit:
+            try:
+                _BACKGROUND._max_workers = limit
+            except (AttributeError, RuntimeError):
+                pass  # non-CPython executors keep their default size
+
 
 _REGISTRY: dict[str, Connector] = {}
 _REGISTRY_LOCK = threading.Lock()
@@ -465,7 +491,9 @@ def _cache_get(
         return None
     try:
         items = json.loads(row["payload_json"])
-        return [Finding(**item) for item in items]
+        if not isinstance(items, list):
+            return None
+        return [Finding(**item) for item in items if isinstance(item, dict)][:MAX_FINDINGS_PER_CONNECTOR]
     except (TypeError, ValueError):
         return None
 
@@ -477,7 +505,7 @@ def _cache_put(
     query_value: str,
     findings: list[Finding],
 ) -> None:
-    payload = json.dumps([finding.__dict__ for finding in findings], sort_keys=True)
+    payload = _json_payload([finding.__dict__ for finding in findings])
     connection.execute(
         """INSERT INTO intel_cache
            (connector_id, query_type, query_value, payload_json, fetched_at, expires_at)
@@ -517,6 +545,49 @@ def _record_status(
                total_latency_ms = intel_source_status.total_latency_ms + excluded.total_latency_ms""",
         (connector_id, status, error[:500], latency_ms, utc_now(), success, failure, latency_ms),
     )
+
+
+# A side table keeps heartbeats out of the public get_run/list_runs payload.
+# It is created on demand so existing databases need no schema migration.
+def _ensure_heartbeats(connection: Any) -> None:
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS intel_run_heartbeats (
+               run_id TEXT PRIMARY KEY,
+               heartbeat_at TEXT NOT NULL
+           )"""
+    )
+
+
+def _beat(connection: Any, run_id: str) -> None:
+    """Mark a running query as alive at this instant."""
+    _ensure_heartbeats(connection)
+    connection.execute(
+        """INSERT INTO intel_run_heartbeats (run_id, heartbeat_at) VALUES (?, ?)
+           ON CONFLICT(run_id) DO UPDATE SET heartbeat_at = excluded.heartbeat_at""",
+        (run_id, utc_now()),
+    )
+
+
+def _clear_beat(connection: Any, run_id: str) -> None:
+    _ensure_heartbeats(connection)
+    connection.execute("DELETE FROM intel_run_heartbeats WHERE run_id = ?", (run_id,))
+
+
+def _heartbeat_fresh(connection: Any, run_id: str, now: datetime | None = None) -> bool:
+    """True when a live worker refreshed this run recently enough."""
+    row = connection.execute(
+        "SELECT heartbeat_at FROM intel_run_heartbeats WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    if row is None:
+        return False
+    try:
+        moment = datetime.fromisoformat(str(row["heartbeat_at"]).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return False
+    if moment.tzinfo is None:
+        return False
+    now = now or datetime.now(timezone.utc)
+    return 0 <= (now - moment).total_seconds() <= HEARTBEAT_STALE_SECONDS
 
 
 def list_connectors(database: str) -> dict[str, Any]:
@@ -614,6 +685,56 @@ def retry_delay(attempt: int) -> float:
     return RETRY_BASE_SECONDS * (2**attempt) + random.uniform(0.0, RETRY_JITTER_SECONDS)
 
 
+def _json_payload(value: Any) -> str:
+    """Serialize connector data without letting odd values break a run."""
+    try:
+        return json.dumps(value, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        return "{}"
+
+
+def _normalize_findings(value: object) -> list[Finding]:
+    """Accept only a sequence of Finding objects from a connector."""
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("connector results must be a list of Finding objects")
+    return [item for item in value if isinstance(item, Finding)]
+
+
+def _limit_findings(
+    findings: list[Finding], max_results: int, used: int = 0, *, dedup: bool = True
+) -> list[Finding]:
+    """Drop exact duplicates and stop at the per-run result budget.
+
+    A consumer that accounts for discarded duplicates itself (the Sniper
+    engine records them in its audit trail) can opt out of the collapse while
+    keeping the same hard result budget.
+    """
+    kept: list[Finding] = []
+    seen: set[tuple[Any, ...]] = set()
+    room = max(1, max_results) - max(0, used)
+    for finding in findings:
+        if room <= 0:
+            break
+        if not isinstance(finding, Finding):
+            continue
+        key = (
+            finding.result_type,
+            finding.value,
+            finding.source_url,
+            finding.response_sha256,
+            _json_payload(finding.data),
+        )
+        if dedup and key in seen:
+            continue
+        if dedup:
+            seen.add(key)
+        kept.append(finding)
+        room -= 1
+    return kept
+
+
 def _call_with_retry(
     connector: Connector, context: ConnectorContext, cancelled: Callable[[], bool] = lambda: False
 ) -> list[Finding]:
@@ -637,19 +758,18 @@ def _run_one(
 ) -> tuple[str, list[Finding], str, int]:
     started = time.monotonic()
     try:
-        findings = _call_with_retry(connector, context, cancelled)[:MAX_FINDINGS_PER_CONNECTOR]
+        findings = _normalize_findings(_call_with_retry(connector, context, cancelled))[:MAX_FINDINGS_PER_CONNECTOR]
         status = "ok" if findings else "empty"
         error = ""
     except NetworkPolicyError as exc:
         findings, status, error = [], "error", f"refused by network policy: {exc}"
     except (NetworkError, ValidationError, ValueError) as exc:
         findings, status, error = [], "error", str(exc)
-    except Exception:  # noqa: BLE001 - a connector must never break the run
+    except BaseException:  # noqa: BLE001 - a connector must never break the run
         findings, status, error = [], "error", "connector failed unexpectedly"
-    if context.api_key:
-        # The key can appear raw or URL-encoded (it travels in a query string).
-        for form in {context.api_key, quote(context.api_key, safe=""), quote_plus(context.api_key)}:
-            error = error.replace(form, "***")
+    # A provider may echo a header, query parameter or JSON body in its error.
+    # Scrub the key in every spelling plus any other credential-shaped field.
+    error = mask_secrets(error, context.api_key)
     return status, findings, error, int((time.monotonic() - started) * 1000)
 
 
@@ -662,12 +782,15 @@ def run_query(
     investigation_id: object = None,
     use_cache: bool = True,
     wait: bool = True,
+    dedup: bool = True,
 ) -> dict[str, Any]:
     """Fan one artifact out to every compatible connector and persist the run.
 
     Each source's results are written as soon as that source answers, so a
     caller that passes ``wait=False`` gets the run back at once (sources still
-    working are ``pending``) and can poll ``get_run`` for progress.
+    working are ``pending``) and can poll ``get_run`` for progress. Exact
+    duplicates are collapsed by default; set ``dedup=False`` when the caller
+    needs the raw answers to record the discarded ones itself.
     """
     detected = detect_artifact(value)
     kind = detected["type"]
@@ -706,6 +829,9 @@ def run_query(
         network_allowed = setting_bool(connection, "intel.allow_network", False)
         target_allowed = setting_bool(connection, "intel.allow_target_contact", False)
         workers = setting_int(connection, "intel.max_workers", 4, 1, 16)
+        max_results = setting_int(
+            connection, "intel.max_results_per_run", MAX_RESULTS_PER_RUN, 50, 5000
+        )
         timeout = setting_int(
             connection, "intel.connector_timeout_seconds", DEFAULT_CONNECTOR_TIMEOUT_SECONDS, 5, 300
         )
@@ -718,6 +844,7 @@ def run_query(
                VALUES (?, ?, ?, ?, 'running', ?, ?)""",
             (run_id, case_id, kind, detected["value"], len(selected), started_at),
         )
+        _beat(connection, run_id)
         cached: dict[str, list[Finding]] = {}
         if use_cache:
             for connector in selected:
@@ -762,20 +889,27 @@ def run_query(
     by_id = {item.connector_id: item for item in selected}
     with _connection(database) as connection:
         for connector_id, outcome in outcomes.items():
-            _write_outcome(connection, run_id, by_id[connector_id], outcome, kind, detected["value"], ran=False)
+            _write_outcome(
+                connection, run_id, by_id[connector_id], outcome, kind, detected["value"],
+                ran=False, max_results=max_results, dedup=dedup,
+            )
         for connector in runnable:
-            _write_outcome(connection, run_id, connector, ("pending", [], "", 0, False), kind, detected["value"], ran=False)
+            _write_outcome(
+                connection, run_id, connector, ("pending", [], "", 0, False), kind,
+                detected["value"], ran=False, max_results=max_results, dedup=dedup,
+            )
 
     cancel = threading.Event()
     with _CANCEL_LOCK:
         _CANCEL_EVENTS[run_id] = cancel
     job = partial(
         _execute, database, run_id, kind, detected["value"], case_id, runnable, context, secrets, workers,
-        timeout, cancel,
+        timeout, cancel, max_results, dedup,
     )
     if wait:
         job()
     else:
+        _resize_background_pool(workers)
         _BACKGROUND.submit(job)
     return get_run(database, run_id)
 
@@ -789,12 +923,20 @@ def _write_outcome(
     value: str,
     *,
     ran: bool,
+    max_results: int = MAX_RESULTS_PER_RUN,
+    dedup: bool = True,
 ) -> None:
     status, findings, error, elapsed, from_cache = outcome
     if ran:
         _record_status(connection, connector.connector_id, status, error, elapsed)
-        if status in {"ok", "empty"} and connector.ttl_seconds > 0:
-            _cache_put(connection, connector, kind, value, findings)
+    used = connection.execute(
+        """SELECT COUNT(*) FROM intel_results
+           WHERE run_id = ? AND (value <> '' OR result_type <> '')""",
+        (run_id,),
+    ).fetchone()[0]
+    findings = _limit_findings(findings, max_results, used, dedup=dedup)
+    if ran and status in {"ok", "empty"} and connector.ttl_seconds > 0:
+        _cache_put(connection, connector, kind, value, findings)
     fetched_at = utc_now()
     for finding in findings or [None]:
         connection.execute(
@@ -811,7 +953,7 @@ def _write_outcome(
                 1 if from_cache else 0,
                 finding.result_type if finding else "",
                 finding.value if finding else "",
-                json.dumps(finding.data if finding else {}, sort_keys=True),
+                _json_payload(finding.data if finding else {}),
                 (finding.source_url if finding else "") or connector.source_url,
                 finding.response_sha256 if finding else "",
                 error,
@@ -873,23 +1015,52 @@ def _execute(
     workers: int,
     timeout: int = DEFAULT_CONNECTOR_TIMEOUT_SECONDS,
     cancel: threading.Event | None = None,
+    max_results: int = MAX_RESULTS_PER_RUN,
+    dedup: bool = True,
 ) -> None:
     """Run the connectors and write each one's outcome as it completes.
 
     A source that does not answer within its time budget is recorded as
     ``timeout`` and the run moves on; its thread is abandoned, not waited for.
     Cancelling the run marks every source still working as ``cancelled``.
+    A heartbeat proves the run is still being watched while sources answer.
     """
     cancel = cancel or threading.Event()
+    last_beat = 0.0
+
+    def beat(force: bool = False) -> None:
+        nonlocal last_beat
+        now = time.monotonic()
+        if not force and now - last_beat < _HEARTBEAT_INTERVAL_SECONDS:
+            return
+        last_beat = now
+        try:
+            with _connection(database) as connection:
+                _beat(connection, run_id)
+        except Exception:  # a failed heartbeat must not interrupt the queries
+            pass
 
     def store(connector: Connector, outcome: tuple[str, list[Finding], str, int], ran: bool) -> None:
         status, findings, error, elapsed = outcome
         with _connection(database) as connection:
+            # cancel_run may already have closed a *queued* run by writing a
+            # cancelled row. Remove every row for this connector, not just
+            # pending ones, so the job that eventually starts cannot leave a
+            # second row behind for the same source.
             connection.execute(
-                "DELETE FROM intel_results WHERE run_id = ? AND connector_id = ? AND status = 'pending'",
+                "DELETE FROM intel_results WHERE run_id = ? AND connector_id = ?",
                 (run_id, connector.connector_id),
             )
-            _write_outcome(connection, run_id, connector, (status, findings, error, elapsed, False), kind, value, ran=ran)
+            _write_outcome(
+                connection, run_id, connector, (status, findings, error, elapsed, False), kind,
+                value, ran=ran, max_results=max_results, dedup=dedup,
+            )
+
+    def safe_store(connector: Connector, outcome: tuple[str, list[Finding], str, int], ran: bool) -> None:
+        try:
+            store(connector, outcome, ran)
+        except Exception:  # one unwritable source must not lose the others
+            pass
 
     started: dict[str, float] = {}
 
@@ -900,6 +1071,7 @@ def _execute(
         return _run_one(connector, connector_context, cancel.is_set)
 
     pool = ThreadPoolExecutor(max_workers=max(1, min(workers, len(runnable) or 1)), thread_name_prefix="intel-source")
+    beat(force=True)
     try:
         futures: dict[Future[Any], Connector] = {
             pool.submit(attempt, connector, replace(context, api_key=secrets.get(connector.key_id, ""))): connector
@@ -908,13 +1080,18 @@ def _execute(
         pending = set(futures)
         while pending:
             done, pending = wait(pending, timeout=_POLL_SECONDS, return_when=FIRST_COMPLETED)
+            beat()
             for future in done:
                 connector = futures[future]
                 if future.cancelled():
-                    store(connector, ("cancelled", [], "the run was cancelled", 0), False)
+                    safe_store(connector, ("cancelled", [], "the run was cancelled", 0), False)
                     continue
-                outcome = future.result()
-                store(connector, outcome, outcome[0] != "cancelled")
+                try:
+                    outcome = future.result()
+                except BaseException as exc:  # a connector escaped even _run_one
+                    message = mask_secrets(str(exc), secrets.get(connector.key_id, ""))
+                    outcome = ("error", [], message or "connector failed unexpectedly", 0)
+                safe_store(connector, outcome, outcome[0] != "cancelled")
             now = time.monotonic()
             for future in list(pending):
                 connector = futures[future]
@@ -922,11 +1099,15 @@ def _execute(
                 limit = connector.timeout_seconds or timeout
                 if began is not None and now - began > limit:
                     pending.discard(future)
-                    store(connector, ("timeout", [], f"no answer within {limit} s", int((now - began) * 1000)), True)
+                    safe_store(
+                        connector,
+                        ("timeout", [], f"no answer within {limit} s", int((now - began) * 1000)),
+                        True,
+                    )
             if cancel.is_set() and pending:
                 for future in pending:
                     future.cancel()
-                    store(futures[future], ("cancelled", [], "the run was cancelled", 0), False)
+                    safe_store(futures[future], ("cancelled", [], "the run was cancelled", 0), False)
                 pending = set()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
@@ -940,8 +1121,13 @@ def _execute(
                 )
                 _finish_run(connection, run_id, kind, value, case_id, cancelled=cancel.is_set())
         finally:
-            # Only after the final status is committed: cancel_run waits for
-            # this entry to disappear and then reads the run back.
+            # Clear the heartbeat first; unregister only after the terminal
+            # state is committed, since cancel_run watches this entry.
+            try:
+                with _connection(database) as connection:
+                    _clear_beat(connection, run_id)
+            except Exception:
+                pass
             with _CANCEL_LOCK:
                 _CANCEL_EVENTS.pop(run_id, None)
 
@@ -964,6 +1150,24 @@ def cancel_run(database: str, run_id: str) -> dict[str, Any]:
                 if run_id not in _CANCEL_EVENTS:
                     break
             time.sleep(0.05)
+        with _CANCEL_LOCK:
+            queued = _CANCEL_EVENTS.pop(run_id, None) is not None
+        if queued:
+            # The worker never started (the background pool was saturated), so
+            # nobody ran _execute's finally block. Close the run out here and
+            # unregister the event to avoid leaking it. If the job starts later
+            # it sees the cancel event and finalizes again with the same state.
+            with _connection(database) as connection:
+                connection.execute(
+                    """UPDATE intel_results SET status = 'cancelled', error = 'the run was cancelled'
+                       WHERE run_id = ? AND status IN ('pending', 'running')""",
+                    (run_id,),
+                )
+                connection.execute(
+                    "UPDATE intel_runs SET status = 'cancelled', finished_at = ? WHERE id = ?",
+                    (utc_now(), run_id),
+                )
+                _clear_beat(connection, run_id)
     else:
         # Started by another process that is gone: close it here.
         with _connection(database) as connection:
@@ -976,13 +1180,27 @@ def cancel_run(database: str, run_id: str) -> dict[str, Any]:
                 "UPDATE intel_runs SET status = 'cancelled', finished_at = ? WHERE id = ?",
                 (utc_now(), run_id),
             )
+            _clear_beat(connection, run_id)
     return get_run(database, run_id)
 
 
 def recover_interrupted_runs(database: str) -> int:
-    """Close runs left 'running' by a previous process (called at startup)."""
+    """Close abandoned 'running' queries, leaving live ones alone.
+
+    A run with a recent heartbeat is still being driven by a worker, even if
+    that worker lives in another process. Missing or stale heartbeats mark the
+    runs whose process is gone (or was killed before it could clear them).
+    """
     with _connection(database) as connection:
-        stale = [row["id"] for row in connection.execute("SELECT id FROM intel_runs WHERE status = 'running'")]
+        _ensure_heartbeats(connection)
+        now = datetime.now(timezone.utc)
+        stale = [
+            row["id"]
+            for row in connection.execute(
+                "SELECT id FROM intel_runs WHERE status = 'running'"
+            ).fetchall()
+            if not _heartbeat_fresh(connection, row["id"], now)
+        ]
         for run_id in stale:
             connection.execute(
                 """UPDATE intel_results SET status = 'error', error = 'the run was interrupted by a restart'
@@ -993,6 +1211,7 @@ def recover_interrupted_runs(database: str) -> int:
                 "UPDATE intel_runs SET status = 'interrupted', finished_at = ? WHERE id = ?",
                 (utc_now(), run_id),
             )
+            _clear_beat(connection, run_id)
     return len(stale)
 
 

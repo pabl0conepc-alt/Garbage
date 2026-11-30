@@ -16,6 +16,12 @@ Typical statuses: `400` validation, `403` foreign origin, `404` missing record,
 `500` unexpected server failure. Unknown fields in mutation payloads are
 rejected where the handler validates an allowlist.
 
+The wave-1 offline libraries (acquisition and host artifacts, captures,
+inventories, imports, incident notes and diagnostics) have **no HTTP routes**:
+they are Python calls over operator-supplied bytes and exports. Their module
+and tool index is in the [README](../README.md#offline-module-and-tool-index),
+and each module's document lists its limits.
+
 ## Health and system
 
 | Method | Path | Purpose |
@@ -131,6 +137,9 @@ entities and a supported type. The graph response also carries `metrics`:
 | POST | `/api/evidence/{id}/verify` | Recompute and compare SHA-256 |
 | GET | `/api/evidence/{id}/download` | Download stored bytes |
 | GET | `/api/evidence/{id}/preview` | Preview supported images |
+| POST | `/api/investigations/{id}/capture` | Capture a page as evidence (201): exact bytes, final URL, status, redirects, address, headers and time, with a text-only working copy |
+| POST | `/api/evidence/verify-all` | Re-check the integrity of every evidence record |
+| GET | `/api/investigations/{id}/evidence-package` | Download a ZIP package with manifest, custody chain and `SHA256SUMS` |
 
 Upload payload:
 
@@ -322,6 +331,12 @@ network-approximate`), with their source, time and case. Nothing is geocoded
 or fetched. The map's base layer is `web/world.json`, built by
 `tools/build_world_map.py` from Natural Earth 1:110m (public domain).
 
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/investigations/{id}/geo-points` | Add an analyst map point (201): label, coordinates, note, source and observation time |
+| DELETE | `/api/geo-points/{id}` | Delete one analyst point |
+| GET | `/api/geoint/export?investigation_id=&format=` | Export `geojson` (default) or `kml`; other formats return 400 |
+
 ## Indicators and CTI
 
 | Method | Path | Purpose |
@@ -414,6 +429,8 @@ connector that accepts them and plugin manifests cannot list them.
 | GET | `/api/intel/keys` | Key providers: `configured`, last-four `hint`, sign-up link (never the key) |
 | PUT | `/api/intel/keys/{provider}` | Save the operator's key: `{key}` |
 | DELETE | `/api/intel/keys/{provider}` | Remove a saved key |
+| POST | `/api/intel/runs/{id}/cancel` | Cancel a running query; cancellation is durable even when the background pool is saturated |
+| POST | `/api/intel/compare` | `{run_a, run_b}`: explainable comparison of two saved queries (names, images, sites, links, bios, shared findings), labelled as a lead, not an identification |
 
 Run payload: `{value, type?, connectors?, investigation_id?, use_cache?}`.
 `type` is optional; when given it must match the detected type. Supported
@@ -438,7 +455,10 @@ dossier release; earlier workspaces keep their value). Outbound requests use
 - Redirects are followed manually and revalidated; https→http is refused.
 - Hard byte limit, single deadline, identity encoding and a fixed User-Agent.
 
-Registered connectors:
+There are **92 registered connectors**; the authoritative list with current
+availability and health is `GET /api/intel/connectors`. Representative
+connectors (the full set also includes the BR, account, posture, research,
+host, IP, list, ransomware and blockchain families):
 
 | Connector | Accepts | Network | Source | Cache |
 | --- | --- | --- | --- | --- |
@@ -477,8 +497,8 @@ stored in result URLs) and replaced by `***` in error messages. A keyed
 connector without a key reports `key-missing` and makes no request.
 
 Connectors marked **contacts target** reach the artifact's own servers and run
-only when both `intel.allow_network` and `intel.allow_target_contact` are
-`true` (both default `false`); otherwise their status is
+only when both `intel.allow_network` (default `true` for a new workspace) and
+`intel.allow_target_contact` (default `false`) are `true`; otherwise their status is
 `target-contact-disabled`. They fetch over HTTPS only (an `http://` artifact is
 upgraded), never guess paths or scan ports, and the web fingerprint refuses to
 send a request over a TLS connection that fails verification. The certificate
@@ -650,6 +670,21 @@ the multi-source orchestrator with its usual limits.
 | GET | `/api/assistant/files/{name}` | Download (always an attachment) |
 | DELETE | `/api/assistant/files/{name}` | Deletes one file |
 
+## AI investigator
+
+The investigator uses the configured model to plan and chain multi-source
+queries within a query budget. Results reach it as untrusted data; the report
+separates evidence (with source), inference, hypothesis and what was not
+confirmed. Sessions are stored in `ai_sessions`. The connection check is
+gated by `intel-orchestrator`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/ai/sessions` | Saved sessions |
+| POST | `/api/ai/sessions` | `{question, investigation_id?, max_steps?}` starts a session (201); the model comes from Settings |
+| GET | `/api/ai/sessions/{id}` | One session with step history, report and error |
+| POST | `/api/ai/test` | Check the configured model connection |
+
 ## Monitoring
 
 A monitor is a saved multi-source query that runs again on a local schedule
@@ -674,6 +709,28 @@ notifications. Only one run of the same monitor happens at a time.
 | PUT | `/api/monitors/webhook` | `{url, format}`; https only, public hosts |
 | DELETE | `/api/monitors/webhook` | Removes it |
 | POST | `/api/monitors/webhook/test` | Sends a test message and returns the outcome |
+
+## Sniper (cascade search)
+
+Module `sniper`. It expands one indicator plus a stated purpose through
+related indicators within depth, query and per-level budgets, a relevance
+threshold and a scope lock. Findings keep source, method, time, confidence
+and raw data; personal data of third parties is suppressed with a recorded
+reason. See [SNIPER.md](SNIPER.md).
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/sniper/catalog` | Registered sources and connector catalog |
+| GET | `/api/sniper/searches?limit=` | Recent searches (default limit 50) |
+| POST | `/api/sniper/searches` | `{value, type, purpose, legal_basis?, requested_by?, investigation_id?, async?: true, ...options, categories?, connectors?}`; `202` when async (default), `201` when `async: false` |
+| GET | `/api/sniper/searches/{id}?raw=1` | Search with nodes, findings, edges, suppressions and audit events; `raw=1` includes raw responses |
+| POST | `/api/sniper/searches/{id}/cancel` | Cancel a running cascade |
+| POST | `/api/sniper/searches/{id}/promote` | `{investigation_id?}`: promote selected findings into a case |
+| DELETE | `/api/sniper/searches/{id}` | Delete the search and its child rows, applying retention/deletion on request |
+| GET | `/api/sniper/searches/{id}/export?format=` | Report as `json` (default), `csv`, `html` or `pdf` (dependency-free PDF writer) |
+
+Every route is gated by the `sniper` module; unknown fields in the POST payload
+are rejected with 400.
 
 ## Transforms
 
@@ -742,7 +799,20 @@ same-origin Content Security Policy.
 
 ## Non-goals
 
-There are no write endpoints for website/domain/IP collection, OSINT
-connectors or automation. Those collection capabilities are not implemented and
-remain `planned`. Native C/C++/Rust helpers are local, read-only accelerators
-behind existing endpoints; they never fetch or write data.
+The earlier note that collection and automation had no write endpoints is out
+of date: OSINT runs are created with `POST /api/intel/runs`, monitors with
+`/api/monitors`, local plugins with `/api/plugins`, TAXII pulls with
+`POST /api/taxii/servers/{id}/pull` and `POST /api/taxii/objects/to-case`, and
+MISP/OpenCTI pushes with `POST /api/investigations/{id}/push/(misp|opencti)`.
+Website/domain/IP reconnaissance runs through the same connectors, gated by an
+explicit target-contact switch. Search is FTS5-ranked where available with a
+`LIKE` fallback, and Sniper exports include a native PDF writer. Native C/C++
+and Rust helpers remain local, read-only accelerators behind existing
+endpoints; they never fetch or write data.
+
+Still out of scope by policy: searching for people, profile or username
+enrichment, breach or stealer-log data, doxxing, covert collection and anything
+that bypasses authorization or rate limits. The offline libraries added in
+wave 1 stay outside the API: they never open a socket or execute input.
+Not implemented: authentication, TLS, remote deployment, OCR/video frames and a
+free-form flow runner.

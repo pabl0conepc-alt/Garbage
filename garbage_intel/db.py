@@ -16,7 +16,10 @@ from typing import Any, Iterator
 from .errors import ModuleDisabledError
 
 
-SCHEMA_VERSION = 17
+# Diagnostic value reported by /api/system. Migration application is driven by
+# MIGRATIONS and the schema_migrations table, never by this constant; keep it in
+# sync with len(MIGRATIONS) (guarded by tests/test_db_version.py).
+SCHEMA_VERSION = 20
 
 COLLECTION_BASES = ("public", "authorized", "user-provided")
 INVESTIGATION_STATUSES = ("open", "closed", "cancelled")

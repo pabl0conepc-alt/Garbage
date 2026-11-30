@@ -7,7 +7,10 @@
 use core::slice;
 
 pub const SCAN_CAP: usize = 65536;
-const MAX_SCAN_INPUT: usize = 64 * 1024 * 1024;
+/// Largest buffer the C entry point accepts. Bigger inputs are rejected so an
+/// unbounded `data` pointer can never drive an unbounded scan; the caller can
+/// then use the Python reference.
+pub const MAX_SCAN_BYTES: usize = 64 * 1024 * 1024;
 const ZIP_METHODS: [u16; 11] = [0, 1, 6, 8, 9, 12, 14, 93, 95, 98, 99];
 const JPEG_MARKERS: [u8; 8] = [0xE0, 0xE1, 0xE2, 0xDB, 0xEE, 0xC0, 0xC4, 0xFE];
 const LNK: [u8; 20] = [
@@ -43,9 +46,17 @@ fn u32be(d: &[u8], p: usize) -> u32 {
     u32::from_be_bytes([d[p], d[p + 1], d[p + 2], d[p + 3]])
 }
 
+/// Check that `p..p + needed` lies inside the buffer, without overflowing the
+/// addition. All header reads go through this helper so a truncated or
+/// adversarially sized input cannot index past the end.
+#[inline]
+fn fits(d: &[u8], p: usize, needed: usize) -> bool {
+    p.checked_add(needed).map_or(false, |end| end <= d.len())
+}
+
 #[inline]
 fn at(d: &[u8], p: usize, magic: &[u8]) -> bool {
-    d.len() >= p + magic.len() && &d[p..p + magic.len()] == magic
+    fits(d, p, magic.len()) && &d[p..p + magic.len()] == magic
 }
 
 fn is_hex(byte: u8) -> bool {
@@ -58,7 +69,7 @@ fn check(d: &[u8], p: usize, out: &mut Vec<(usize, u32, usize, u32)>) {
     let mut push = |kind: u32, offset: usize, extra: u32| out.push((p, kind, offset, extra));
     match d[p] {
         b'P' if at(d, p, b"PK\x03\x04") => {
-            if p + 30 <= n && u16le(d, p + 4) <= 63 && ZIP_METHODS.contains(&(u16le(d, p + 8) as u16)) {
+            if fits(d, p, 30) && u16le(d, p + 4) <= 63 && ZIP_METHODS.contains(&(u16le(d, p + 8) as u16)) {
                 let name = u16le(d, p + 26);
                 if (1..=512).contains(&name) {
                     push(1, p, name);
@@ -66,50 +77,53 @@ fn check(d: &[u8], p: usize, out: &mut Vec<(usize, u32, usize, u32)>) {
             }
         }
         0x1f if at(d, p, b"\x1f\x8b\x08") => {
-            if p + 10 <= n && d[p + 3] & 0xE0 == 0 {
+            if fits(d, p, 10) && d[p + 3] & 0xE0 == 0 {
                 push(2, p, 0);
             }
         }
         b'B' if at(d, p, b"BZh") => {
-            if p + 10 <= n && (0x31..=0x39).contains(&d[p + 3]) && &d[p + 4..p + 10] == b"\x31\x41\x59\x26\x53\x59" {
+            if fits(d, p, 10) && (0x31..=0x39).contains(&d[p + 3]) && &d[p + 4..p + 10] == b"\x31\x41\x59\x26\x53\x59" {
                 push(3, p, (d[p + 3] - 0x30) as u32);
             }
         }
         0xfd if at(d, p, b"\xfd7zXZ\x00") => {
-            if p + 8 <= n && d[p + 6] == 0 && d[p + 7] & 0xF0 == 0 {
+            if fits(d, p, 8) && d[p + 6] == 0 && d[p + 7] & 0xF0 == 0 {
                 push(4, p, 0);
             }
         }
         b'7' if at(d, p, b"7z\xbc\xaf\x27\x1c") => {
-            if p + 8 <= n && d[p + 6] == 0 {
+            if fits(d, p, 8) && d[p + 6] == 0 {
                 push(5, p, d[p + 7] as u32);
             }
         }
         b'R' if at(d, p, b"Rar!\x1a\x07") => {
-            if p + 7 <= n && (d[p + 6] == 0 || d[p + 6] == 1) {
+            if fits(d, p, 7) && (d[p + 6] == 0 || d[p + 6] == 1) {
                 push(6, p, if d[p + 6] == 1 { 5 } else { 4 });
             }
         }
         0x28 if at(d, p, b"\x28\xb5\x2f\xfd") => {
-            if p + 5 <= n && d[p + 4] & 0x08 == 0 {
+            if fits(d, p, 5) && d[p + 4] & 0x08 == 0 {
                 push(7, p, 0);
             }
         }
         b'M' if at(d, p, b"MSCF") => {
-            if p + 26 <= n && &d[p + 4..p + 8] == b"\0\0\0\0" && u32le(d, p + 8) >= 36 && d[p + 24] == 3 && d[p + 25] == 1 {
+            if fits(d, p, 26) && &d[p + 4..p + 8] == b"\0\0\0\0" && u32le(d, p + 8) >= 36 && d[p + 24] == 3 && d[p + 25] == 1 {
                 push(8, p, 0);
             }
         }
         b'M' if at(d, p, b"MZ") => {
-            if p + 64 <= n {
+            if fits(d, p, 64) {
                 let header = u32le(d, p + 60) as usize;
-                if (4..=0x1000).contains(&header) && p + header + 24 <= n && &d[p + header..p + header + 4] == b"PE\0\0" {
+                if (4..=0x1000).contains(&header)
+                    && fits(d, p, header + 24)
+                    && &d[p + header..p + header + 4] == b"PE\0\0"
+                {
                     push(9, p, u16le(d, p + header + 4));
                 }
             }
         }
         0x7f if at(d, p, b"\x7fELF") => {
-            if p + 20 <= n && (d[p + 4] == 1 || d[p + 4] == 2) && (d[p + 5] == 1 || d[p + 5] == 2) && d[p + 6] == 1 {
+            if fits(d, p, 20) && (d[p + 4] == 1 || d[p + 4] == 2) && (d[p + 5] == 1 || d[p + 5] == 2) && d[p + 6] == 1 {
                 push(10, p, if d[p + 5] == 1 { u16le(d, p + 18) } else { u16be(d, p + 18) });
             }
         }
@@ -119,7 +133,7 @@ fn check(d: &[u8], p: usize, out: &mut Vec<(usize, u32, usize, u32)>) {
                 || at(d, p, b"\xce\xfa\xed\xfe")
                 || at(d, p, b"\xcf\xfa\xed\xfe") =>
         {
-            if p + 8 <= n {
+            if fits(d, p, 8) {
                 let cpu = (if d[p] == 0xfe { u32be(d, p + 4) } else { u32le(d, p + 4) }) & 0xFFFFFF;
                 if cpu == 7 || cpu == 12 || cpu == 18 {
                     push(11, p, cpu);
@@ -127,43 +141,43 @@ fn check(d: &[u8], p: usize, out: &mut Vec<(usize, u32, usize, u32)>) {
             }
         }
         b'%' if at(d, p, b"%PDF-") => {
-            if p + 8 <= n && d[p + 5].is_ascii_digit() && d[p + 6] == b'.' && d[p + 7].is_ascii_digit() {
+            if fits(d, p, 8) && d[p + 5].is_ascii_digit() && d[p + 6] == b'.' && d[p + 7].is_ascii_digit() {
                 push(12, p, 0);
             }
         }
         0x89 if at(d, p, b"\x89PNG\r\n\x1a\n") => {
-            if p + 20 <= n && &d[p + 12..p + 16] == b"IHDR" {
+            if fits(d, p, 20) && &d[p + 12..p + 16] == b"IHDR" {
                 push(13, p, u32be(d, p + 16));
             }
         }
         0xff if at(d, p, b"\xff\xd8\xff") => {
-            if p + 4 <= n && JPEG_MARKERS.contains(&d[p + 3]) {
+            if fits(d, p, 4) && JPEG_MARKERS.contains(&d[p + 3]) {
                 push(14, p, 0);
             }
         }
         b'G' if at(d, p, b"GIF8") => {
-            if p + 6 <= n && (&d[p + 3..p + 6] == b"87a" || &d[p + 3..p + 6] == b"89a") {
+            if fits(d, p, 6) && (&d[p + 3..p + 6] == b"87a" || &d[p + 3..p + 6] == b"89a") {
                 push(15, p, 0);
             }
         }
         0xd0 if at(d, p, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") => {
-            if p + 30 <= n && d[p + 28] == 0xfe && d[p + 29] == 0xff {
+            if fits(d, p, 30) && d[p + 28] == 0xfe && d[p + 29] == 0xff {
                 push(16, p, 0);
             }
         }
         b'S' if at(d, p, b"SQLite format 3\x00") => push(17, p, 0),
         b'h' if at(d, p, b"hsqs") => {
-            if p + 30 <= n && u16le(d, p + 28) == 4 {
+            if fits(d, p, 30) && u16le(d, p + 28) == 4 {
                 push(18, p, 4);
             }
         }
         b'0' if at(d, p, b"07070") => {
-            if p + 14 <= n && (d[p + 5] == b'1' || d[p + 5] == b'2') && d[p + 6..p + 14].iter().all(|&b| is_hex(b)) {
+            if fits(d, p, 14) && (d[p + 5] == b'1' || d[p + 5] == b'2') && d[p + 6..p + 14].iter().all(|&b| is_hex(b)) {
                 push(19, p, 0);
             }
         }
         b'u' if at(d, p, b"ustar") => {
-            if p >= 257 && p + 8 <= n && (&d[p + 5..p + 8] == b"\x0000" || &d[p + 5..p + 8] == b"  \x00") {
+            if p >= 257 && fits(d, p, 8) && (&d[p + 5..p + 8] == b"\x0000" || &d[p + 5..p + 8] == b"  \x00") {
                 push(20, p - 257, 0);
             }
         }
@@ -173,17 +187,17 @@ fn check(d: &[u8], p: usize, out: &mut Vec<(usize, u32, usize, u32)>) {
             }
         }
         0x27 if at(d, p, b"\x27\x05\x19\x56") => {
-            if p + 64 <= n && u32be(d, p + 12) > 0 && d[p + 28] <= 30 && d[p + 30] <= 10 {
+            if fits(d, p, 64) && u32be(d, p + 12) > 0 && d[p + 28] <= 30 && d[p + 30] <= 10 {
                 push(22, p, u32be(d, p + 12));
             }
         }
         b'd' if at(d, p, b"dex\n") => {
-            if p + 8 <= n && d[p + 4..p + 7].iter().all(|b| b.is_ascii_digit()) && d[p + 7] == 0 {
+            if fits(d, p, 8) && d[p + 4..p + 7].iter().all(|b| b.is_ascii_digit()) && d[p + 7] == 0 {
                 push(23, p, 0);
             }
         }
         0xca if at(d, p, b"\xca\xfe\xba\xbe") => {
-            if p + 8 <= n {
+            if fits(d, p, 8) {
                 let major = u16be(d, p + 6);
                 let count = u32be(d, p + 4);
                 if (45..=70).contains(&major) {
@@ -198,7 +212,9 @@ fn check(d: &[u8], p: usize, out: &mut Vec<(usize, u32, usize, u32)>) {
         b'-' if at(d, p, b"-----BEGIN ") => {
             let start = p + 11;
             let mut end = start;
-            while end < n && end - start <= 40 && (d[end].is_ascii_uppercase() || d[end].is_ascii_digit() || d[end] == b' ') {
+            // Match the Python regex `[A-Z0-9 ]{1,40}`: consume at most 40
+            // label bytes, then require the closing five dashes.
+            while end < n && end - start < 40 && (d[end].is_ascii_uppercase() || d[end].is_ascii_digit() || d[end] == b' ') {
                 end += 1;
             }
             let length = end - start;
@@ -245,7 +261,9 @@ pub fn scan(data: &[u8]) -> (Vec<GiSignature>, bool) {
 
 /// C ABI: writes up to `capacity` hits to `out` and the total to `count`.
 /// Returns 0, 1 when the scan stopped at `SCAN_CAP`, -1 for invalid
-/// arguments and -2 when `capacity` is too small for every hit.
+/// arguments (null `out`/`count`, null `data` with a non-empty length, or a
+/// length above [`MAX_SCAN_BYTES`]) and -2 when `capacity` is too small for
+/// every hit. On -2 no hit is written, so the caller can resize and retry.
 #[no_mangle]
 pub extern "C" fn gi_signature_scan(
     data: *const u8,
@@ -254,7 +272,7 @@ pub extern "C" fn gi_signature_scan(
     capacity: usize,
     count: *mut usize,
 ) -> i32 {
-    if out.is_null() || count.is_null() || (data.is_null() && length > 0) || length > MAX_SCAN_INPUT {
+    if out.is_null() || count.is_null() || (data.is_null() && length > 0) || length > MAX_SCAN_BYTES {
         return -1;
     }
     let input: &[u8] = if length == 0 {
@@ -307,5 +325,84 @@ mod tests {
     fn pem_labels() {
         let (hits, _) = scan(b"x-----BEGIN RSA PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----");
         assert_eq!(hits.iter().map(|hit| hit.extra).collect::<Vec<_>>(), vec![2, 1]);
+    }
+
+    #[test]
+    fn truncated_headers_are_ignored() {
+        // Every magic, truncated after each of its bytes, must be a no-op and
+        // must not read past the end of the buffer.
+        let headers: &[&[u8]] = &[
+            b"PK\x03\x04", b"\x1f\x8b\x08", b"BZh", b"\xfd7zXZ\x00", b"7z\xbc\xaf\x27\x1c",
+            b"Rar!\x1a\x07", b"\x28\xb5\x2f\xfd", b"MSCF", b"MZ", b"\x7fELF",
+            b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"%PDF-", b"\x89PNG\r\n\x1a\n",
+            b"\xff\xd8\xff", b"GIF8", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
+            b"SQLite format 3\x00", b"hsqs", b"07070", b"\x27\x05\x19\x56", b"dex\n",
+            b"\xca\xfe\xba\xbe", b"{\\rtf", &LNK, b"-----BEGIN ",
+            b"\x00asm\x01\x00\x00\x00", b"ustar", b"\x01CD001\x01",
+        ];
+        for header in headers {
+            for length in 0..header.len() {
+                assert!(scan(&header[..length]).0.is_empty(), "{header:?} at {length}");
+            }
+        }
+    }
+
+    #[test]
+    fn pem_label_length_matches_reference() {
+        let build = |size: usize| {
+            let mut data = b"-----BEGIN ".to_vec();
+            data.extend(std::iter::repeat(b'A').take(size));
+            data.extend_from_slice(b"-----");
+            data
+        };
+        assert_eq!(scan(&build(1)).0.len(), 1);
+        assert_eq!(scan(&build(40)).0.len(), 1);
+        assert!(scan(&build(41)).0.is_empty());
+        assert!(scan(&build(0)).0.is_empty());
+    }
+
+    #[test]
+    fn arguments_are_validated_and_capacity_is_atomic() {
+        let mut output = [GiSignature::default(); 2];
+        let mut count = 0usize;
+        let data = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03";
+        let signature = gi_signature_scan(data.as_ptr(), data.len(), output.as_mut_ptr(), output.len(), &mut count);
+        assert_eq!(signature, 0);
+        assert_eq!(count, 1);
+
+        count = 0;
+        assert_eq!(
+            gi_signature_scan(data.as_ptr(), data.len(), output.as_mut_ptr(), 0, &mut count),
+            -2,
+        );
+        assert_eq!(count, 1); // needed size is reported for the retry
+        assert_eq!(
+            gi_signature_scan(data.as_ptr(), data.len(), std::ptr::null_mut(), 0, &mut count),
+            -1,
+        );
+
+        assert_eq!(
+            gi_signature_scan(data.as_ptr(), data.len(), output.as_mut_ptr(), output.len(), std::ptr::null_mut()),
+            -1,
+        );
+        assert_eq!(
+            gi_signature_scan(std::ptr::null(), 1, output.as_mut_ptr(), output.len(), &mut count),
+            -1,
+        );
+        assert_eq!(
+            gi_signature_scan(data.as_ptr(), MAX_SCAN_BYTES + 1, output.as_mut_ptr(), output.len(), &mut count),
+            -1,
+        );
+    }
+
+    #[test]
+    fn scan_reports_truncation_at_cap() {
+        let mut header = b"PK\x03\x04\x0a\x00\x00\x00\x00\x00".to_vec();
+        header.extend_from_slice(&[0u8; 16]);
+        header.extend_from_slice(&[1, 0, 0, 0]);
+        let data = header.repeat(SCAN_CAP + 1);
+        let (hits, truncated) = scan(&data);
+        assert!(truncated);
+        assert_eq!(hits.len(), SCAN_CAP);
     }
 }

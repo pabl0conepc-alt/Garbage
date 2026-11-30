@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-15-intel is the Intel image; macos-latest is arm64 and has had
+        # repeated capacity queues. Both Python 3.10 (minimum) and 3.14
+        # (current) are exercised on every OS.
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
+        python-version: ["3.10", "3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # Bytecode is keyed by the source hashes, so a cache entry can never
+      # outlive the files it was compiled from. It only speeds up the matrix.
+      - name: Cache Python bytecode
+        uses: actions/cache@v4
+        with:
+          path: |
+            garbage_intel/**/__pycache__
+            tests/**/__pycache__
+          key: pycache-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('garbage_intel/**/*.py', 'tests/**/*.py') }}
+
+      - name: Compile Python sources
+        run: python -m compileall -q garbage_intel tests
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Check JavaScript syntax
+        shell: bash
+        run: |
+          for file in web/*.js tools/*.js; do
+            node --check "$file"
+          done
+
+      - name: Audit fixtures for real-looking identifiers
+        run: python tools/check_fixtures.py
+
+      # Plugin manifests (shape, permissions, SHA-256 approval) and OCI image
+      # manifests are validated by focused standard-library test modules.
+      - name: Validate plugin and OCI manifests
+        run: python -m unittest tests.test_plugins tests.test_oci_inventory -v
+
+      - name: Build and verify zipapp
+        shell: bash
+        run: |
+          python tools/build_zipapp.py --output dist/garbage.pyz
+          python tools/build_zipapp.py --check dist/garbage.pyz
+
+      - name: Smoke-test POSIX launcher
+        if: runner.os != 'Windows'
+        run: ./scripts/run.sh doctor
+
+      - name: Smoke-test PowerShell launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\scripts\run.ps1 doctor
+
+  native:
+    name: Native helpers (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/rust/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('native/rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      # Builds C, C++ and Rust, then compares every native engine with its
+      # Python fallback (the same checks as the optional local build).
+      - name: Build and check C/C++/Rust helpers
+        run: make -C native check
+
+      - name: Run Rust unit tests
+        run: cargo test --release --manifest-path native/rust/Cargo.toml
+
+  docs:
+    name: Documentation consistency
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check documented test counts
+        run: python tools/check_test_count_docs.py

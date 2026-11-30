@@ -23,14 +23,22 @@ from typing import Any, Callable
 
 from .. import net
 from ..db import _connection, record_activity, require_module, utc_now
-from ..errors import NotFoundError
+from ..errors import NotFoundError, ValidationError
 from ..net import FetchResult, NetworkError
+from ..offline_guard import assert_network_allowed as _assert_network_allowed
+from ..validation import bounded_int, clean_text
 
 FETCH: Callable[..., FetchResult] = net.fetch
 RELEASE_URL = "https://github.com/SigmaHQ/sigma/releases/latest/download/sigma_core.zip"
 HOSTS = ("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 MAX_ZIP_BYTES = 16 * 1024 * 1024
 MAX_RULE_BYTES = 256 * 1024
+# Bounds for an offline package import and for database lookups.
+MAX_ZIP_ENTRIES = 20_000
+MAX_RULES = 20_000
+MAX_TOTAL_RULE_BYTES = 128 * 1024 * 1024
+MAX_RULE_LINES = 20_000
+MAX_LOOKUP_IDS = 2000
 LICENSE = "Detection Rule License (DRL) 1.1, SigmaHQ and rule authors"
 _TECHNIQUE_TAG = re.compile(r"attack\.(t\d{4}(?:\.\d{3})?)$", re.IGNORECASE)
 _KEY = re.compile(r"^([A-Za-z_][\w-]*):(?:\s+(.*))?$")
@@ -50,7 +58,11 @@ def _scalar(text: str) -> str:
 
 def parse_rule(text: str) -> dict[str, Any]:
     """Top-level fields of a Sigma rule (see the module docstring)."""
+    if not isinstance(text, str) or len(text) > MAX_RULE_BYTES:
+        raise SigmaError("the Sigma rule text is not bounded")
     lines = text.replace("\r\n", "\n").split("\n")
+    if len(lines) > MAX_RULE_LINES:
+        raise SigmaError("the Sigma rule has too many lines")
     result: dict[str, Any] = {}
     index = 0
     while index < len(lines):
@@ -138,15 +150,35 @@ def _row(path: str, text: str) -> tuple[Any, ...] | None:
 
 
 def load_package(database: str, data: bytes, *, version: str, source_url: str) -> dict[str, Any]:
+    if not isinstance(data, bytes) or not data or len(data) > MAX_ZIP_BYTES:
+        raise SigmaError("the Sigma package is not a bounded byte string")
+    if not isinstance(version, str) or len(version) > 100:
+        raise SigmaError("invalid Sigma package version")
+    if not isinstance(source_url, str) or len(source_url) > 500:
+        raise SigmaError("invalid Sigma package source URL")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, OSError) as exc:
         raise SigmaError("the Sigma package is not a valid zip") from exc
     rows = []
+    total_bytes = 0
+    entries = 0
     for info in archive.infolist():
-        if not info.filename.endswith((".yml", ".yaml")) or info.file_size > MAX_RULE_BYTES or info.filename.startswith(("/", "..")):
+        if entries >= MAX_ZIP_ENTRIES or len(rows) >= MAX_RULES:
+            break
+        entries += 1
+        name = info.filename
+        parts = name.replace("\\", "/").split("/")
+        if not name.endswith((".yml", ".yaml")) or info.file_size > MAX_RULE_BYTES or name.startswith(("/", "\\")) or ".." in parts:
             continue
-        row = _row(info.filename, archive.read(info).decode("utf-8", "replace"))
+        total_bytes += info.file_size
+        if total_bytes > MAX_TOTAL_RULE_BYTES:
+            raise SigmaError("the Sigma package expands beyond the supported size")
+        try:
+            text = archive.read(info).decode("utf-8", "replace")
+        except (RuntimeError, OSError, zipfile.BadZipFile, NotImplementedError) as exc:
+            raise SigmaError("a Sigma rule could not be read") from exc
+        row = _row(name, text)
         if row:
             rows.append(row)
     if not rows:
@@ -172,19 +204,24 @@ def load_package(database: str, data: bytes, *, version: str, source_url: str) -
 def refresh(database: str) -> dict[str, Any]:
     with _connection(database) as connection:
         require_module(connection, "sigma-rules")
+    # The transport is injectable; check the guard here as well so that a
+    # replacement FETCH cannot leave offline mode fail-open.
+    _assert_network_allowed("taxii_cti")
     try:
         result = FETCH(RELEASE_URL, allowed_hosts=HOSTS, max_bytes=MAX_ZIP_BYTES, timeout=120.0)
     except NetworkError as exc:
         raise SigmaError(f"the Sigma package could not be downloaded: {exc}") from exc
     if result.status != 200:
         raise SigmaError(f"the Sigma package could not be downloaded (HTTP {result.status})")
+    if not isinstance(result.body, bytes) or len(result.body) > MAX_ZIP_BYTES + 1:
+        raise SigmaError("the Sigma package is not a bounded byte response")
     if not (result.final_url.startswith("https://github.com/SigmaHQ/sigma/") or "release-asset" in result.final_url or any(hop.startswith("https://github.com/SigmaHQ/sigma/releases/download/") for hop in result.redirects)):
         raise SigmaError("the Sigma package came from an unexpected location")
     version = ""
     for hop in [*result.redirects, result.final_url]:
         match = re.search(r"/releases/download/([\w.-]+)/", hop)
         if match:
-            version = match.group(1)
+            version = match.group(1)[:100]
     return load_package(database, result.body, version=version or "unknown", source_url=RELEASE_URL)
 
 
@@ -218,16 +255,22 @@ def search(
     limit: int = 50,
 ) -> dict[str, Any]:
     clauses, params = [], []
+    limit = bounded_int(limit, "limit", 1, 500, 50)
     if technique:
+        if not isinstance(technique, str) or not re.fullmatch(r"T\d{4}(?:\.\d{3})?", technique, re.IGNORECASE):
+            raise ValidationError("technique must look like T1059 or T1059.001")
         clauses.append("(',' || techniques || ',') LIKE ?")
         params.append(f"%,{technique.upper()}%")
     if level:
+        level = clean_text(level, "level", max_length=20)
         clauses.append("level = ?")
         params.append(level)
     if product:
+        product = clean_text(product, "product", max_length=80)
         clauses.append("product = ?")
         params.append(product)
     if query:
+        query = clean_text(query, "query", max_length=200)
         clauses.append("(title LIKE ? OR description LIKE ? OR tags LIKE ?)")
         params += [f"%{query}%"] * 3
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -240,13 +283,15 @@ def search(
                 FROM sigma_rules {where}
                 ORDER BY CASE level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, title
                 LIMIT ?""",
-            (*params, max(1, min(500, int(limit)))),
+            (*params, limit),
         ).fetchall()
         products = [row[0] for row in connection.execute("SELECT DISTINCT product FROM sigma_rules WHERE product <> '' ORDER BY product")]
     return {"items": [_decode(row) for row in rows], "total": total, "products": products, "license": LICENSE}
 
 
 def get_rule(database: str, rule_id: str) -> dict[str, Any]:
+    if not isinstance(rule_id, str) or not rule_id or len(rule_id) > 100:
+        raise ValidationError("rule_id must be a non-empty string of at most 100 characters")
     with _connection(database) as connection:
         require_module(connection, "sigma-rules")
         row = connection.execute("SELECT * FROM sigma_rules WHERE id = ?", (rule_id,)).fetchone()
@@ -259,6 +304,9 @@ def counts_for(database: str, technique_ids: list[str]) -> dict[str, int]:
     """Number of Sigma rules per technique (sub-techniques count separately)."""
     if not technique_ids:
         return {}
+    if not isinstance(technique_ids, list) or not all(isinstance(item, str) for item in technique_ids):
+        raise ValidationError("technique_ids must be a list of strings")
+    technique_ids = technique_ids[:MAX_LOOKUP_IDS]
     with _connection(database) as connection:
         if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'sigma_rules'").fetchone() is None:
             return {}

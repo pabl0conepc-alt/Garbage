@@ -11,6 +11,7 @@
 #define GI_MAX_SHDRS 256u
 #define GI_MAX_DYNAMIC 4096u
 #define GI_MAX_NAME 96u
+#define GI_MAX_STRING_TABLE 1000000u
 
 static int read_u16(const unsigned char *data, size_t length, size_t offset,
                     int little, uint16_t *out) {
@@ -48,7 +49,8 @@ static int read_u64(const unsigned char *data, size_t length, size_t offset,
                     int little, uint64_t *out) {
     uint32_t high = 0;
     uint32_t low = 0;
-    if (offset > length) {
+    /* Check the whole 8-byte window once: offset + 4 must not wrap. */
+    if (offset > length || length - offset < 8u) {
         return 0;
     }
     if (!read_u32(data, length, offset + (little ? 4u : 0u), little, &high) ||
@@ -56,6 +58,29 @@ static int read_u64(const unsigned char *data, size_t length, size_t offset,
         return 0;
     }
     *out = ((uint64_t)high << 32) | low;
+    return 1;
+}
+
+/* Compute base + index * stride and require a full entry inside the caller's
+ * buffer. Header counts and offsets are 64-bit values supplied by the input;
+ * keeping the arithmetic in uint64_t prevents wraparound on 32-bit hosts. */
+static int table_entry(size_t *out, uint64_t base, uint64_t index,
+                       uint64_t stride, size_t length, size_t entry_size) {
+    uint64_t delta = 0;
+    uint64_t offset;
+    if (stride != 0u && index > UINT64_MAX / stride) {
+        return 0;
+    }
+    delta = index * stride;
+    if (base > UINT64_MAX - delta) {
+        return 0;
+    }
+    offset = base + delta;
+    if (offset > (uint64_t)length ||
+        (uint64_t)length - offset < (uint64_t)entry_size) {
+        return 0;
+    }
+    *out = (size_t)offset;
     return 1;
 }
 
@@ -98,7 +123,9 @@ int gi_entropy(const unsigned char *data, size_t length, double *out_entropy) {
     for (index = 0; index < 256u; index++) {
         if (counts[index] != 0u) {
             double probability = (double)counts[index] / (double)length;
-            entropy -= probability * (log(probability) / log(2.0));
+            /* log2 matches Python's math.log2 bit-for-bit; log(x)/log(2) can
+             * differ in the last bits and shift a rounded result. */
+            entropy -= probability * log2(probability);
         }
     }
     *out_entropy = entropy;
@@ -116,20 +143,28 @@ static int elf_scan(const unsigned char *data, size_t length,
     uint16_t shstrndx = 0;
     uint64_t phoff = 0;
     uint64_t shoff = 0;
-    int bits = data[4] == 2 ? 64 : 32;
-    int little = data[5] == 1;
+    int bits;
+    int little;
     int has_interp = 0;
     int has_stack = 0;
     int exec_stack = 0;
     int has_relro = 0;
     int bind_now = 0;
     int symbol_table = 0;
-    size_t header_size = bits == 64 ? 64u : 52u;
+    size_t header_size;
     uint64_t shstr_offset = 0;
     uint64_t shstr_size = 0;
     unsigned index;
 
-    if (length < header_size || memcmp(data, "\x7f" "ELF", 4) != 0) {
+    /* Validate the magic and the smallest ELF header before reading e_ident
+     * bytes: a 4-byte input must not index data[4] or data[5]. */
+    if (length < 52u || memcmp(data, "\x7f" "ELF", 4) != 0) {
+        return -2;
+    }
+    bits = data[4] == 2 ? 64 : 32;
+    little = data[5] == 1;
+    header_size = bits == 64 ? 64u : 52u;
+    if (length < header_size) {
         return -2;
     }
     if (!read_u16(data, length, 16u, little, &e_type) ||
@@ -160,20 +195,17 @@ static int elf_scan(const unsigned char *data, size_t length,
         return -2;
     }
 
-    if (phoff > length) {
-        phoff = 0;
-    }
-    if (shoff > length) {
-        shoff = 0;
-    }
+    /* Out-of-range tables are ignored, never remapped to offset zero: the
+     * Python fallback simply stops when the first entry does not fit. */
     if (phoff != 0u && phnum != 0u && phentsize >= (bits == 64 ? 56u : 32u)) {
         for (index = 0; index < phnum && index < GI_MAX_PHDRS; index++) {
-            size_t base = (size_t)phoff + (size_t)index * phentsize;
+            size_t base;
             uint32_t type = 0;
             uint32_t flags = 0;
             uint64_t offset = 0;
             uint64_t file_size = 0;
-            if (base > length || length - base < phentsize) {
+            if (!table_entry(&base, phoff, index, phentsize, length,
+                             phentsize)) {
                 break;
             }
             if (!read_u32(data, length, base, little, &type) ||
@@ -187,6 +219,9 @@ static int elf_scan(const unsigned char *data, size_t length,
                 }
             } else {
                 uint32_t value = 0;
+                /* The Python fallback reads the word at +4 both as flags and
+                 * as p_offset (the ELF32 spec puts p_flags at +24); use the
+                 * same fields so both engines agree on 32-bit inputs. */
                 if (!read_u32(data, length, base + 4u, little, &value)) {
                     continue;
                 }
@@ -205,20 +240,23 @@ static int elf_scan(const unsigned char *data, size_t length,
                 }
             } else if (type == 0x6474e552u) {
                 has_relro = 1;
-            } else if (type == 2u && offset < length) {
+            } else if (type == 2u && offset < (uint64_t)length) {
+                uint64_t entry_size = bits == 64 ? 16u : 8u;
                 uint64_t available = (uint64_t)length - offset;
                 uint64_t size = file_size < available ? file_size : available;
-                uint64_t dynamic_entries = size / (uint64_t)(bits == 64 ? 16 : 8);
+                uint64_t dynamic_entries = size / entry_size;
                 uint64_t entry;
                 unsigned limit = dynamic_entries > GI_MAX_DYNAMIC
                                      ? GI_MAX_DYNAMIC
                                      : (unsigned)dynamic_entries;
                 for (entry = 0; entry < limit; entry++) {
-                    size_t base_entry =
-                        (size_t)offset +
-                        (size_t)entry * (size_t)(bits == 64 ? 16 : 8);
+                    size_t base_entry;
                     uint32_t tag = 0;
                     uint64_t value = 0;
+                    if (!table_entry(&base_entry, offset, entry, entry_size,
+                                     length, (size_t)entry_size)) {
+                        break;
+                    }
                     if (bits == 64) {
                         if (!read_u32(data, length, base_entry, little, &tag) ||
                             !read_u64(data, length, base_entry + 8u, little,
@@ -250,10 +288,12 @@ static int elf_scan(const unsigned char *data, size_t length,
     }
 
     if (shoff != 0u && shnum != 0u && shentsize >= (bits == 64 ? 64u : 40u) &&
-        shstrndx < shnum && shstrndx < GI_MAX_SHDRS) {
-        size_t string_header =
-            (size_t)shoff + (size_t)shstrndx * shentsize;
-        if (string_header <= length && length - string_header >= shentsize) {
+        shstrndx < shnum) {
+        size_t string_header;
+        /* The shstrndx entry is bounded by the buffer, not by the section
+         * loop cap: large binaries may legitimately place it past 256. */
+        if (table_entry(&string_header, shoff, shstrndx, shentsize, length,
+                        shentsize)) {
             if (bits == 64) {
                 (void)read_u64(data, length, string_header + 24u, little,
                                &shstr_offset);
@@ -269,13 +309,18 @@ static int elf_scan(const unsigned char *data, size_t length,
                 shstr_size = value;
             }
         }
-        if (shstr_offset < length && shstr_size != 0u) {
+        if (shstr_offset < (uint64_t)length && shstr_size != 0u) {
             uint64_t available = (uint64_t)length - shstr_offset;
+            /* Match the Python fallback's 1 MB string-table limit. */
             uint64_t table_size = shstr_size < available ? shstr_size : available;
+            if (table_size > GI_MAX_STRING_TABLE) {
+                table_size = GI_MAX_STRING_TABLE;
+            }
             for (index = 0; index < shnum && index < GI_MAX_SHDRS; index++) {
-                size_t base = (size_t)shoff + (size_t)index * shentsize;
+                size_t base;
                 uint32_t name_offset = 0;
-                if (base > length || length - base < shentsize) {
+                if (!table_entry(&base, shoff, index, shentsize, length,
+                                 shentsize)) {
                     break;
                 }
                 if (!read_u32(data, length, base, little, &name_offset)) {
@@ -374,11 +419,14 @@ static int pe_scan(const unsigned char *data, size_t length, gi_hardening *out) 
         return -2;
     }
     optional_offset = (size_t)pe_offset + 24u;
-    if (optional_size < 72u || optional_offset > length ||
-        length - optional_offset < 72u ||
-        !read_u16(data, length, optional_offset, 1, &magic)) {
+    if (optional_offset > length || length - optional_offset < 72u ||
+        !read_u16(data, length, optional_offset, 1, &magic) ||
+        (magic != 0x10Bu && magic != 0x20Bu)) {
         return -2;
     }
+    /* As in the Python fallback, the declared optional-header size is parsed
+     * but the reads below are bounded by the caller's buffer, not by it. */
+    (void)optional_size;
     bits = magic == 0x20b ? 64 : 32;
     if (!read_u16(data, length, optional_offset + 70u, 1,
                   &dll_characteristics)) {

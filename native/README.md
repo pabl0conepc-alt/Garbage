@@ -8,7 +8,7 @@ has a fallback.
 | --- | --- | --- |
 | C | `c/garbage_native.c` | Bounded ELF/PE hardening scan (PIE, NX, RELRO, bind-now, canary, Fortify, ASLR, CFG) and byte entropy |
 | C | `c/garbage_fuzzy.c` | TLSH and ssdeep digests, TLSH distance and ssdeep score (byte-compatible with py-tlsh 5 and ssdeep 2.14) |
-| C++ | `cpp/garbage_graph.cpp` | Relationship graph components, isolates, degree, density and reciprocal edges |
+| C++ | `cpp/garbage_graph.cpp` | Relationship graph metrics, centrality, communities and shortest paths |
 | Rust | `rust/src/lib.rs` | Bounded Damerau-Levenshtein distance and domain skeleton for lookalike analysis |
 | Rust | `rust/src/signatures.rs` | Embedded signature scan over 29 formats (list-only, no carving) |
 
@@ -27,7 +27,9 @@ native/build/libgarbage_rust.so
 ```
 
 On macOS the extension is `.dylib`. Builds are optional and are not downloaded
-at runtime.
+at runtime. A missing compiler or `cargo` skips only its own library with a
+warning; see `docs/NATIVE_BUILD.md` for reproducible flags, the `check`/`clean`
+targets, `STRICT=1` and the `build/SHA256SUMS` manifest.
 
 ## Loading rules
 
@@ -43,7 +45,9 @@ at runtime.
 - Every read is bounds-checked against the supplied length.
 - ELF/PE parsing stops at explicit header, section, program-header and dynamic
   entry limits.
-- Graph indices are validated before use.
+- Graph indices are validated before use. Inputs are capped at 5,000 nodes
+  and 15,000 edges (`GI_GRAPH_MAX_NODES` / `GI_GRAPH_MAX_EDGES`); larger
+  inputs return `-2`. Empty graphs are valid.
 - String similarity rejects inputs longer than 253 bytes and returns early when
   the requested distance bound is exceeded.
 - The libraries expose only fixed C ABI functions; no allocator, callback or

@@ -202,7 +202,10 @@ static size_t block_digests(const unsigned char *data, size_t length, uint64_t b
     size_t first_len = 0, second_len = 0, i;
     char first_last = 0, second_last = 0;
     unsigned position = 0;
-    uint64_t twice = block_size * 2;
+    /* block_size is bounded by gi_ssdeep; keep the doubling defined even if
+     * this helper is reused with an oversized value. */
+    uint64_t twice = block_size <= UINT64_MAX / 2u ? block_size * 2u
+                                                   : UINT64_MAX;
 
     for (i = 0; i < length; i++) {
         unsigned char value = data[i];
@@ -247,12 +250,21 @@ static size_t block_digests(const unsigned char *data, size_t length, uint64_t b
 int gi_ssdeep(const unsigned char *data, size_t length, char *out, size_t capacity) {
     char first[SPAMSUM_LENGTH + 1], second[SPAMSUM_LENGTH / 2 + 1];
     uint64_t block_size = MIN_BLOCKSIZE;
+    uint64_t needed;
     size_t first_len;
     if (out == NULL || capacity < 148 || (data == NULL && length > 0)) {
         return -1;
     }
-    while (block_size * SPAMSUM_LENGTH < length) {
-        block_size *= 2;
+    /* ceil(length / 64) without length + 63, which could overflow for a
+     * buffer close to SIZE_MAX; doubling from 3 then stays far below the
+     * uint64_t limit for any buffer that can actually be supplied. */
+    needed = (uint64_t)(length / SPAMSUM_LENGTH) +
+             (length % SPAMSUM_LENGTH != 0u ? 1u : 0u);
+    while (block_size < needed) {
+        if (block_size > UINT64_MAX / 2u) {
+            return -1;
+        }
+        block_size *= 2u;
     }
     for (;;) {
         first_len = block_digests(data, length, block_size, first, second);
@@ -310,7 +322,10 @@ static int ssdeep_parse(const char *digest, uint64_t *block_size, char a[SPAMSUM
         parts[part][used] = '\0';
         if (part == 0) {
             if (*p++ != ':') return -1;
-        } else if (*p != '\0' && *p != ',') {
+        } else if (*p == ',') {
+            /* Python's ssdeep pattern allows an optional ",context" suffix. */
+            return 0;
+        } else if (*p != '\0') {
             return -1;
         }
     }

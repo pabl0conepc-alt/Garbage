@@ -10,10 +10,17 @@ history.
 
 Person, username and profile entities are never transform inputs: the
 platform does not collect data about people automatically.
+
+Findings are canonicalized before comparison, deduplicated by artifact key
+inside and across transforms, and recorded with artifact-only provenance
+(connector, source, importer family and resulting entity). The number of
+candidates and provenance entries is bounded independently of the caller's
+parameters. Helpers accept records from the CTI and forensic importers.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from typing import Any
@@ -26,11 +33,28 @@ from .intel import (
     detect_artifact,
     list_connectors,
     promote_results,
+    promotion_value,
     run_query,
 )
+from .validation import safe_reference
 
 PERSONAL_TYPES = frozenset({"person", "username", "profile"})
 MAX_HISTORY = 100
+# Hard ceilings independent of the caller's parameters: a run must not turn a
+# noisy source into an unbounded number of candidates or provenance records.
+MAX_CANDIDATES = 100
+MAX_PROVENANCE = 50
+MAX_VALUE_CHARS = 300
+MAX_REFERENCE_CHARS = 500
+# Connector families whose records arrive through the CTI and forensic
+# importers. They are tagged in the provenance trail; no extra record fields
+# are copied, because imported data can carry personal details.
+CTI_TRANSFORMS = frozenset({"misp", "opencti"})
+FORENSIC_TRANSFORMS = frozenset({"local-workspace", "local-structure"})
+PERSONAL_ARTIFACT_TYPES = frozenset({
+    "username", "telegram", "discord-id", "roblox-user", "minecraft",
+    "steam", "cpf", "phone", "person", "profile",
+})
 
 # Result types each connector can turn into entities. Connectors not listed
 # only enrich: their findings stay in the run and the entity's history.
@@ -132,7 +156,106 @@ def entity_artifact(entity: dict[str, Any]) -> dict[str, str]:
         raise ValidationError(
             f"the identifier was read as {detected['type']}, which does not match the entity type {kind}"
         )
+    return {"type": detected["type"], "value": normalize_entity_value(kind, detected["value"])}
+
+
+# ---------------------------------------------------------------------------
+# Normalization and provenance helpers shared by the importers and the pivots
+
+
+def imported_artifact(record: object) -> dict[str, str]:
+    """Normalize one artifact from a CTI or forensic importer.
+
+    Importers hand around records shaped as ``{"type": ..., "value": ...}``,
+    ``{"entity_type": ..., "identifier"/"name": ...}`` or as an intel finding
+    (``{"result_type": ..., "value": ...}``). Only the artifact itself is
+    read: other fields can carry names, tags or notes about people and are
+    never copied into the graph or the transform log.
+    """
+    if not isinstance(record, dict):
+        raise ValidationError("imported artifact must be an object")
+    kind = record.get("type") or record.get("entity_type") or record.get("result_type") or ""
+    if not isinstance(kind, str):
+        raise ValidationError("imported artifact type must be a string")
+    if kind.strip().lower() in PERSONAL_TYPES:
+        raise ValidationError("transforms do not run on people, usernames or profiles")
+    raw = record.get("value")
+    if raw in (None, ""):
+        raw = record.get("identifier") or record.get("name") or ""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValidationError("imported artifact has no value")
+    value = " ".join(raw.split())
+    if kind.strip().lower() == "organization" and not value.lower().startswith("org:"):
+        value = f"org:{value}"
+    try:
+        detected = detect_artifact(value)
+    except ValidationError as exc:
+        raise ValidationError("imported artifact is not a supported indicator") from exc
+    if detected["type"] in PERSONAL_TYPES:
+        raise ValidationError("transforms do not run on people, usernames or profiles")
     return {"type": detected["type"], "value": detected["value"]}
+
+
+def normalize_entity_value(entity_type: str, value: object) -> str:
+    """Canonical identifier used to compare entities and record provenance.
+
+    Domains, IPs, URLs, emails, hashes, ASN, CVE and CIDR go through the same
+    artifact detection as the importers, so ``EXAMPLE.COM.`` and
+    ``example.com`` produce one key. Free-form types keep their text with
+    whitespace collapsed. Personal types are always refused.
+    """
+    if entity_type in PERSONAL_TYPES:
+        raise ValidationError("transforms do not run on people, usernames or profiles")
+    if not isinstance(value, str):
+        raise ValidationError("value must be a string")
+    text = " ".join(value.split())[: MAX_VALUE_CHARS * 4]
+    if not text:
+        raise ValidationError("value must not be empty")
+    try:
+        return imported_artifact({"type": entity_type, "value": text})["value"]
+    except ValidationError:
+        return text
+
+
+def entity_key(entity_type: str, value: str) -> str:
+    """Content hash of a normalized artifact, for stable deduplication."""
+    try:
+        canonical = normalize_entity_value(entity_type, value).casefold()
+    except ValidationError:
+        canonical = str(value).casefold()
+    body = json.dumps([entity_type, canonical], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+
+
+def origin_of(transform_id: str) -> str:
+    """Importer family behind a transform, used in the provenance trail."""
+    if transform_id in CTI_TRANSFORMS:
+        return "cti"
+    if transform_id in FORENSIC_TRANSFORMS or transform_id.startswith("plugin-"):
+        return "forensic"
+    return "osint"
+
+
+def transforms_for_artifact(database: str, artifact: object) -> dict[str, Any]:
+    """Transforms accepting one artifact from an importer, without creating
+    an entity first. Useful for CTI and forensic readers that only produce
+    records, not graph nodes."""
+    normalized = imported_artifact(artifact)
+    with _connection(database) as connection:
+        require_module(connection, "transforms")
+        estimates = _estimates(connection)
+    availability = {item["connector_id"]: item for item in list_connectors(database)["items"]}
+    items = [
+        _describe(connector, availability.get(connector.connector_id, {}), estimates.get(connector.connector_id))
+        for connector in connectors()
+        if normalized["type"] in connector.accepts
+    ]
+    return {
+        "artifact": normalized,
+        "parameters": list(PARAMETERS),
+        "items": items,
+        "total": len(items),
+    }
 
 
 def _estimates(connection: Any) -> dict[str, dict[str, int]]:
@@ -253,6 +376,44 @@ def _parameters(raw: object) -> dict[str, Any]:
     return values
 
 
+def _provenance_entry(
+    result: dict[str, Any], transform_id: str, entity_type: str, value: str, run_id: str
+) -> dict[str, Any]:
+    """Artifact-only provenance for one finding.
+
+    The finding's ``data`` is deliberately not copied: CTI and forensic
+    importers may carry notes, tags or names of people there. The source
+    reference is validated and the value is canonical and length-bounded.
+    """
+    reference = result.get("source_url") or ""
+    try:
+        reference = safe_reference(reference, max_length=MAX_REFERENCE_CHARS)
+    except ValidationError:
+        reference = f"note://garbage/intel-run/{run_id}"
+    personal = False
+    for candidate in (result.get("value"), value):
+        try:
+            detected = detect_artifact(candidate)
+        except ValidationError:
+            continue
+        if detected.get("type") in PERSONAL_ARTIFACT_TYPES:
+            personal = True
+            break
+    if personal:
+        value = "[personal artifact omitted]"
+    return {
+        "result_id": result["id"],
+        "connector_id": transform_id,
+        "result_type": result["result_type"],
+        "entity_type": entity_type,
+        "value": value[:MAX_VALUE_CHARS],
+        "origin": origin_of(transform_id),
+        "source": reference,
+        "content_hash": entity_key(entity_type, value),
+        "outcome": "candidate",
+    }
+
+
 def run_transforms(
     database: str,
     *,
@@ -306,6 +467,10 @@ def run_transforms(
         by_connector.setdefault(result["connector_id"], []).append(result)
 
     budget = options["max_new_entities"]
+    candidate_budget = MAX_CANDIDATES
+    # Keys promoted earlier in this run: a second connector reporting the same
+    # artifact adds provenance, not a duplicate relationship.
+    promoted: dict[str, dict[str, Any]] = {}
     logs: list[dict[str, Any]] = []
     for transform_id in selected:
         source = sources.get(transform_id, {"status": "unsupported", "cached": False, "error": "", "elapsed_ms": 0, "count": 0})
@@ -326,12 +491,55 @@ def run_transforms(
             for result in by_connector.get(transform_id, [])
             if result["result_type"] in outputs and result["value"]
         ]
+        entries: list[dict[str, Any]] = []
+        duplicates: list[dict[str, Any]] = []
+        seen: dict[str, dict[str, Any]] = {}
+        for result in candidates:
+            output = outputs[result["result_type"]]
+            entity_type = output["entity_type"]
+            raw = promotion_value(result["result_type"], str(result["value"]))
+            try:
+                value = normalize_entity_value(entity_type, raw)
+            except ValidationError:
+                # Invalid identifiers are left for promote_results to skip:
+                # rejecting them here would hide the finding in the log.
+                value = " ".join(raw.split())[:MAX_VALUE_CHARS]
+            key = entity_key(entity_type, value)
+            entry = {
+                "result": result,
+                "entity_type": entity_type,
+                "relationship_type": output["relationship_type"],
+                "value": value,
+                "key": key,
+                "provenance": _provenance_entry(result, transform_id, entity_type, value, run["id"]),
+            }
+            previous = seen.get(key) or promoted.get(key)
+            if previous is not None:
+                entry["provenance"]["outcome"] = "duplicate"
+                entry["provenance"]["entity_id"] = previous.get("entity_id")
+                duplicates.append(entry)
+                continue
+            seen[key] = entry
+            entries.append(entry)
+        if duplicates:
+            events.append(
+                {"event": "deduplicated", "kept": len(entries), "duplicates": len(duplicates)}
+            )
+        if len(entries) > candidate_budget:
+            events.append(
+                {"event": "candidate-limit", "kept": candidate_budget, "found": len(entries)}
+            )
+            for entry in entries[candidate_budget:]:
+                entry["provenance"]["outcome"] = "candidate-limit"
+            entries = entries[:candidate_budget]
+        candidate_budget = max(0, candidate_budget - len(entries))
+
         promotion = {"created_entities": [], "reused_entities": [], "relationships": [], "skipped": []}
         clock = time.monotonic()
-        if options["promote"] and candidates:
-            chosen = candidates[:budget]
-            if len(candidates) > len(chosen):
-                events.append({"event": "limit", "kept": len(chosen), "found": len(candidates)})
+        if options["promote"] and entries:
+            chosen = entries[:budget]
+            if len(entries) > len(chosen):
+                events.append({"event": "limit", "kept": len(chosen), "found": len(entries)})
             if chosen:
                 promotion = promote_results(
                     database,
@@ -340,17 +548,42 @@ def run_transforms(
                     investigation_id=case_id,
                     items=[
                         {
-                            "result_id": result["id"],
-                            "entity_type": outputs[result["result_type"]]["entity_type"],
-                            "relationship_type": outputs[result["result_type"]]["relationship_type"],
+                            "result_id": entry["result"]["id"],
+                            "entity_type": entry["entity_type"],
+                            "relationship_type": entry["relationship_type"],
                         }
-                        for result in chosen
+                        for entry in chosen
                     ],
                 )
-                budget -= len(chosen)
-        elif candidates:
-            events.append({"event": "not-promoted", "count": len(candidates)})
-        if options["promote"] and candidates:
+                created_ids = {item["id"] for item in promotion["created_entities"]}
+                targets: dict[str, dict[str, Any]] = {}
+                for entity in promotion["created_entities"] + promotion["reused_entities"]:
+                    targets[entity_key(entity["entity_type"], entity.get("identifier") or entity["name"])] = entity
+                count = 0
+                for entry in chosen:
+                    provenance = entry["provenance"]
+                    target = targets.get(entry["key"])
+                    if target is None:
+                        provenance["outcome"] = "skipped"
+                        continue
+                    provenance["entity_id"] = target["id"]
+                    provenance["outcome"] = "created" if target["id"] in created_ids else "reused"
+                    if entry["key"] not in promoted:
+                        promoted[entry["key"]] = {
+                            "entity_id": target["id"],
+                            "entity_type": entry["entity_type"],
+                            "value": entry["value"],
+                        }
+                        count += 1
+                for entry in duplicates:
+                    target = promoted.get(entry["key"])
+                    if target is not None:
+                        entry["provenance"]["entity_id"] = target["entity_id"]
+                budget -= count
+        elif entries:
+            events.append({"event": "not-promoted", "count": len(entries)})
+        provenance = [entry["provenance"] for entry in entries + duplicates][:MAX_PROVENANCE]
+        if options["promote"] and entries:
             events.append(
                 {
                     "event": "promoted",
@@ -358,6 +591,8 @@ def run_transforms(
                     "reused": len(promotion["reused_entities"]),
                     "relationships": len(promotion["relationships"]),
                     "skipped": len(promotion["skipped"]),
+                    "provenance": provenance,
+                    "provenance_truncated": len(entries) + len(duplicates) > len(provenance),
                 }
             )
         duration = source["elapsed_ms"] + int((time.monotonic() - clock) * 1000)
@@ -381,6 +616,8 @@ def run_transforms(
                 {"id": item["id"], "entity_type": item["entity_type"], "name": item["name"]}
                 for item in promotion["created_entities"]
             ],
+            "provenance": provenance,
+            "provenance_count": len(entries) + len(duplicates),
         }
         logs.append(record)
 
@@ -435,7 +672,11 @@ def run_transforms(
 
 def entity_history(database: str, entity_id: str, *, limit: int = 50) -> dict[str, Any]:
     """Enrichment history of one entity, newest first."""
-    limit = max(1, min(int(limit), MAX_HISTORY))
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 50
+    limit = max(1, min(limit, MAX_HISTORY))
     with _connection(database) as connection:
         require_module(connection, "transforms")
         if connection.execute("SELECT 1 FROM entities WHERE id = ?", (entity_id,)).fetchone() is None:

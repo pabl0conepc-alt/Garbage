@@ -55,16 +55,19 @@ def find_domain_lookalikes(
         key=lambda item: (abs(len(item) - len(target)), item),
     )[:_MAX_CANDIDATES]
 
-    rust_available = bool(native.native_status()["engines"]["rust_similarity"])
-    native_used = rust_available
+    native_used = native.is_available("rust_similarity")
+    noticed = False
     items: list[dict[str, Any]] = []
     for candidate in ordered:
         if abs(len(candidate) - len(target)) > 2:
             continue
-        distance = (
-            native.domain_distance(target, candidate, 2) if rust_available else None
-        )
+        # Try the engine on every call: an engine that disappears mid-loop must
+        # not leave the result labelled native. Python is always available.
+        distance = native.domain_distance(target, candidate, 2)
         if distance is None:
+            if not noticed:
+                native.fallback_notice("rust_similarity")
+                noticed = True
             native_used = False
             distance = native.python_domain_distance(target, candidate, 2)
         if distance > 2:

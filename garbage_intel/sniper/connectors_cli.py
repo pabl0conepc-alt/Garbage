@@ -6,6 +6,18 @@ reports ``tool-missing``), with a time limit, in a temporary directory, and
 with arguments passed as a list (never through a shell). A username found on
 a site is a lead: the same name on two sites is not the same person.
 theHarvester's e-mail addresses are discarded; only hosts and IPs are kept.
+No connector here searches for people by CPF, phone or e-mail: only public
+usernames supplied by the operator and passive hosts of a domain are queried.
+
+**Validation status:** these connectors were tested only with an injected
+runner and recorded tool output; the real executables were not installed or
+run against live sites in this repository. Their parsers match the tools'
+documented output, but a live run may differ by version. See
+``docs/SNIPER_CONNECTORS_IMPROVEMENTS.md``.
+
+Each connector also checks its executable before spawning it, even when
+called directly, and masks credential-shaped text in its errors. The runtime
+gate (``tool-missing``) still applies first in a normal run.
 """
 
 from __future__ import annotations
@@ -13,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -20,8 +33,11 @@ from typing import Any, Callable
 
 from ..intel import Connector, ConnectorContext, Finding, register_connector
 from ..net import NetworkError
+from ..redaction import mask_secrets
 
 RUN: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+# Patchable in tests; the runtime uses shutil.which through intel.tool_available.
+TOOL_AVAILABLE: Callable[[str], str | None] = shutil.which
 TOOL_TIMEOUT_SECONDS = 150
 _SHERLOCK_LINE = re.compile(r"^\[\+\]\s*([^:]{1,80}):\s*(https?://\S+)\s*$")
 _USERNAME = re.compile(r"[A-Za-z0-9_.-]{2,39}")
@@ -30,13 +46,37 @@ _IP = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 LEAD = "public profile URL answered for this name; the same name on two sites is not the same person"
 
 
+def _require_tool(name: str) -> None:
+    """Refuse to spawn when the real runner has no such executable.
+
+    An injected ``RUN`` stands in for the executable (recorded-output tests),
+    so the PATH check applies only to the real subprocess runner.
+    """
+    if RUN is not subprocess.run:
+        return
+    if not TOOL_AVAILABLE(name):
+        raise NetworkError(f"{name} is not installed on this machine")
+
+
+def _gated(tool: str, run: Callable[[ConnectorContext], list[Finding]]) -> Callable[[ConnectorContext], list[Finding]]:
+    """Attach the tool gate and error masking to a CLI connector function."""
+    def wrapped(context: ConnectorContext) -> list[Finding]:
+        _require_tool(tool)
+        try:
+            return run(context)
+        except NetworkError as exc:
+            raise NetworkError(mask_secrets(exc)) from exc
+
+    return wrapped
+
+
 def _run(arguments: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
     try:
         return RUN(arguments, cwd=cwd, capture_output=True, text=True, timeout=TOOL_TIMEOUT_SECONDS, check=False)
     except subprocess.TimeoutExpired as exc:
         raise NetworkError(f"{arguments[0]} timed out after {TOOL_TIMEOUT_SECONDS} s") from exc
     except OSError as exc:
-        raise NetworkError(f"{arguments[0]} could not start: {exc.strerror or exc}") from exc
+        raise NetworkError(mask_secrets(f"{arguments[0]} could not start: {exc.strerror or exc}")) from exc
 
 
 def _digest(text: str) -> str:
@@ -93,7 +133,9 @@ def _maigret(context: ConnectorContext) -> list[Finding]:
 
 
 def _theharvester(context: ConnectorContext) -> list[Finding]:
-    domain = context.query_value.lower()
+    domain = str(context.query_value).strip().lower().rstrip(".")
+    if not _HOST.fullmatch(domain):
+        raise NetworkError("theHarvester needs a domain name; hostnames with spaces or paths are refused")
     with tempfile.TemporaryDirectory(prefix="sniper-harvester-") as folder:
         _run(["theHarvester", "-d", domain, "-b", "crtsh,hackertarget,rapiddns,otx", "-f", str(Path(folder) / "out")], folder)
         reports = sorted(Path(folder).glob("out*.json"))
@@ -120,13 +162,13 @@ def _theharvester(context: ConnectorContext) -> list[Finding]:
 
 for _connector in (
     Connector("sherlock", "Sherlock", "Public profiles answering for a username on hundreds of sites (local sherlock tool).",
-              ("username",), _sherlock, network=True, rate_per_minute=2, ttl_seconds=6 * 3600,
+              ("username",), _gated("sherlock", _sherlock), network=True, rate_per_minute=2, ttl_seconds=6 * 3600,
               source_url="https://github.com/sherlock-project/sherlock", timeout_seconds=170, requires_tool="sherlock"),
     Connector("maigret", "Maigret", "Public profiles answering for a username on the 200 most popular sites (local maigret tool).",
-              ("username",), _maigret, network=True, rate_per_minute=2, ttl_seconds=6 * 3600,
+              ("username",), _gated("maigret", _maigret), network=True, rate_per_minute=2, ttl_seconds=6 * 3600,
               source_url="https://github.com/soxoj/maigret", timeout_seconds=170, requires_tool="maigret"),
     Connector("theharvester", "theHarvester", "Hosts and IPs of a domain from passive sources (local theHarvester tool; e-mail addresses discarded).",
-              ("domain",), _theharvester, network=True, rate_per_minute=2, ttl_seconds=24 * 3600,
+              ("domain",), _gated("theHarvester", _theharvester), network=True, rate_per_minute=2, ttl_seconds=24 * 3600,
               source_url="https://github.com/laramies/theHarvester", timeout_seconds=170, requires_tool="theHarvester"),
 ):
     register_connector(_connector)

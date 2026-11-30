@@ -1,3 +1,4 @@
+import ctypes
 import math
 import os
 import random
@@ -108,6 +109,65 @@ class NativeEngineTests(unittest.TestCase):
         self.assertIsNone(hardening.describe_hardening("elf", b"\x7fELF"))
         self.assertIsNone(hardening.describe_hardening("pe", b"MZ"))
 
+    def test_short_elf_prefixes_are_rejected_by_both_paths(self):
+        path = next(
+            (item for item in (Path("/bin/ls"), Path("/usr/bin/env")) if item.is_file()),
+            None,
+        )
+        if path is None:
+            self.skipTest("no ELF sample on this host")
+        payload = path.read_bytes()
+        for size in (0, 1, 4, 5, 6, 16, 51, 63):
+            with self.subTest(size=size):
+                data = payload[:size]
+                self.assertIsNone(native.hardening_raw("elf", data))
+                self.assertIsNone(hardening._elf_raw(data))
+
+    def test_pe_optional_header_edge_cases_match_fallback(self):
+        data = bytearray(pe_sample())
+        for magic in (0x10B, 0x20B, 0x107, 0x0000):
+            with self.subTest(magic=magic):
+                struct.pack_into("<H", data, 0x58, magic)
+                payload = bytes(data)
+                self.assertEqual(
+                    native.hardening_raw("pe", payload) is not None,
+                    hardening._pe_raw(payload) is not None,
+                )
+        # A small declared optional size is parsed but, as in Python, the
+        # reads remain bounded by the caller buffer.
+        struct.pack_into("<H", data, 0x58, 0x20B)
+        struct.pack_into("<H", data, 0x54, 2)
+        native_raw = native.hardening_raw("pe", bytes(data))
+        fallback_raw = hardening._pe_raw(bytes(data))
+        self.assertIsNotNone(native_raw)
+        self.assertIsNotNone(fallback_raw)
+        self.assertEqual(native_raw["flags"], fallback_raw["flags"])
+
+    def test_out_of_range_elf_tables_are_ignored_by_both_paths(self):
+        data = bytearray(64)
+        data[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<H", data, 16, 3)
+        struct.pack_into("<Q", data, 32, 0xFFFFFFFFFFFFFFF0)
+        struct.pack_into("<Q", data, 40, 0xFFFFFFFFFFFFFFF0)
+        struct.pack_into("<H", data, 54, 56)
+        struct.pack_into("<H", data, 56, 3)
+        struct.pack_into("<H", data, 58, 64)
+        struct.pack_into("<H", data, 60, 3)
+        native_raw = native.hardening_raw("elf", bytes(data))
+        fallback_raw = hardening._elf_raw(bytes(data))
+        self.assertIsNotNone(native_raw)
+        self.assertEqual(native_raw["flags"], fallback_raw["flags"])
+        self.assertEqual(native_raw["section_count"], fallback_raw["section_count"])
+
+    def test_entropy_matches_python_on_varied_distributions(self):
+        for data in (b"\0" * 4096, bytes(range(256)), bytes(range(256)) * 3, b"abc" * 1000):
+            with self.subTest(size=len(data)):
+                expected = 0.0
+                for value in set(data):
+                    probability = data.count(value) / len(data)
+                    expected -= probability * math.log2(probability)
+                self.assertAlmostEqual(native.entropy(data), expected, places=12)
+
     def test_file_analysis_exposes_hardening(self):
         data = pe_sample()
         analysis = analyze_bytes(data, "sample.exe")
@@ -190,6 +250,28 @@ class NativeEngineTests(unittest.TestCase):
             native._RUST = original
         self.assertEqual(fallback["engine"], "python-fallback")
         self.assertEqual(native_result["items"], fallback["items"])
+
+
+@unittest.skipIf(native._RUST is None, "Rust library not built")
+class RustInputValidationTests(unittest.TestCase):
+    """Malformed inputs must be reported, never silently transformed."""
+
+    def test_non_ascii_inputs_delegate_to_python(self):
+        for value in ("páypal", "googleİ", "ＡＢＣ"):
+            with self.subTest(value=value):
+                self.assertIsNone(native.domain_distance(value, "example.com", 3))
+                self.assertIsNone(native.domain_skeleton(value))
+                self.assertIsNone(native.typosquat_variants(value))
+
+    def test_invalid_labels_match_the_reference(self):
+        from garbage_intel.modules import typosquat
+
+        for label in ("", "-bad", "bad-", "has.dot", "a" * 64, "páypal"):
+            with self.subTest(label=label):
+                if not label.isascii():
+                    self.assertIsNone(native.typosquat_variants(label))
+                else:
+                    self.assertEqual(native.typosquat_variants(label), typosquat.python_variants(label))
 
 
 if __name__ == "__main__":
@@ -283,3 +365,120 @@ class GraphAnalyticsParityTests(unittest.TestCase):
             2, (u32 * 1)(0), (u32 * 1)(9), 1, values, ctypes_array(), ctypes_array()
         )
         self.assertEqual(status, -2)
+
+
+@unittest.skipUnless(
+    NATIVE_BUILT and native._CPP_ANALYTICS is not None, "C++ graph analytics are not built"
+)
+class GraphAnalyticsEdgeCaseTests(unittest.TestCase):
+    """Boundaries that are easy to miss in the random parity test."""
+
+    def test_empty_graph_native_calls(self):
+        analytics = native._CPP_ANALYTICS
+        self.assertEqual(
+            analytics.gi_graph_centrality(0, None, None, 0, None, None, None), 0
+        )
+        modularity = ctypes.c_double(123.0)
+        self.assertEqual(
+            analytics.gi_graph_communities(
+                0, None, None, 0, None, ctypes.byref(modularity)
+            ),
+            0,
+        )
+        self.assertEqual(modularity.value, 0.0)
+        path = (ctypes.c_uint32 * 1)()
+        length = ctypes.c_size_t(99)
+        self.assertEqual(
+            analytics.gi_graph_shortest_path(
+                0, None, None, 0, 0, 0, path, 1, ctypes.byref(length)
+            ),
+            -2,
+        )
+        self.assertEqual(length.value, 0)
+        metrics = native._GraphMetrics()
+        self.assertEqual(
+            native._CPP.gi_graph_metrics_calculate(
+                0, None, None, 0, ctypes.byref(metrics)
+            ),
+            0,
+        )
+        self.assertEqual((metrics.nodes, metrics.components, metrics.isolates), (0, 0, 0))
+        self.assertEqual(metrics.density, 0.0)
+
+    def test_disconnected_graph_matches_python(self):
+        # Two triangles, a bridge-free second component and one isolate.
+        sources = [0, 1, 2, 3, 4, 5]
+        targets = [1, 2, 0, 4, 5, 3]
+        count = 7
+        native_values = native._native_analytics(count, sources, targets)
+        self.assertIsNotNone(native_values)
+        degree, betweenness, harmonic, labels, modularity = native_values
+        for actual, expected in zip(
+            (degree, betweenness, harmonic),
+            native.python_centrality(count, sources, targets),
+        ):
+            for native_value, python_value in zip(actual, expected):
+                self.assertAlmostEqual(native_value, python_value, delta=1e-12)
+        self.assertEqual(labels, native.python_communities(count, sources, targets)[0])
+        self.assertAlmostEqual(
+            modularity, native.python_communities(count, sources, targets)[1], places=12
+        )
+        # Unreachable goals (other component and isolate) are not an error.
+        self.assertEqual(native._native_path(count, sources, targets, 0, 3), [])
+        self.assertEqual(native._native_path(count, sources, targets, 0, 6), [])
+        self.assertEqual(native._native_path(count, sources, targets, 6, 6), [6])
+
+    def test_capacity_and_limits(self):
+        u32 = ctypes.c_uint32
+        analytics = native._CPP_ANALYTICS
+        sources, targets = (u32 * 2)(0, 1), (u32 * 2)(1, 2)
+        path = (u32 * 3)()
+        length = ctypes.c_size_t(7)
+        self.assertEqual(
+            analytics.gi_graph_shortest_path(
+                3, sources, targets, 2, 0, 2, path, 2, ctypes.byref(length)
+            ),
+            -3,
+        )
+        self.assertEqual(length.value, 0)
+        self.assertEqual(
+            analytics.gi_graph_shortest_path(
+                3, sources, targets, 2, 0, 2, path, 3, ctypes.byref(length)
+            ),
+            0,
+        )
+        self.assertEqual(list(path[: length.value]), [0, 1, 2])
+
+        # Native declines oversized work so the Python fallback can take over.
+        metrics = native._GraphMetrics()
+        self.assertEqual(
+            native._CPP.gi_graph_metrics_calculate(
+                2_000_001, None, None, 0, ctypes.byref(metrics)
+            ),
+            -2,
+        )
+        self.assertEqual(
+            native._CPP.gi_graph_metrics_calculate(
+                1, None, None, 4_000_001, ctypes.byref(metrics)
+            ),
+            -2,
+        )
+
+    def test_exponential_path_counts_stay_finite(self):
+        # Two parallel nodes per layer: a shortest path count of 2^1099 would
+        # overflow a plain double and poison betweenness with inf/inf -> NaN.
+        layers = 1100
+        sources = []
+        targets = []
+        for layer in range(layers - 1):
+            for left in (0, 1):
+                for right in (0, 1):
+                    sources.append(2 * layer + left)
+                    targets.append(2 * (layer + 1) + right)
+        result = native._native_analytics(2 * layers, sources, targets)
+        self.assertIsNotNone(result)
+        degree, betweenness, harmonic, labels, modularity = result
+        self.assertTrue(all(map(math.isfinite, degree)))
+        self.assertTrue(all(map(math.isfinite, betweenness)))
+        self.assertTrue(all(map(math.isfinite, harmonic)))
+        self.assertTrue(math.isfinite(modularity))

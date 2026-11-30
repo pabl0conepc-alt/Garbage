@@ -30,9 +30,12 @@ from ..errors import NotFoundError, ValidationError
 from .. import intel
 from . import catalog
 from .extract import NEVER_EXPANDED, Lead, Scope, domain_of, leads_from, registrable, relevance
-from .policy import classify_value, mask_email, redact_data
+from .policy import classify_value, is_role_address, mask_email, redact_data
 
 MODULE = "sniper"
+# A single noisy source cannot grow a search without bound. Truncation is
+# always recorded as an event (see _process).
+MAX_RESULTS_PER_NODE = 500
 DEFAULTS: dict[str, Any] = {
     "cascade": True,
     "max_depth": 3,
@@ -57,6 +60,8 @@ _CANCEL_LOCK = threading.Lock()
 
 
 def _options(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValidationError("options must be an object")
     options = dict(DEFAULTS)
     for key in ("cascade", "scope_lock", "dedup_check"):
         if key in payload:
@@ -80,7 +85,7 @@ def _options(payload: dict[str, Any]) -> dict[str, Any]:
     if categories not in (None, []):
         if not isinstance(categories, list) or not all(item in catalog.CATEGORIES for item in categories):
             raise ValidationError(f"categories must be a list of: {', '.join(catalog.CATEGORIES)}")
-    options["categories"] = list(categories or [])
+    options["categories"] = list(dict.fromkeys(categories or []))
     connector_ids = payload.get("connectors")
     known = {item.connector_id for item in intel.connectors()}
     if connector_ids not in (None, []):
@@ -89,7 +94,7 @@ def _options(payload: dict[str, Any]) -> dict[str, Any]:
         unknown = set(connector_ids) - known
         if unknown:
             raise ValidationError(f"unknown connectors: {', '.join(sorted(unknown))}")
-    options["connectors"] = list(connector_ids or [])
+    options["connectors"] = list(dict.fromkeys(connector_ids or []))
     return options
 
 
@@ -123,6 +128,16 @@ def start_search(
         if query_type not in intel.ARTIFACT_TYPES:
             raise ValidationError(f"type must be one of: {', '.join(intel.ARTIFACT_TYPES)}")
         raise ValidationError(f"value was detected as {detected['type']}, not {query_type}")
+    # Sniper searches indicators, never people. Personal identifiers and
+    # platform accounts can be recorded when a source mentions them, but they
+    # cannot be the root of a search; only an institutional mailbox is allowed.
+    if detected["type"] in NEVER_EXPANDED and not (
+        detected["type"] == "email" and is_role_address(detected["value"])
+    ):
+        raise ValidationError(
+            f"Sniper does not search people: {detected['type']} cannot be a search root; "
+            "use an organisation, a domain or another technical indicator"
+        )
     if not isinstance(purpose, str) or len(purpose.strip()) < 10:
         raise ValidationError("purpose is required: state why this search is made (at least 10 characters)")
     if not isinstance(legal_basis, str):
@@ -154,7 +169,9 @@ def start_search(
             target_type="sniper_search",
             target_id=search_id,
             investigation_id=case_id,
-            summary=f"Sniper search by {who.strip()[:60]}: {detected['type']} {detected['value'][:100]} — purpose: {purpose.strip()[:160]}",
+            actor=who.strip()[:120],
+            summary=(f"Sniper search by {who.strip()[:60]}: {detected['type']} {detected['value'][:100]} "
+                     f"— purpose: {purpose.strip()[:160]} — legal basis: {legal_basis.strip()[:80]}"),
         )
     _event(database, search_id, "info", f"pesquisa iniciada: {detected['type']} {detected['value']}")
     cancel = threading.Event()
@@ -214,6 +231,13 @@ def _bump(database: str, search_id: str, **increments: int) -> None:
         connection.execute(f"UPDATE sniper_searches SET {columns} WHERE id = ?", (*increments.values(), search_id))
 
 
+def _audit(connection: Any, *, action: str, search_id: str, summary: str,
+           investigation_id: str | None = None, actor: str = "analyst") -> None:
+    """One consistent activity row per lifecycle decision (who, when, what)."""
+    record_activity(connection, action=action, target_type="sniper_search", target_id=search_id,
+                    investigation_id=investigation_id, summary=summary[:500], actor=actor[:120])
+
+
 def _published(data: dict[str, Any]) -> str:
     for key in ("published", "published_at", "date", "signed", "time", "created", "first_seen", "last_seen"):
         value = data.get(key)
@@ -223,7 +247,16 @@ def _published(data: dict[str, Any]) -> str:
 
 
 def _content_hash(node_type: str, node_value: str, connector_id: str, result_type: str, value: str, data: dict[str, Any]) -> str:
-    body = json.dumps([node_type, node_value, connector_id, result_type, value, data], sort_keys=True, ensure_ascii=False)
+    # Case and surrounding whitespace are presentation, not a new fact: two
+    # sources reporting "Example.COM." and "example.com" are one finding.
+    canonical = str(value or "").strip().casefold().rstrip(".")
+    body = json.dumps([node_type, node_value, connector_id, result_type, canonical, data], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _suppression_id(search_id: str, connector_id: str, result_type: str, reason: str, hint: str) -> str:
+    """Stable id: the same omission is recorded once per search, not per hit."""
+    body = json.dumps([search_id, connector_id, result_type, reason, hint], ensure_ascii=False)
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
@@ -297,7 +330,10 @@ def _query(database: str, search_id: str, kind: str, value: str, connector_ids: 
     _set_node(database, search_id, kind, value, status="running", connector_count=len(connector_ids))
     try:
         started = intel.run_query(database, value=intel.query_form(kind, value), query_type=kind,
-                                  connector_ids=connector_ids, investigation_id=case_id, wait=False)
+                                  connector_ids=connector_ids, investigation_id=case_id, wait=False,
+                                  # _process deduplicates by content hash and
+                                  # records every discarded answer in events.
+                                  dedup=False)
     except (ValidationError, NotFoundError) as exc:
         _set_node(database, search_id, kind, value, status="error", reason=str(exc)[:300])
         _event(database, search_id, "error", f"{kind} {value}: {exc}")
@@ -332,9 +368,13 @@ def _query(database: str, search_id: str, kind: str, value: str, connector_ids: 
 def _process(database: str, search_id: str, kind: str, value: str, run: dict[str, Any], root_value: str) -> list[tuple[Lead, str]]:
     names = {item.connector_id: item.name for item in intel.connectors()}
     leads: list[tuple[Lead, str]] = []
-    stored = duplicates = 0
+    stored = duplicates = suppressed_count = 0
+    results = run.get("results") or []
+    truncated = max(0, len(results) - MAX_RESULTS_PER_NODE)
+    if truncated:
+        results = results[:MAX_RESULTS_PER_NODE]
     with _connection(database) as connection:
-        for result in run.get("results") or []:
+        for result in results:
             if result["status"] != "ok" or not (result.get("value") or result.get("result_type")):
                 continue
             connector_id = result["connector_id"]
@@ -343,19 +383,23 @@ def _process(database: str, search_id: str, kind: str, value: str, run: dict[str
             keep, reason = classify_value(raw_value, root_value)
             if not keep:
                 hint = mask_email(raw_value) if "@" in raw_value else f"{raw_value[:2]}***"
-                connection.execute(
-                    """INSERT INTO sniper_suppressed (id, search_id, connector_id, result_type, reason, value_hint, created_at)
+                cursor = connection.execute(
+                    """INSERT OR IGNORE INTO sniper_suppressed (id, search_id, connector_id, result_type, reason, value_hint, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                    (new_id(), search_id, connector_id, result_type, reason, hint, utc_now()),
+                    (_suppression_id(search_id, connector_id, result_type, reason, hint),
+                     search_id, connector_id, result_type, reason, hint, utc_now()),
                 )
+                suppressed_count += cursor.rowcount > 0
                 continue
             data, redactions = redact_data(result.get("data") or {}, root_value)
             for why in redactions:
-                connection.execute(
-                    """INSERT INTO sniper_suppressed (id, search_id, connector_id, result_type, reason, value_hint, created_at)
+                cursor = connection.execute(
+                    """INSERT OR IGNORE INTO sniper_suppressed (id, search_id, connector_id, result_type, reason, value_hint, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                    (new_id(), search_id, connector_id, result_type, why, "(dados brutos)", utc_now()),
+                    (_suppression_id(search_id, connector_id, result_type, why, "(dados brutos)"),
+                     search_id, connector_id, result_type, why, "(dados brutos)", utc_now()),
                 )
+                suppressed_count += cursor.rowcount > 0
             found = leads_from(result_type, raw_value, data)
             confidence = catalog.base_confidence(connector_id, result_type, data)
             digest = _content_hash(kind, value, connector_id, result_type, raw_value, data)
@@ -394,6 +438,11 @@ def _process(database: str, search_id: str, kind: str, value: str, run: dict[str
         connection.execute("UPDATE sniper_searches SET finding_count = finding_count + ? WHERE id = ?", (stored, search_id))
     if duplicates:
         _event(database, search_id, "info", f"{kind} {value}: {duplicates} resultados duplicados descartados (mesmo conteúdo, indicador e fonte)")
+    if suppressed_count:
+        _event(database, search_id, "info", f"{kind} {value}: {suppressed_count} omissões de dados pessoais registradas (política de informações)")
+    if truncated:
+        _event(database, search_id, "warning",
+               f"{kind} {value}: {truncated} resultados cortados pelo limite por indicador ({MAX_RESULTS_PER_NODE})")
     return leads
 
 
@@ -430,11 +479,13 @@ def _next_level(database: str, search_id: str, discovered: dict[tuple[str, str],
             parent = entry["parents"][0]
             parent_label = f"{parent[0]}:{parent[1]}"
             score = relevance(lead, root_domains | scope.domains, depth, len(entry["sources"]))
-            if options["dedup_check"] and (kind, value) in known:
-                continue
             admitted, why = scope.admits(kind, value, parent[0], in_scope.get(parent, False), depth_of.get(parent, 0))
             if kind in NEVER_EXPANDED:
+                # Checked before dedup so a personal value is always recorded
+                # with its reason, even if it appeared on an earlier level.
                 _node(connection, search_id, kind, value, depth, parent_label, lead.relation, score, why, "personal-not-expanded")
+                continue
+            if options["dedup_check"] and (kind, value) in known:
                 continue
             if not admitted:
                 _node(connection, search_id, kind, value, depth, parent_label, lead.relation, score, why, "out-of-scope")
@@ -463,43 +514,73 @@ def _next_level(database: str, search_id: str, discovered: dict[tuple[str, str],
     return [(kind, value) for _, kind, value, *_ in chosen]
 
 
+def _answer_key(result_type: str, value: str) -> str:
+    """Value used to compare answers; presentation differences are ignored."""
+    key = " ".join(str(value or "").split()).casefold()
+    if result_type == "asn" and key.startswith("as"):
+        key = key[2:]
+    if result_type in {"asn", "domain"}:
+        key = key.rstrip(".")
+    return key
+
+
 def _settle_confidence(database: str, search_id: str) -> None:
-    """Corroboration raises confidence; disjoint answers mark a contradiction."""
+    """Corroboration raises confidence; disjoint answers mark a contradiction.
+
+    Rebuilt from the stored raw data on every call, so it is safe to rerun on a
+    search recovered after a crash: reasons are never appended twice.
+    """
     warnings: list[str] = []
     with _connection(database) as connection:
+        already_warned = {row["message"] for row in connection.execute(
+            "SELECT message FROM sniper_events WHERE search_id = ? AND level = 'warning'", (search_id,))}
         rows = connection.execute(
-            "SELECT id, node_type, node_value, connector_id, result_type, value, confidence FROM sniper_findings WHERE search_id = ?",
+            "SELECT id, node_type, node_value, connector_id, result_type, value, raw_json FROM sniper_findings WHERE search_id = ?",
             (search_id,),
         ).fetchall()
+        fresh: dict[str, str] = {}
+        for row in rows:
+            try:
+                data = json.loads(row["raw_json"] or "{}")
+            except (TypeError, ValueError):
+                data = {}
+            base = catalog.base_confidence(row["connector_id"], row["result_type"], data)
+            fresh[row["id"]] = base
+            connection.execute(
+                "UPDATE sniper_findings SET confidence = ?, verified = ?, confidence_reason = ? WHERE id = ?",
+                (base, 1 if base == "confirmed" else 0, _reason(base, row["connector_id"]), row["id"]),
+            )
         groups: dict[tuple[str, str, str, str], list[Any]] = {}
         for row in rows:
             attribute = RESULT_ALIASES.get(row["result_type"], row["result_type"])
-            groups.setdefault((row["node_type"], row["node_value"], attribute, row["value"].strip().lower()), []).append(row)
+            groups.setdefault((row["node_type"], row["node_value"], attribute, row["value"].strip().casefold()), []).append(row)
         for items in groups.values():
             sources = sorted({row["connector_id"] for row in items})
             if len(sources) < 2:
                 continue
             for row in items:
-                index = CONFIDENCE_ORDER.index(row["confidence"]) if row["confidence"] in CONFIDENCE_ORDER else 0
+                index = CONFIDENCE_ORDER.index(fresh[row["id"]]) if fresh[row["id"]] in CONFIDENCE_ORDER else 0
                 upgraded = CONFIDENCE_ORDER[min(len(CONFIDENCE_ORDER) - 1, index + 1)]
                 connection.execute(
                     """UPDATE sniper_findings SET confidence = ?, verified = ?, confidence_reason = confidence_reason || ?
                        WHERE id = ?""",
                     (upgraded, 1 if upgraded == "confirmed" else 0, f"; corroborado por {len(sources)} fontes: {', '.join(sources)}", row["id"]),
                 )
-        by_attribute: dict[tuple[str, str, str], dict[str, set[str]]] = {}
+                fresh[row["id"]] = upgraded
+        by_attribute: dict[tuple[str, str, str], dict[str, dict[str, str]]] = {}
         for row in rows:
             attribute = RESULT_ALIASES.get(row["result_type"], row["result_type"])
             if attribute in CONTRADICTION_TYPES:
-                by_attribute.setdefault((row["node_type"], row["node_value"], attribute), {}).setdefault(
-                    row["connector_id"], set()).add(row["value"].strip().upper())
+                answers = by_attribute.setdefault((row["node_type"], row["node_value"], attribute), {})
+                per_source = answers.setdefault(row["connector_id"], {})
+                per_source.setdefault(_answer_key(attribute, row["value"]), row["value"].strip())
         for (node_type, node_value, attribute), answers in by_attribute.items():
             if len(answers) < 2:
                 continue
-            sets = list(answers.values())
+            sets = [set(values) for values in answers.values()]
             if any(sets[0] & other for other in sets[1:]):
                 continue
-            summary = "; ".join(f"{source}: {', '.join(sorted(values))}" for source, values in sorted(answers.items()))
+            summary = "; ".join(f"{source}: {', '.join(sorted(values.values()))}" for source, values in sorted(answers.items()))
             result_types = [attribute, *(alias for alias, target in RESULT_ALIASES.items() if target == attribute)]
             marks = ", ".join("?" for _ in result_types)
             connection.execute(
@@ -509,7 +590,8 @@ def _settle_confidence(database: str, search_id: str) -> None:
             )
             warnings.append(f"contradição em {attribute} de {node_value}: {summary}")
     for message in warnings:
-        _event(database, search_id, "warning", message)
+        if message not in already_warned:
+            _event(database, search_id, "warning", message)
 
 
 def _finish(database: str, search_id: str, case_id: str | None, *, cancelled: bool, error: str) -> None:
@@ -526,8 +608,11 @@ def _finish(database: str, search_id: str, case_id: str | None, *, cancelled: bo
             "UPDATE sniper_nodes SET status = 'cancelled' WHERE search_id = ? AND status IN ('queued', 'running')",
             (search_id,),
         )
-        record_activity(connection, action="sniper-search", target_type="sniper_search", target_id=search_id,
-                        investigation_id=case_id, summary=f"Sniper search {status}")
+        counts = connection.execute(
+            "SELECT query_count, indicator_count, finding_count FROM sniper_searches WHERE id = ?", (search_id,)).fetchone()
+        _audit(connection, action="sniper-search", search_id=search_id, investigation_id=case_id,
+               summary=(f"Sniper search {status}: {counts['query_count']} queries, "
+                        f"{counts['indicator_count']} indicators, {counts['finding_count']} findings"))
     _event(database, search_id, "error" if error else "info", f"pesquisa {status}")
 
 
@@ -610,10 +695,15 @@ def list_searches(database: str, *, limit: int = 50) -> dict[str, Any]:
 
 def cancel_search(database: str, search_id: str) -> dict[str, Any]:
     with _connection(database) as connection:
-        row = connection.execute("SELECT status FROM sniper_searches WHERE id = ?", (search_id,)).fetchone()
+        row = connection.execute("SELECT status, investigation_id FROM sniper_searches WHERE id = ?", (search_id,)).fetchone()
     if row is None:
         raise NotFoundError(f"sniper search not found: {search_id}")
     if row["status"] == "running":
+        who = _operator()
+        with _connection(database) as connection:
+            _audit(connection, action="sniper-cancel", search_id=search_id,
+                   investigation_id=row["investigation_id"], actor=who,
+                   summary=f"Sniper search cancellation requested by {who}")
         with _CANCEL_LOCK:
             event = _CANCEL.get(search_id)
         if event is not None:
@@ -674,12 +764,56 @@ def purge_expired(database: str) -> int:
 
 
 def recover_interrupted(database: str) -> int:
+    """Recover searches left 'running' by a crash, preserving finished work.
+
+    Searches with a live worker in this process are left alone. For stale ones,
+    pending nodes and open multi-source runs are closed, partial findings are
+    re-settled and the decision is recorded in the activity log and the event
+    timeline. Idempotent: a second call finds nothing to recover.
+    """
     with _connection(database) as connection:
-        stale = [row["id"] for row in connection.execute("SELECT id FROM sniper_searches WHERE status = 'running'")]
-        for search_id in stale:
-            connection.execute("UPDATE sniper_searches SET status = 'interrupted', finished_at = ? WHERE id = ?", (utc_now(), search_id))
+        with _CANCEL_LOCK:
+            live = set(_CANCEL)
+        rows = connection.execute(
+            """SELECT id, root_type, root_value, investigation_id, requested_by
+               FROM sniper_searches WHERE status = 'running'""",
+        ).fetchall()
+        stale = [row for row in rows if row["id"] not in live]
+        run_ids: dict[str, list[str]] = {}
+        messages: dict[str, str] = {}
+        for row in stale:
+            search_id = row["id"]
+            pending = connection.execute(
+                "SELECT COUNT(*) FROM sniper_nodes WHERE search_id = ? AND status IN ('queued', 'running')",
+                (search_id,)).fetchone()[0]
+            open_runs = _run_ids(connection, search_id)
+            run_ids[search_id] = open_runs
+            message = (f"pesquisa interrompida: {pending} indicadores pendentes e {len(open_runs)} execuções abertas "
+                       "foram fechadas; resultados já coletados foram preservados")
+            messages[search_id] = message
             connection.execute(
-                "UPDATE sniper_nodes SET status = 'cancelled' WHERE search_id = ? AND status IN ('queued', 'running')", (search_id,))
+                """UPDATE sniper_searches SET status = 'interrupted', error = ?, finished_at = ?,
+                       indicator_count = (SELECT COUNT(*) FROM sniper_nodes WHERE search_id = ?),
+                       finding_count = (SELECT COUNT(*) FROM sniper_findings WHERE search_id = ?)
+                   WHERE id = ?""",
+                (message, utc_now(), search_id, search_id, search_id),
+            )
+            connection.execute(
+                """UPDATE sniper_nodes SET status = 'cancelled', reason = ?
+                   WHERE search_id = ? AND status IN ('queued', 'running')""",
+                ("pesquisa interrompida: nó não processado", search_id),
+            )
+            _audit(connection, action="sniper-recover", search_id=search_id,
+                   investigation_id=row["investigation_id"], actor=row["requested_by"] or "system",
+                   summary=(f"Sniper search recovered: {row['root_type']} {row['root_value'][:80]} — {message}"))
+    for search_id in messages:
+        for run_id in run_ids[search_id]:
+            try:
+                intel.cancel_run(database, run_id)
+            except (NotFoundError, ValidationError):
+                pass  # the runtime had already closed this run
+        _settle_confidence(database, search_id)
+        _event(database, search_id, "warning", messages[search_id])
     return len(stale)
 
 

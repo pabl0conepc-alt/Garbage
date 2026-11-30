@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from garbage_intel import intel
@@ -64,6 +65,17 @@ FAKES = (
 )
 ALL = ["t-dns", "t-dns2", "t-asn-a", "t-asn-b"]
 PURPOSE = "Teste automatizado do motor Sniper"
+
+
+class NeverStartsPool:
+    """Stand-in for a saturated executor: records jobs but never runs them."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, job, *args, **kwargs):
+        self.jobs.append((job, args, kwargs))
+        return None
 
 
 class Base(unittest.TestCase):
@@ -177,7 +189,9 @@ class CascadeTests(Base):
 class LifecycleTests(Base):
     def test_cancel(self):
         search = engine.start_search(self.database, value="example.com", purpose=PURPOSE, options={"connectors": ["t-slow"]})
-        time.sleep(0.5)
+        # The search is recorded as running before it is handed to the pool;
+        # no sleep is needed to make that precondition true.
+        self.assertEqual(search["status"], "running")
         cancelled = engine.cancel_search(self.database, search["id"])
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertEqual(self.node(cancelled, "example.com")["status"], "cancelled")
@@ -245,23 +259,94 @@ class RuntimeTests(Base):
 
     def test_cancel_run(self):
         run = intel.run_query(self.database, value="example.com", connector_ids=["t-slow"], wait=False)
-        time.sleep(0.3)
+        self.assertEqual(run["status"], "running")
         cancelled = intel.cancel_run(self.database, run["id"])
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertEqual(cancelled["sources"][0]["status"], "cancelled")
 
-    def test_cancel_run_waits_for_the_final_status(self):
+    def test_cancel_run_when_background_pool_is_saturated(self):
+        """Cancelling must be durable even if the queued job never starts."""
+        pool = NeverStartsPool()
+        # Keep the process-wide pool, cancel-event table and clock out of this
+        # test. A fresh registry also lets us assert that cancel_run cleans up
+        # the event instead of leaking it into the next test.
+        ticks = iter((0.0, 10.0))
+        clock = SimpleNamespace(
+            monotonic=lambda: next(ticks, 10.0), sleep=lambda _seconds: None
+        )
+        with patch.object(intel, "_BACKGROUND", pool), patch.object(
+            intel, "_CANCEL_EVENTS", {}
+        ), patch.object(intel, "time", clock):
+            run = intel.run_query(
+                self.database, value="example.com", connector_ids=["t-slow"], wait=False
+            )
+            self.assertEqual(run["status"], "running")
+            self.assertEqual(len(pool.jobs), 1, "the job must remain queued")
+            cancelled = intel.cancel_run(self.database, run["id"])
+            self.assertEqual(cancelled["status"], "cancelled")
+            self.assertEqual(cancelled["sources"][0]["status"], "cancelled")
+            self.assertEqual(intel._CANCEL_EVENTS, {}, "cancel event leaked")
+            self.assertEqual(len(pool.jobs), 1, "the queued job must not be run")
+
+    def test_cancel_waits_for_the_committed_final_state(self):
+        """cancel_run must not return 'running' while _execute is finalizing."""
+        entered, release = threading.Event(), threading.Event()
         original = intel._finish_run
 
-        def slow_finish(*args, **kwargs):
-            time.sleep(0.5)  # widen the window between the cancel and the final write
-            return original(*args, **kwargs)
+        def gated(connection, *args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return original(connection, *args, **kwargs)
 
-        with patch.object(intel, "_finish_run", slow_finish):
+        intel._finish_run = gated
+        self.addCleanup(lambda: (release.set(), setattr(intel, "_finish_run", original)))
+        run = intel.run_query(self.database, value="example.com", connector_ids=["t-slow"], wait=False)
+        time.sleep(0.3)
+        result: dict[str, dict] = {}
+        thread = threading.Thread(
+            target=lambda: result.setdefault("run", intel.cancel_run(self.database, run["id"]))
+        )
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(5))
+            self.assertTrue(thread.is_alive())  # the cancel event is still registered
+        finally:
+            release.set()
+            thread.join(5)
+        self.assertEqual(result["run"]["status"], "cancelled")
+
+    def test_queued_cancel_does_not_leave_duplicate_result_rows(self):
+        """The late-starting job must replace, not append to, the cancelled row."""
+        blocker = threading.Event()
+        futures = [intel._BACKGROUND.submit(blocker.wait, 10) for _ in range(5)]
+        try:
             run = intel.run_query(self.database, value="example.com", connector_ids=["t-slow"], wait=False)
-            time.sleep(0.3)
             cancelled = intel.cancel_run(self.database, run["id"])
-        self.assertEqual(cancelled["status"], "cancelled")
+            self.assertEqual(cancelled["status"], "cancelled")
+        finally:
+            blocker.set()
+            for future in futures:
+                future.result(timeout=10)
+        # The queued job starts after cancel_run closed the run; wait for its
+        # own finalization so the check is not race-dependent.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with _connection(self.database) as connection:
+                finished = connection.execute(
+                    "SELECT 1 FROM activities WHERE target_id = ? AND action = 'intel-run'",
+                    (run["id"],),
+                ).fetchone()
+            if finished:
+                break
+            time.sleep(0.05)
+        with _connection(self.database) as connection:
+            statuses = [
+                row["status"]
+                for row in connection.execute(
+                    "SELECT status FROM intel_results WHERE run_id = ?", (run["id"],)
+                ).fetchall()
+            ]
+        self.assertEqual(statuses, ["cancelled"])
 
     def test_cache_is_used(self):
         calls = []
@@ -440,7 +525,7 @@ class ReviewFixTests(Base):
         text = json.dumps(data)
         for value in ("52998224725", "99999-8888", "3333-4444", "1133334444", "5511988887777"):
             self.assertNotIn(value, text)
-        self.assertEqual(data["other"], "12345678900")  # fails the CPF check digits
+        self.assertEqual(data["other"], REDACTED)  # not a valid CPF, but shaped like a phone: fail closed
         self.assertEqual(data["number"], REDACTED)
         self.assertEqual(set(reasons), {"CPF omitido dos dados brutos", "telefone omitido dos dados brutos"})
         kept, none = redact_data({"phone": "+55 11 3333-4444", "doc": "52998224725"}, "+55 11 3333-4444")

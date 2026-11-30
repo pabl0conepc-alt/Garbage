@@ -145,6 +145,35 @@ class NativeParityTests(unittest.TestCase):
         self.assertIsNone(native.fuzzy_compare("tlsh", "nope", CASES["base-60000"][1]))
         self.assertIsNone(native.fuzzy_compare("ssdeep", "3:a", "3:a:a"))
 
+    def test_undersized_output_buffers_are_rejected(self):
+        import ctypes
+
+        data = CASES["random-1000"][0]
+        tlsh_out = ctypes.create_string_buffer(72)
+        ssdeep_out = ctypes.create_string_buffer(147)
+        self.assertEqual(
+            native._C_FUZZY.gi_tlsh(data, len(data), tlsh_out, len(tlsh_out)), -1
+        )
+        self.assertEqual(
+            native._C_FUZZY.gi_ssdeep(data, len(data), ssdeep_out, len(ssdeep_out)), -1
+        )
+        self.assertEqual(tlsh_out.value, b"")
+        self.assertEqual(ssdeep_out.value, b"")
+
+    def test_compare_accepts_equivalent_digest_spellings(self):
+        tlsh = CASES["base-60000"][1]
+        lowercase_hex = "T1" + tlsh[2:].lower()
+        ssdeep = CASES["base-60000"][2]
+        self.assertEqual(
+            native.fuzzy_compare("tlsh", lowercase_hex, tlsh),
+            fuzzy_hash.tlsh_distance(lowercase_hex, tlsh),
+        )
+        with_context = ssdeep + ",context"
+        self.assertEqual(
+            native.fuzzy_compare("ssdeep", ssdeep, with_context),
+            fuzzy_hash.ssdeep_compare(ssdeep, with_context),
+        )
+
 
 class WorkspaceSimilarityTests(unittest.TestCase):
     def test_similar_analyses_rank_variants_and_skip_unrelated(self):

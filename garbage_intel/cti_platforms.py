@@ -16,7 +16,6 @@ addresses stay refused.
 from __future__ import annotations
 
 import json
-import re
 import uuid
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -27,7 +26,10 @@ from .db import _connection, record_activity, setting_value, utc_now
 from .errors import NotFoundError, ValidationError
 from .intel import Connector, ConnectorContext, Finding, register_connector
 from .intel_keys import get_secret, set_key, delete_key
-from .net import FetchResult, NetworkError
+from .net import FetchResult, NetworkError, NetworkPolicyError
+from .offline_guard import assert_network_allowed as _assert_network_allowed
+from .offline_guard import egress_log as _egress_log
+from .redaction import mask_secrets
 from .store import get_investigation
 
 FETCH: Callable[..., FetchResult] = net.fetch
@@ -41,11 +43,147 @@ OPENCTI_TYPES = {
 }
 HASH_TYPES = {"md5": "MD5", "sha1": "SHA-1", "sha256": "SHA-256"}
 
+# The capability label the offline guard uses for this module. It is one of
+# the permanent labels in offline_guard.CAPABILITIES, so a refused push or
+# lookup is attributed to "Envio para MISP/OpenCTI" in the egress report.
+OFFLINE_LABEL = "misp_opencti"
+# Both platforms answer a page at a time. Bound the pages and the number of
+# findings so a paged (or misbehaving) server cannot exhaust local memory.
+MISP_PAGE_SIZE = 100
+OPENCTI_PAGE_SIZE = 50
+MAX_PAGES = 10
+MAX_MISP_EVENTS = 50
+MAX_OPENCTI_FINDINGS = 100
+MAX_ERROR_CHARS = 300
+MAX_OUTBOUND_BYTES = 16 * 1024 * 1024
+
 
 def _kind(kind: str) -> str:
     if kind not in KINDS:
         raise NotFoundError(f"unknown platform: {kind}")
     return kind
+
+
+# ---------------------------------------------------------------------------
+# Payload validation and error shaping (no I/O here)
+
+
+def _json_payload(payload: Any) -> bytes:
+    """Encode a request body, refusing values that are not bounded JSON."""
+    try:
+        raw = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        raise ValidationError(f"payload is not valid JSON: {exc}") from exc
+    if len(raw) > MAX_OUTBOUND_BYTES:
+        raise ValidationError("payload exceeds the size limit")
+    return raw
+
+
+def _validate_misp_event(event: Any) -> dict[str, Any]:
+    """Check the MISP event before it is sent; never send a malformed event."""
+    wrapper = event.get("Event") if isinstance(event, dict) else None
+    if not isinstance(wrapper, dict):
+        raise ValidationError("invalid MISP event: missing Event")
+    if not str(wrapper.get("uuid") or "").strip():
+        raise ValidationError("invalid MISP event: missing uuid")
+    attributes = wrapper.get("Attribute")
+    if not isinstance(attributes, list):
+        raise ValidationError("invalid MISP event: Attribute must be a list")
+    for attribute in attributes:
+        if not isinstance(attribute, dict):
+            raise ValidationError("invalid MISP event: attribute must be an object")
+        if not str(attribute.get("type") or "").strip() or not str(attribute.get("value") or "").strip():
+            raise ValidationError("invalid MISP event: attribute needs a type and a value")
+    return event
+
+
+def _validate_graphql_variables(variables: Any) -> dict[str, Any]:
+    """Check the variables of a GraphQL operation before sending it."""
+    if not isinstance(variables, dict):
+        raise ValidationError("invalid GraphQL variables: expected an object")
+    return variables
+
+
+def _validate_observable_variables(variables: Any) -> dict[str, Any]:
+    """An observable mutation must carry the STIX type OpenCTI expects."""
+    _validate_graphql_variables(variables)
+    if not isinstance(variables.get("type"), str) or not variables["type"].strip():
+        raise ValidationError("invalid OpenCTI observable: missing type")
+    return variables
+
+
+def _validate_report_input(report_input: Any) -> dict[str, Any]:
+    """The report must be named, identified by STIX id and carry an object list."""
+    if not isinstance(report_input, dict):
+        raise ValidationError("invalid OpenCTI report: expected an object")
+    if not str(report_input.get("name") or "").strip():
+        raise ValidationError("invalid OpenCTI report: missing name")
+    if not str(report_input.get("stix_id") or "").startswith("report--"):
+        raise ValidationError("invalid OpenCTI report: missing stix_id")
+    if not isinstance(report_input.get("objects"), list):
+        raise ValidationError("invalid OpenCTI report: objects must be a list")
+    return report_input
+
+
+def _parse_json(body: bytes) -> Any:
+    """Decode a response body; malformed or empty bodies become ``None``."""
+    if not body:
+        return None
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def _safe_error(data: Any, key: str) -> str:
+    """Extract a short, credential-free message from a remote response."""
+    message: Any = ""
+    if isinstance(data, dict):
+        for field in ("message", "error", "errors", "detail"):
+            candidate = data.get(field)
+            if not candidate:
+                continue
+            if isinstance(candidate, (list, tuple)):
+                candidate = candidate[0] if candidate else ""
+            if isinstance(candidate, dict):
+                candidate = candidate.get("message") or candidate.get("error") or ""
+            if candidate:
+                message = candidate
+                break
+    elif isinstance(data, str):
+        message = data
+    return mask_secrets(message, key)[:MAX_ERROR_CHARS]
+
+
+def _remote_error(database: str, kind: str, status_code: int, data: Any) -> NetworkError:
+    """Build one consistent, masked HTTP error for either platform."""
+    message = _safe_error(data, get_secret(database, kind))
+    suffix = f": {message}" if message else ""
+    return NetworkError(f"{KINDS[kind]} answered HTTP {status_code}{suffix}")
+
+
+def _graphql_error(database: str, errors: Any) -> str:
+    """Read the first GraphQL error without trusting its shape or echoing keys."""
+    message: Any = ""
+    if isinstance(errors, (list, tuple)) and errors:
+        first = errors[0]
+        message = (first.get("message") or first.get("error") or "") if isinstance(first, dict) else first
+    elif isinstance(errors, dict):
+        message = errors.get("message") or errors.get("error") or ""
+    elif isinstance(errors, str):
+        message = errors
+    return mask_secrets(message or "error", get_secret(database, "opencti"))[:MAX_ERROR_CHARS]
+
+
+def _network_guard(kind: str, url: str, purpose: str) -> None:
+    """Apply offline mode and report this egress before any request is made.
+
+    ``net.fetch`` has its own hook, but a caller that replaces ``FETCH`` (a
+    test double, for instance) must not silently bypass the local policy.
+    """
+    host = (urlsplit(url).hostname or "").lower()
+    _assert_network_allowed(OFFLINE_LABEL)
+    _egress_log(OFFLINE_LABEL, host, f"{KINDS[kind]} {purpose}")
 
 
 def _config(database: str, kind: str) -> dict[str, Any]:
@@ -119,6 +257,9 @@ def _request(database: str, kind: str, path: str, *, payload: Any = None, method
     key = get_secret(database, kind)
     if not config["url"] or not key:
         raise ValidationError(f"configure {KINDS[kind]} (address and API key) first")
+    # Validate before doing anything that could reach the network.
+    body = _json_payload(payload) if payload is not None else None
+    _network_guard(kind, config["url"], method)
     host = (urlsplit(config["url"]).hostname or "").lower()
     headers = {"Accept": "application/json", "Content-Type": "application/json"}
     headers.update({"Authorization": key} if kind == "misp" else {"Authorization": f"Bearer {key}"})
@@ -127,7 +268,7 @@ def _request(database: str, kind: str, path: str, *, payload: Any = None, method
             config["url"] + path,
             method=method,
             headers=headers,
-            body=json.dumps(payload).encode("utf-8") if payload is not None else None,
+            body=body,
             allowed_hosts=(host,),
             allow_http=config["private"],
             allow_private=config["private"],
@@ -135,24 +276,24 @@ def _request(database: str, kind: str, path: str, *, payload: Any = None, method
             timeout=60.0,
         )
     except NetworkError as exc:
-        raise NetworkError(str(exc).replace(key, "***")) from exc
-    try:
-        data = json.loads(result.body.decode("utf-8")) if result.body else None
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        data = None
+        raise NetworkError(mask_secrets(exc, key)) from exc
+    except NetworkPolicyError as exc:
+        raise ValidationError(f"{KINDS[kind]} address refused: {mask_secrets(exc, key)}") from exc
+    data = _parse_json(result.body)
     if result.status in (401, 403) and not (kind == "misp" and _misp_exists(data)):
         raise NetworkError(f"{KINDS[kind]} refused the API key (HTTP {result.status})")
     return result.status, data
 
 
 def _graphql(database: str, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    _validate_graphql_variables(variables)
     status_code, data = _request(database, "opencti", "/graphql", payload={"query": query, "variables": variables}, method="POST")
     if status_code >= 400 or not isinstance(data, dict):
-        raise NetworkError(f"OpenCTI answered HTTP {status_code}")
+        raise _remote_error(database, "opencti", status_code, data)
     if data.get("errors"):
-        message = str((data["errors"][0] or {}).get("message", "error"))[:300]
-        raise NetworkError(f"OpenCTI: {message}")
-    return data.get("data") or {}
+        raise NetworkError(f"OpenCTI: {_graphql_error(database, data['errors'])}")
+    payload = data.get("data")
+    return payload if isinstance(payload, dict) else {}
 
 
 def _misp_exists(data: Any) -> bool:
@@ -165,10 +306,11 @@ def check(database: str, kind: str) -> dict[str, Any]:
     if kind == "misp":
         status_code, data = _request(database, kind, "/servers/getVersion")
         if status_code >= 400 or not isinstance(data, dict):
-            raise NetworkError(f"MISP answered HTTP {status_code}")
+            raise _remote_error(database, kind, status_code, data)
         version = str(data.get("version", ""))
     else:
-        version = str((_graphql(database, "query { about { version } }", {}).get("about") or {}).get("version", ""))
+        about = _graphql(database, "query { about { version } }", {}).get("about")
+        version = str(about.get("version", "") if isinstance(about, dict) else "")
     with _connection(database) as connection:
         _save_setting(connection, f"{kind}.last_check", utc_now())
     return {"kind": kind, "ok": True, "version": version[:40]}
@@ -201,15 +343,15 @@ def pushes(database: str, investigation_id: str) -> dict[str, Any]:
 
 
 def _push_misp(database: str, investigation_id: str, tlp: str) -> dict[str, Any]:
-    event = build_misp(database, investigation_id, tlp=tlp)
+    event = _validate_misp_event(build_misp(database, investigation_id, tlp=tlp))
     event_uuid = event["Event"]["uuid"]
     status_code, data = _request(database, "misp", "/events/add", payload=event, method="POST")
     if status_code >= 400 and _misp_exists(data):
         status_code, data = _request(database, "misp", f"/events/edit/{event_uuid}", payload=event, method="POST")
     if status_code >= 400 or not isinstance(data, dict):
-        message = (data or {}).get("message") if isinstance(data, dict) else ""
-        raise NetworkError(f"MISP answered HTTP {status_code}" + (f": {str(message)[:200]}" if message else ""))
-    remote = (data.get("Event") or {}).get("id") or event_uuid
+        raise _remote_error(database, "misp", status_code, data)
+    response_event = data.get("Event")
+    remote = (response_event.get("id") if isinstance(response_event, dict) else None) or event_uuid
     link = f"{_config(database, 'misp')['url']}/events/view/{remote}"
     count = len(event["Event"]["Attribute"])
     _push_record(database, "misp", investigation_id, str(remote), count, link)
@@ -240,26 +382,21 @@ def _push_opencti(database: str, investigation_id: str, tlp: str) -> dict[str, A
             variables.update(type=stix_type, **{field: {"value": value}})
         else:
             continue
-        added = _graphql(database, _OBSERVABLE, variables).get("stixCyberObservableAdd") or {}
-        if added.get("id"):
-            ids.append(added["id"])
+        added = _graphql(database, _OBSERVABLE, _validate_observable_variables(variables)).get("stixCyberObservableAdd") or {}
+        if isinstance(added, dict) and added.get("id"):
+            ids.append(str(added["id"]))
     # The case's creation time keeps the report's identity stable across sends.
     published = case.get("created_at") or utc_now()
-    report = _graphql(
-        database,
-        _REPORT,
-        {
-            "input": {
-                "stix_id": f"report--{uuid.uuid5(GARBAGE_NAMESPACE, f'opencti-report:{investigation_id}')}",
-                "name": case["name"],
-                "description": (case.get("objective") or case.get("description") or "Caso enviado pelo GARBAGE.")[:4000],
-                "published": published,
-                "report_types": ["threat-report"],
-                "objects": ids,
-            }
-        },
-    ).get("reportAdd") or {}
-    remote = str(report.get("id") or "")
+    report_input = _validate_report_input({
+        "stix_id": f"report--{uuid.uuid5(GARBAGE_NAMESPACE, f'opencti-report:{investigation_id}')}",
+        "name": case["name"],
+        "description": (case.get("objective") or case.get("description") or "Caso enviado pelo GARBAGE.")[:4000],
+        "published": published,
+        "report_types": ["threat-report"],
+        "objects": ids,
+    })
+    report = _graphql(database, _REPORT, {"input": report_input}).get("reportAdd") or {}
+    remote = str(report.get("id") or "") if isinstance(report, dict) else ""
     if not remote:
         raise NetworkError("OpenCTI did not return the report")
     link = f"{_config(database, 'opencti')['url']}/dashboard/analyses/reports/{remote}"
@@ -279,17 +416,37 @@ def push_case(database: str, kind: str, investigation_id: str, *, tlp: object = 
 # Lookups in the multi-source search
 
 
+def _as_list(value: Any) -> list[Any]:
+    """Return a list only when the remote response actually gave us one."""
+    return value if isinstance(value, list) else []
+
+
+def _misp_attribute_page(data: Any) -> list[dict[str, Any]]:
+    """Extract one page of attributes without trusting the response shape."""
+    if not isinstance(data, dict) or not isinstance(data.get("response"), dict):
+        return []
+    return [item for item in _as_list(data["response"].get("Attribute")) if isinstance(item, dict)]
+
+
 def _misp_lookup(context: ConnectorContext) -> list[Finding]:
-    status_code, data = _request(context.database, "misp", "/attributes/restSearch", payload={
-        "returnFormat": "json", "value": context.query_value, "limit": 100, "includeEventTags": True,
-    }, method="POST")
-    if status_code >= 400:
-        raise NetworkError(f"MISP answered HTTP {status_code}")
-    attributes = ((data or {}).get("response") or {}).get("Attribute") or [] if isinstance(data, dict) else []
+    attributes: list[dict[str, Any]] = []
+    # MISP's restSearch is paged: ask for every bounded page until a short one.
+    for page in range(1, MAX_PAGES + 1):
+        status_code, data = _request(context.database, "misp", "/attributes/restSearch", payload={
+            "returnFormat": "json", "value": context.query_value, "limit": MISP_PAGE_SIZE,
+            "page": page, "includeEventTags": True,
+        }, method="POST")
+        if status_code >= 400:
+            raise _remote_error(context.database, "misp", status_code, data)
+        batch = _misp_attribute_page(data)
+        attributes.extend(batch)
+        if len(batch) < MISP_PAGE_SIZE:
+            break
     base = _config(context.database, "misp")["url"]
     events: dict[str, dict[str, Any]] = {}
     for attribute in attributes:
-        event = attribute.get("Event") or {}
+        event = attribute.get("Event")
+        event = event if isinstance(event, dict) else {}
         event_id = str(attribute.get("event_id") or event.get("id") or "")
         if not event_id:
             continue
@@ -304,39 +461,53 @@ def _misp_lookup(context: ConnectorContext) -> list[Finding]:
         })
         item["attribute_types"].add(str(attribute.get("type") or ""))
         item["to_ids"] = item["to_ids"] or bool(attribute.get("to_ids"))
-        for tag in (attribute.get("Tag") or []) + (event.get("Tag") or []):
+        for tag in _as_list(attribute.get("Tag")) + _as_list(event.get("Tag")):
             if isinstance(tag, dict) and tag.get("name"):
                 item["tags"].add(str(tag["name"])[:80])
     return [
         Finding("misp-event", item["info"], {**item, "attribute_types": sorted(item["attribute_types"]), "tags": sorted(item["tags"])[:15], "event_id": event_id})
         for event_id, item in events.items()
-    ][:50]
+    ][:MAX_MISP_EVENTS]
 
 
-_LOOKUP = """query Lookup($search: String) {
-  stixCyberObservables(search: $search, first: 10) { edges { node {
-    id entity_type observable_value created_at x_opencti_score
-    objectLabel { value }
-    indicators(first: 5) { edges { node { name valid_from x_opencti_score } } }
-    reports(first: 5) { edges { node { id name published } } }
-  } } }
+_LOOKUP = """query Lookup($search: String, $first: Int, $after: String) {
+  stixCyberObservables(search: $search, first: $first, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    edges { node {
+      id entity_type observable_value created_at x_opencti_score
+      objectLabel { value }
+      indicators(first: 5) { edges { node { name valid_from x_opencti_score } } }
+      reports(first: 5) { edges { node { id name published } } }
+    } }
+  }
 }"""
 
 
-def _opencti_lookup(context: ConnectorContext) -> list[Finding]:
-    data = _graphql(context.database, _LOOKUP, {"search": context.query_value})
-    base = _config(context.database, "opencti")["url"]
-    findings = []
-    for edge in ((data.get("stixCyberObservables") or {}).get("edges") or []):
-        node = edge.get("node") or {}
+def _edge_nodes(connection: Any) -> list[dict[str, Any]]:
+    """Nodes of a GraphQL connection, ignoring malformed edges."""
+    if not isinstance(connection, dict):
+        return []
+    return [
+        edge["node"] for edge in _as_list(connection.get("edges"))
+        if isinstance(edge, dict) and isinstance(edge.get("node"), dict)
+    ]
+
+
+def _opencti_findings(context: ConnectorContext, connection: Any, base: str) -> list[Finding]:
+    findings: list[Finding] = []
+    for node in _edge_nodes(connection):
         value = str(node.get("observable_value") or "")
         if value.lower() != context.query_value.lower():
             continue
-        reports = [item["node"] for item in ((node.get("reports") or {}).get("edges") or []) if item.get("node")]
-        indicators = [item["node"] for item in ((node.get("indicators") or {}).get("edges") or []) if item.get("node")]
+        indicators = _edge_nodes(node.get("indicators"))
+        reports = _edge_nodes(node.get("reports"))
+        labels = [
+            label.get("value") for label in _as_list(node.get("objectLabel"))
+            if isinstance(label, dict) and label.get("value")
+        ][:15]
         findings.append(Finding("opencti-observable", f"{node.get('entity_type', '')} {value}"[:300], {
             "score": node.get("x_opencti_score"),
-            "labels": [label.get("value") for label in node.get("objectLabel") or [] if label.get("value")][:15],
+            "labels": labels,
             "created": str(node.get("created_at") or "")[:10],
             "indicators": [str(item.get("name") or "")[:200] for item in indicators],
             "link": f"{base}/dashboard/observations/observables/{node.get('id', '')}",
@@ -346,6 +517,35 @@ def _opencti_lookup(context: ConnectorContext) -> list[Finding]:
                 "published": str(report.get("published") or "")[:10],
                 "link": f"{base}/dashboard/analyses/reports/{report.get('id', '')}",
             }))
+    return findings
+
+
+def _opencti_lookup(context: ConnectorContext) -> list[Finding]:
+    base = _config(context.database, "opencti")["url"]
+    findings: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+    after: str | None = None
+    # OpenCTI uses cursor pagination; a missing pageInfo means a single page.
+    for _ in range(MAX_PAGES):
+        data = _graphql(context.database, _LOOKUP, {
+            "search": context.query_value, "first": OPENCTI_PAGE_SIZE, "after": after,
+        })
+        connection = data.get("stixCyberObservables")
+        for finding in _opencti_findings(context, connection, base):
+            key = (finding.result_type, finding.data.get("link", ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append(finding)
+            if len(findings) >= MAX_OPENCTI_FINDINGS:
+                return findings
+        page_info = connection.get("pageInfo") if isinstance(connection, dict) else None
+        if not isinstance(page_info, dict) or not page_info.get("hasNextPage"):
+            break
+        cursor = page_info.get("endCursor")
+        if not isinstance(cursor, str) or not cursor or cursor == after:
+            break
+        after = cursor
     return findings
 
 

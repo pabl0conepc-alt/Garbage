@@ -23,8 +23,18 @@ from typing import Any
 from xml.etree import ElementTree
 
 from .. import native
+from ..acquisition import MAX_TABLE_BYTES, PartitionTable, parse_partition_table
 from ..db import _connection, module_enabled, new_id, record_activity, utc_now
 from ..errors import NotFoundError, ValidationError
+from ..parser_limits import (
+    Budget,
+    LimitExceeded,
+    Limits,
+    check_depth,
+    check_item,
+    check_string,
+    read_bounded,
+)
 from ..validation import clean_text
 from . import antivirus, document_text, email_analysis
 from .embedded_scan import scan_signatures
@@ -45,6 +55,23 @@ MAX_STRING_CHARS = 6000
 MAX_SECTIONS = 96
 MAX_IMPORTS = 80
 MAX_EXTRA_TEXT = 200_000
+
+# Allocation guards shared by the parsers below. Unlike the permissive
+# parser_limits defaults, these mirror the ceilings this module already
+# enforces, so a guard becomes an observable structural note instead of a
+# check that can never fire. Well-formed inputs stay within every bound.
+_PARSER_LIMITS = Limits(
+    max_depth=64,
+    max_items=MAX_ARCHIVE_ENTRIES,
+    max_string_bytes=MAX_STRING_CHARS,
+    max_expansion_bytes=MAX_DECOMPRESSED_PREVIEW,
+)
+
+_STRING_LIMITS = Limits(max_items=MAX_STRINGS, max_string_bytes=MAX_STRING_CHARS)
+
+# Flags starting with this prefix are reported both as a dedicated truncation
+# note and in the structured ``truncation`` field of analyze_bytes().
+_TRUNCATION_PREFIX = "truncated "
 
 _FORMAT_LABELS = {
     "pdf": "PDF document",
@@ -227,8 +254,13 @@ _MACHO_FILE_TYPES = {
 
 
 def _uint(data: bytes, offset: int, length: int, endian: str = "little") -> int:
-    if offset < 0 or length <= 0 or offset + length > len(data):
-        raise ValueError("truncated structure")
+    if offset < 0 or length <= 0:
+        raise ValueError(f"invalid structure field: offset {offset}, length {length}")
+    available = max(0, len(data) - offset)
+    if available < length:
+        raise ValueError(
+            f"truncated structure at offset {offset}: need {length} byte(s), have {available}"
+        )
     return int.from_bytes(data[offset : offset + length], endian)
 
 
@@ -239,12 +271,41 @@ def _safe_uint(data: bytes, offset: int, length: int, endian: str = "little") ->
         return None
 
 
+def _brief_error(exc: BaseException) -> str:
+    """Render an exception as one short, single-line note for a report."""
+    return " ".join(str(exc).split())[:120]
+
+
+def _parse_structure(
+    parser: Any, data: bytes, label: str, flags: list[str]
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[str], list[str]]:
+    """Parse a binary header without letting a truncated file fail the analysis.
+
+    A malformed or cut header becomes a structural note; the remaining static
+    checks (hashes, strings, embedded signatures, indicators) still run.
+    """
+    try:
+        return parser(data)
+    except (ValueError, struct.error, IndexError, OverflowError) as exc:
+        flags.append(f"{_TRUNCATION_PREFIX}{label} ({_brief_error(exc)})")
+        return {}, [], [], []
+
+
+def _split_flags(flags: list[str]) -> tuple[list[str], list[str]]:
+    """Separate truncation observations from other structural notes."""
+    unique = sorted(set(flags))
+    truncated = [item for item in unique if item.startswith(_TRUNCATION_PREFIX)]
+    structural = [item for item in unique if not item.startswith(_TRUNCATION_PREFIX)]
+    return truncated, structural
+
+
 def _entropy(data: bytes) -> float:
     if not data:
         return 0.0
     native_value = native.entropy(data)
     if native_value is not None:
         return round(native_value, 3)
+    native.fallback_notice("c_file_intelligence")
     counts = Counter(data)
     total = len(data)
     value = 0.0
@@ -301,13 +362,27 @@ def _zip_members(data: bytes) -> tuple[list[dict[str, Any]], list[str], list[dic
     members: list[dict[str, Any]] = []
     flags: list[str] = []
     metadata: list[dict[str, Any]] = []
+    # Declared sizes are charged to one cumulative budget: many small members
+    # cannot evade the ceiling by resetting a per-member counter. Nothing is
+    # decompressed here, so no data is retained beyond the member listing.
+    listed_budget = Budget(Limits(max_expansion_bytes=MAX_ARCHIVE_LISTED_BYTES))
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             infos = archive.infolist()
-            total_uncompressed = 0
-            for info in infos[:MAX_ARCHIVE_ENTRIES]:
+            names: set[str] = set()
+            for index, info in enumerate(infos):
+                try:
+                    check_item(index + 1, _PARSER_LIMITS)
+                except LimitExceeded:
+                    flags.append("archive entry limit reached")
+                    break
                 name = info.filename.replace("\x00", "")[:300]
                 parts = Path(name.replace("\\", "/")).parts
+                try:
+                    check_depth(len(parts), _PARSER_LIMITS)
+                except LimitExceeded:
+                    flags.append("archive path nesting limit reached")
+                names.add(info.filename)
                 traversal = (
                     name.startswith("/")
                     or ".." in parts
@@ -329,7 +404,10 @@ def _zip_members(data: bytes) -> tuple[list[dict[str, Any]], list[str], list[dic
                         "path_traversal": traversal,
                     }
                 )
-                total_uncompressed += max(0, info.file_size)
+                try:
+                    listed_budget.consume(max(0, info.file_size))
+                except LimitExceeded:
+                    flags.append("archive declares a very large uncompressed size")
                 if traversal:
                     flags.append("archive path traversal pattern")
                 if info.flag_bits & 0x1:
@@ -338,9 +416,6 @@ def _zip_members(data: bytes) -> tuple[list[dict[str, Any]], list[str], list[dic
                     flags.append("high compression ratio")
             if len(infos) > MAX_ARCHIVE_ENTRIES:
                 flags.append("archive listing truncated")
-            if total_uncompressed > MAX_ARCHIVE_LISTED_BYTES:
-                flags.append("archive declares a very large uncompressed size")
-            names = {info.filename for info in infos[:MAX_ARCHIVE_ENTRIES]}
             macro = any(
                 name.lower().endswith(("vbaproject.bin", ".docm", ".xlsm", ".pptm"))
                 for name in names
@@ -367,10 +442,30 @@ def _zip_members(data: bytes) -> tuple[list[dict[str, Any]], list[str], list[dic
                                 metadata.append(
                                     {"key": wanted[tag], "value": element.text[:500]}
                                 )
-                except (ElementTree.ParseError, KeyError, OSError, ValueError):
+                except (
+                    ElementTree.ParseError,
+                    KeyError,
+                    OSError,
+                    ValueError,
+                    zlib.error,
+                    EOFError,
+                    RuntimeError,
+                ):
                     flags.append("unreadable document properties")
-    except (zipfile.BadZipFile, NotImplementedError, OSError, ValueError):
-        flags.append("unreadable ZIP central directory")
+    except (
+        zipfile.BadZipFile,
+        NotImplementedError,
+        OSError,
+        ValueError,
+        zlib.error,
+        EOFError,
+        RuntimeError,
+    ) as exc:
+        flags.append(f"unreadable ZIP central directory ({_brief_error(exc)})")
+        # The end-of-central-directory record is mandatory; without it the
+        # listing is cut short even when a local file header is readable.
+        if data.rfind(b"PK\x05\x06", max(0, len(data) - 65_557)) < 0:
+            flags.append(f"{_TRUNCATION_PREFIX}ZIP central directory (end record missing)")
     return members, sorted(set(flags)), metadata
 
 
@@ -383,9 +478,21 @@ def _zip_kind(data: bytes) -> str:
     if "mimetype" in names:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                if archive.read("mimetype")[:40] == b"application/epub+zip":
-                    return "epub"
-        except (zipfile.BadZipFile, KeyError, OSError, ValueError):
+                # Read only the bytes needed for the signature; a malformed
+                # member must not force a full decompression.
+                with archive.open("mimetype") as member:
+                    if member.read(40) == b"application/epub+zip":
+                        return "epub"
+        except (
+            zipfile.BadZipFile,
+            KeyError,
+            OSError,
+            ValueError,
+            zlib.error,
+            EOFError,
+            RuntimeError,
+            NotImplementedError,
+        ):
             pass
     if "AndroidManifest.xml" in names and "classes.dex" in names:
         return "apk"
@@ -404,12 +511,25 @@ def _zip_kind(data: bytes) -> str:
 def _tar_members(data: bytes) -> tuple[list[dict[str, Any]], list[str]]:
     members: list[dict[str, Any]] = []
     flags: list[str] = []
+    # A complete archive ends with two zero blocks; their absence is recorded
+    # even when tarfile can still list the headers it found.
+    if len(data) >= 1024 and data[-1024:] != b"\x00" * 1024:
+        flags.append(f"{_TRUNCATION_PREFIX}TAR archive (end-of-archive marker missing)")
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
             infos = archive.getmembers()
-            for info in infos[:MAX_ARCHIVE_ENTRIES]:
+            for index, info in enumerate(infos):
+                try:
+                    check_item(index + 1, _PARSER_LIMITS)
+                except LimitExceeded:
+                    flags.append("archive entry limit reached")
+                    break
                 name = info.name.replace("\x00", "")[:300]
                 parts = Path(name.replace("\\", "/")).parts
+                try:
+                    check_depth(len(parts), _PARSER_LIMITS)
+                except LimitExceeded:
+                    flags.append("archive path nesting limit reached")
                 traversal = name.startswith("/") or ".." in parts
                 members.append(
                     {
@@ -433,9 +553,41 @@ def _tar_members(data: bytes) -> tuple[list[dict[str, Any]], list[str]]:
                     flags.append("archive link member")
             if len(infos) > MAX_ARCHIVE_ENTRIES:
                 flags.append("archive listing truncated")
-    except (tarfile.TarError, OSError, ValueError):
-        flags.append("unreadable TAR headers")
+    except (tarfile.TarError, OSError, ValueError, EOFError) as exc:
+        flags.append(f"unreadable TAR headers ({_brief_error(exc)})")
+        if len(data) < 1024:
+            flags.append(f"{_TRUNCATION_PREFIX}TAR archive (end-of-archive marker missing)")
     return members, sorted(set(flags))
+
+
+class _GzipPreviewStream:
+    """Read-only view over a DEFLATE stream that never yields more than a cap."""
+
+    def __init__(self, data: bytes, max_output: int) -> None:
+        self._decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        self._input = data
+        self._remaining = max_output
+
+    def read(self, size: int = -1) -> bytes:
+        if size <= 0 or self._remaining <= 0:
+            return b""
+        wanted = min(size, self._remaining)
+        output = self._decompressor.decompress(self._input, wanted)
+        self._input = self._decompressor.unconsumed_tail
+        self._remaining -= len(output)
+        return output
+
+    @property
+    def truncated(self) -> bool:
+        return bool(self._decompressor.unconsumed_tail) or (
+            self._remaining == 0 and not self._decompressor.eof
+        )
+
+    @property
+    def eof(self) -> bool:
+        """True only when zlib consumed a valid trailer (CRC32 and size)."""
+
+        return bool(self._decompressor.eof)
 
 
 def _gzip_structure(data: bytes) -> tuple[dict[str, Any], list[str]]:
@@ -462,21 +614,27 @@ def _gzip_structure(data: bytes) -> tuple[dict[str, Any], list[str]]:
         if end >= 0:
             offset = end + 1
     try:
-        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        preview = decompressor.decompress(data, MAX_DECOMPRESSED_PREVIEW)
-        truncated = bool(decompressor.unconsumed_tail) or (
-            len(preview) >= MAX_DECOMPRESSED_PREVIEW and not decompressor.eof
-        )
+        stream = _GzipPreviewStream(data, MAX_DECOMPRESSED_PREVIEW)
+        budget = Budget(_PARSER_LIMITS)
+        preview = read_bounded(stream, budget)
+        truncated = stream.truncated
         details["decompressed_preview_bytes"] = len(preview)
         details["decompressed_preview_truncated"] = truncated
+        details["stream_complete"] = stream.eof
         if preview:
             details["inner_magic_hex"] = preview[:16].hex()
         ratio = len(preview) / max(1, len(data))
         details["compression_ratio"] = round(ratio, 2)
         if len(preview) >= MAX_DECOMPRESSED_PREVIEW and truncated:
             flags.append("decompression limit reached; possible compression bomb")
-    except zlib.error:
-        flags.append("invalid DEFLATE stream")
+        elif not stream.eof:
+            # A stream that stops before its trailer is cut short; a stream
+            # stopped by the preview cap is reported by the bomb flag above.
+            flags.append(
+                f"{_TRUNCATION_PREFIX}GZIP stream (compressed data or trailer incomplete)"
+            )
+    except zlib.error as exc:
+        flags.append(f"invalid DEFLATE stream ({_brief_error(exc)})")
     if header_flags & 0x01:
         details["encrypted_or_reserved_header_flag"] = True
     return details, flags
@@ -501,6 +659,8 @@ def _pdf_structure(data: bytes) -> tuple[dict[str, Any], dict[str, str], list[st
         "has_xref": "xref" in text or "/XRef" in text,
     }
     flags = [key for key, value in has.items() if value]
+    if b"%%EOF" not in data[-2048:]:
+        flags.append(f"{_TRUNCATION_PREFIX}PDF (%%EOF marker missing)")
     return structure, _pdf_metadata(data), flags, has
 
 
@@ -519,6 +679,11 @@ def _elf_structure(data: bytes) -> tuple[dict[str, Any], list[dict[str, Any]], l
     e_shentsize = _uint(data, 58, 2, endian)
     e_shnum = _uint(data, 60, 2, endian)
     e_shstrndx = _uint(data, 62, 2, endian)
+    flags: list[str] = []
+    if e_shoff and e_shnum and e_shentsize and e_shoff + e_shnum * e_shentsize > len(data):
+        flags.append(f"{_TRUNCATION_PREFIX}ELF section header table")
+    if e_phoff and e_phnum and e_phentsize and e_phoff + e_phnum * e_phentsize > len(data):
+        flags.append(f"{_TRUNCATION_PREFIX}ELF program header table")
     interpreter = ""
     if e_phoff and e_phnum and e_phentsize >= (56 if bits == 64 else 32):
         for index in range(min(e_phnum, 64)):
@@ -621,7 +786,6 @@ def _elf_structure(data: bytes) -> tuple[dict[str, Any], list[dict[str, Any]], l
         "section_count": e_shnum,
         "program_header_count": e_phnum,
     }
-    flags: list[str] = []
     if e_type == 3:
         flags.append("shared object or PIE executable")
     if any(section["name"] == ".symtab" for section in sections):
@@ -655,6 +819,9 @@ def _pe_structure(data: bytes) -> tuple[dict[str, Any], list[dict[str, Any]], li
     entry_rva = _safe_uint(data, optional_offset + 16, 4) or 0 if bits else 0
     subsystem = _safe_uint(data, optional_offset + 68, 2) or 0 if bits else 0
     section_offset = optional_offset + optional_size
+    flags: list[str] = []
+    if section_count and section_offset + section_count * 40 > len(data):
+        flags.append(f"{_TRUNCATION_PREFIX}PE section table")
     sections: list[dict[str, Any]] = []
     for index in range(min(section_count, MAX_SECTIONS)):
         base = section_offset + index * 40
@@ -736,7 +903,6 @@ def _pe_structure(data: bytes) -> tuple[dict[str, Any], list[dict[str, Any]], li
         "import_directory_declared_bytes": import_size,
         "imports": imports[:MAX_IMPORTS],
     }
-    flags: list[str] = []
     if header["is_dll"]:
         flags.append("DLL characteristics")
     if any(section["raw_size"] and section["raw_size"] > section["virtual_size"] * 4 for section in sections):
@@ -762,6 +928,8 @@ def _macho_structure(data: bytes) -> tuple[dict[str, Any], list[dict[str, Any]],
         segments: list[dict[str, Any]] = []
         libraries: list[str] = []
         entry = ""
+        flags: list[str] = []
+        parsed_commands = 0
         for _ in range(min(command_count, 128)):
             if offset + 8 > len(data):
                 break
@@ -769,6 +937,7 @@ def _macho_structure(data: bytes) -> tuple[dict[str, Any], list[dict[str, Any]],
             command_size = _uint(data, offset + 4, 4, endian)
             if command_size < 8 or offset + command_size > len(data):
                 break
+            parsed_commands += 1
             if command in {0x1, 0x19}:
                 name = data[offset + 8 : offset + 24].split(b"\x00", 1)[0]
                 segments.append(
@@ -789,6 +958,8 @@ def _macho_structure(data: bytes) -> tuple[dict[str, Any], list[dict[str, Any]],
             elif command == 0x80000028 and command_size >= 24:
                 entry = hex(_uint(data, offset + 16, 8, endian))
             offset += command_size
+        if parsed_commands < min(command_count, 128):
+            flags.append(f"{_TRUNCATION_PREFIX}Mach-O load commands")
         header = {
             "bits": bits,
             "endian": endian,
@@ -800,7 +971,6 @@ def _macho_structure(data: bytes) -> tuple[dict[str, Any], list[dict[str, Any]],
             "libraries": libraries[:MAX_IMPORTS],
             "main_entry": entry,
         }
-        flags: list[str] = []
         if file_type in {2, 6}:
             flags.append("Mach-O executable or dynamic library")
         return header, segments, flags, libraries
@@ -948,6 +1118,12 @@ def _extract_strings(data: bytes) -> dict[str, Any]:
         value = match.group().decode("latin-1", errors="replace")
         if value in seen:
             continue
+        try:
+            check_string(value, _STRING_LIMITS)
+            check_item(len(found) + 1, _STRING_LIMITS)
+        except LimitExceeded:
+            truncated = True
+            break
         if len(found) >= MAX_STRINGS or used + len(value) > MAX_STRING_CHARS:
             truncated = True
             break
@@ -959,6 +1135,12 @@ def _extract_strings(data: bytes) -> dict[str, Any]:
             value = match.group().decode("utf-16-le", errors="replace")
             if value in seen:
                 continue
+            try:
+                check_string(value, _STRING_LIMITS)
+                check_item(len(found) + 1, _STRING_LIMITS)
+            except LimitExceeded:
+                truncated = True
+                break
             if len(found) >= MAX_STRINGS or used + len(value) > MAX_STRING_CHARS:
                 truncated = True
                 break
@@ -1061,12 +1243,28 @@ def _ooxml_vba(data: bytes) -> list[dict[str, Any]]:
                     continue
                 try:
                     compound = analyse_compound(archive.read(info))
-                except (FormatError, struct.error, zipfile.BadZipFile, NotImplementedError, RuntimeError):
+                except (
+                    FormatError,
+                    struct.error,
+                    zipfile.BadZipFile,
+                    NotImplementedError,
+                    RuntimeError,
+                    zlib.error,
+                    EOFError,
+                ):
                     continue
                 for project in compound["vba"]:
                     project["storage"] = f"{info.filename}:{project['storage']}"
                     projects.append(project)
-    except (zipfile.BadZipFile, NotImplementedError, OSError, ValueError):
+    except (
+        zipfile.BadZipFile,
+        NotImplementedError,
+        OSError,
+        ValueError,
+        zlib.error,
+        EOFError,
+        RuntimeError,
+    ):
         return []
     return projects
 
@@ -1128,12 +1326,19 @@ def _rtf_findings(document: dict[str, Any]) -> list[dict[str, str]]:
 
 def analyze_bytes(data: bytes, filename: str = "") -> dict[str, Any]:
     if not isinstance(data, (bytes, bytearray)):
-        raise ValidationError("file content must be bytes")
+        raise ValidationError(
+            f"file content must be bytes (got {type(data).__name__}); "
+            "decode or read the sample into memory first"
+        )
+    # Check the declared length before copying a caller-owned bytearray.
+    if len(data) > MAX_FILE_BYTES:
+        raise ValidationError(
+            f"file exceeds the 4 MiB analysis limit: {len(data)} bytes supplied, "
+            f"maximum {MAX_FILE_BYTES} bytes"
+        )
     data = bytes(data)
     if not data:
         raise ValidationError("file must not be empty")
-    if len(data) > MAX_FILE_BYTES:
-        raise ValidationError("file exceeds the 4 MiB analysis limit")
     safe_name = clean_text(filename, "file name", max_length=300) or "unnamed"
     safe_name = Path(safe_name.replace("\\", "/")).name
     detected = detect_format(data, safe_name)
@@ -1201,19 +1406,25 @@ def analyze_bytes(data: bytes, filename: str = "") -> dict[str, Any]:
                 }
             )
     elif kind == "elf":
-        header, sections, binary_flags, imports = _elf_structure(data)
+        header, sections, binary_flags, imports = _parse_structure(
+            _elf_structure, data, "ELF header", flags
+        )
         structure = {"header": header, "sections": sections}
         flags.extend(binary_flags)
         metadata["binary"] = header
     elif kind == "pe":
-        header, sections, binary_flags, imports = _pe_structure(data)
+        header, sections, binary_flags, imports = _parse_structure(
+            _pe_structure, data, "PE header", flags
+        )
         structure = {"header": header, "sections": sections}
         flags.extend(binary_flags)
         metadata["binary"] = header
         if header.get("compile_timestamp"):
             metadata["compile_timestamp"] = header["compile_timestamp"]
     elif kind == "macho":
-        header, sections, binary_flags, imports = _macho_structure(data)
+        header, sections, binary_flags, imports = _parse_structure(
+            _macho_structure, data, "Mach-O header", flags
+        )
         structure = {"header": header, "segments": sections}
         flags.extend(binary_flags)
         metadata["binary"] = header
@@ -1245,7 +1456,7 @@ def analyze_bytes(data: bytes, filename: str = "") -> dict[str, Any]:
         try:
             compound = analyse_compound(data)
         except (FormatError, struct.error) as exc:
-            flags.append(f"unreadable compound file ({exc})")
+            flags.append(f"unreadable compound file ({_brief_error(exc)})")
         else:
             structure = {"compound": compound}
             properties = {**compound.get("summary", {}), **compound.get("document_summary", {})}
@@ -1274,7 +1485,7 @@ def analyze_bytes(data: bytes, filename: str = "") -> dict[str, Any]:
         try:
             shortcut = analyse_lnk(data)
         except (FormatError, struct.error) as exc:
-            flags.append(f"unreadable shortcut ({exc})")
+            flags.append(f"unreadable shortcut ({_brief_error(exc)})")
         else:
             structure = {"lnk": shortcut}
             metadata["shortcut"] = {
@@ -1311,7 +1522,7 @@ def analyze_bytes(data: bytes, filename: str = "") -> dict[str, Any]:
         try:
             image = analyse_iso(data)
         except (FormatError, struct.error) as exc:
-            flags.append(f"unreadable ISO image ({exc})")
+            flags.append(f"unreadable ISO image ({_brief_error(exc)})")
         else:
             structure = {"iso": image, "entries": [{"name": item["path"], "size_bytes": item["size_bytes"] or 0, "ratio": None} for item in image["entries"]], "entry_count": image["entry_count"]}
             metadata["volume"] = {key: image[key] for key in ("volume_id", "publisher", "preparer", "application", "created") if image.get(key)}
@@ -1329,7 +1540,7 @@ def analyze_bytes(data: bytes, filename: str = "") -> dict[str, Any]:
         try:
             document = analyse_rtf(data)
         except (FormatError, ValueError) as exc:
-            flags.append(f"unreadable RTF ({exc})")
+            flags.append(f"unreadable RTF ({_brief_error(exc)})")
         else:
             structure = {"rtf": document}
             extra_text.append("\n".join([*document["remote_templates"], *(item["target"] for item in document["fields"])]))
@@ -1359,12 +1570,22 @@ def analyze_bytes(data: bytes, filename: str = "") -> dict[str, Any]:
                 "message": f"The filename extension does not match the detected {detected['label']} structure.",
             }
         )
-    if flags:
+    truncation, structural = _split_flags(flags)
+    if truncation:
+        findings.append(
+            {
+                "level": "note",
+                "code": "truncated-structure",
+                "message": "Possible truncation detected: " + "; ".join(truncation)
+                + ". Content past the cut could not be verified.",
+            }
+        )
+    if structural:
         findings.append(
             {
                 "level": "note",
                 "code": "structural-note",
-                "message": "Structural notes: " + "; ".join(sorted(set(flags))),
+                "message": "Structural notes: " + "; ".join(structural),
             }
         )
     if kind == "eml":
@@ -1427,11 +1648,13 @@ def analyze_bytes(data: bytes, filename: str = "") -> dict[str, Any]:
         "imports": imports,
         "hardening": hardening,
         "findings": findings,
+        "truncation": truncation,
         "text": document,
         "limitations": [
             "Static, read-only inspection only; no execution, emulation or sandbox detonation.",
             "Archive members are listed, never extracted to disk.",
             "Parsers cover bounded headers and central directories; malformed files can hide fields.",
+            "Truncation notes are structural observations; a complete-looking file is not proof of intact contents.",
             "Embedded indicators are syntactic string matches, not reputation or attribution.",
             "Hashes identify these exact bytes and do not establish safety or provenance.",
             "TLSH and ssdeep measure byte-level resemblance; a close digest is not shared authorship or intent.",
@@ -1714,3 +1937,32 @@ def similar_file_analyses(database: str, analysis_id: str, *, limit: int = 20) -
         "thresholds": {"tlsh_max_distance": TLSH_CLOSE_DISTANCE, "ssdeep_min_score": 1, "phash_max_distance": PHASH_CLOSE_DISTANCE},
         "note": "Byte-level (TLSH, ssdeep) and visual (pHash) resemblance only; not shared authorship, purpose or verdict.",
     }
+
+
+# ---------------------------------------------------------------------------
+# Acquisition metadata bridge (catalogue G-0005)
+
+
+def analyse_partition_table(data: bytes, *, sector_bytes: int = 512) -> PartitionTable:
+    """Record an MBR/GPT table from bytes already held in memory.
+
+    The table is read before any filesystem is interpreted. This is an
+    additive helper: no device or evidence path is opened, no command is run,
+    and the existing analysis functions keep their behaviour. Paths, text and
+    oversized buffers are rejected before the acquisition parser is called.
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise ValidationError(
+            "partition table data must be bytes, not a path, text or other object"
+        )
+    if len(data) > MAX_TABLE_BYTES:
+        raise ValidationError(
+            f"partition table data exceeds the {MAX_TABLE_BYTES // (1024 * 1024)} MiB "
+            f"limit: {len(data)} bytes supplied, maximum {MAX_TABLE_BYTES} bytes"
+        )
+    try:
+        return parse_partition_table(data, sector_bytes=sector_bytes)
+    except ValidationError as exc:
+        # Keep the acquisition diagnosis, but make it clear which caller
+        # supplied the bytes; never echo a path or an evidence identifier.
+        raise ValidationError(f"partition table: {_brief_error(exc)}") from exc

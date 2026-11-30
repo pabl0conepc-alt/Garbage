@@ -1,0 +1,243 @@
+/* GARBAGE — camada responsiva suplementar
+   ---------------------------------------------------------------------------
+   Complementa web/style.css com contenção de largura, breakpoints explícitos,
+   áreas seguras e rolagem horizontal de tabelas em telas pequenas.
+
+   Uso: carregar DEPOIS de style.css e a11y.css e registrar o arquivo em
+   garbage_intel.api._STATIC_FILES ("responsive.css": "text/css; charset=utf-8").
+   A integração é feita pelo responsável pela fusão: esta folha foi criada
+   isoladamente para não disputar index.html com as outras frentes.
+
+   Nenhuma cor é inventada aqui: tudo vem dos tokens de style.css, inclusive
+   nos temas "contrast". A navegação (rail/drawer, body.nav-open, abas de área)
+   mantém o comportamento e a aparência originais. Sem CDN e sem JavaScript. */
+
+:root {
+  /* Areas seguras uma vez, com fallback para navegadores sem notch. */
+  --rs-safe-top: env(safe-area-inset-top, 0px);
+  --rs-safe-right: env(safe-area-inset-right, 0px);
+  --rs-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --rs-safe-left: env(safe-area-inset-left, 0px);
+
+  /* Medidas fluidas: o miolo acompanha a viewport antes dos breakpoints. */
+  --rs-gutter: clamp(12px, 3.2vw, 28px);
+  --rs-title: clamp(24px, 6vw, 32px);
+  --rs-table-min: 540px;
+}
+
+@media screen {
+  /* Evita o zoom automático do iOS e mantém cada região dentro da viewport. */
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  .app-shell,
+  .main-shell,
+  .view-root,
+  .area-tabs-host,
+  .panel,
+  .panel-body,
+  .toolbar,
+  .metric-grid,
+  .form-grid,
+  .table-scroll,
+  .table-wrap {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  img,
+  svg,
+  video {
+    max-width: 100%;
+  }
+
+  /* Hashes, caminhos e rótulos longos quebram sem empurrar a página. */
+  :is(code, .mono, .hash, .cell-stack small, .tool-result-code) {
+    overflow-wrap: anywhere;
+  }
+
+  /* Toda tabela passa a rolar no próprio contêiner. .table-wrap era usado
+     pelo Sniper sem regra de rolagem; os demais já tinham overflow-x. */
+  .table-scroll,
+  .table-wrap,
+  .attack-scroll,
+  .graph-timeline {
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+
+  .table-scroll > table,
+  .table-wrap > table {
+    width: 100%;
+    max-width: none;
+  }
+
+  /* Abas também são regiões de rolagem: o gesto não deve balancear a página. */
+  .area-tabs,
+  .tabs {
+    overscroll-behavior-inline: contain;
+    -webkit-overflow-scrolling: touch;
+    scroll-padding-inline: var(--rs-gutter);
+  }
+}
+
+/* Tablet: o miolo ganha margem fluida antes de virar celular. */
+@media screen and (max-width: 1080px) {
+  .view-root {
+    padding-inline: var(--rs-gutter);
+  }
+
+  .area-tabs-host {
+    padding-inline: var(--rs-gutter);
+  }
+}
+
+/* Celular: mesmo limite de 760px usado pelo rail/drawer existente.
+   Apenas posições e espaçamentos são ajustados; transform, visibilidade e
+   o estado body.nav-open continuam sob responsabilidade de style.css. */
+@media screen and (max-width: 760px) {
+  .view-root {
+    padding-top: max(72px, calc(var(--rs-safe-top) + 60px));
+    padding-right: max(18px, var(--rs-safe-right));
+    padding-bottom: max(56px, calc(var(--rs-safe-bottom) + 32px));
+    padding-left: max(18px, var(--rs-safe-left));
+  }
+
+  .view-root[data-view="board"],
+  .view-root[data-view="graph"] {
+    padding-top: max(68px, calc(var(--rs-safe-top) + 56px));
+    padding-right: max(10px, var(--rs-safe-right));
+    padding-left: max(10px, var(--rs-safe-left));
+  }
+
+  .area-tabs-host {
+    padding-top: max(70px, calc(var(--rs-safe-top) + 58px));
+    padding-right: max(18px, var(--rs-safe-right));
+    padding-left: max(18px, var(--rs-safe-left));
+  }
+
+  .area-tabs-host[data-view="board"],
+  .area-tabs-host[data-view="graph"] {
+    padding-right: max(10px, var(--rs-safe-right));
+    padding-left: max(10px, var(--rs-safe-left));
+  }
+
+  .rail {
+    top: max(10px, var(--rs-safe-top));
+    bottom: max(10px, var(--rs-safe-bottom));
+    left: max(10px, var(--rs-safe-left));
+    padding-bottom: calc(12px + var(--rs-safe-bottom));
+  }
+
+  .rail .display-menu {
+    right: max(10px, var(--rs-safe-right));
+    bottom: calc(10px + var(--rs-safe-bottom));
+    left: max(10px, var(--rs-safe-left));
+  }
+
+  .mobile-nav-toggle {
+    top: max(12px, var(--rs-safe-top));
+    left: max(12px, var(--rs-safe-left));
+  }
+
+  .skip-link {
+    top: max(8px, var(--rs-safe-top));
+  }
+
+  .toast {
+    right: max(10px, var(--rs-safe-right));
+    bottom: calc(10px + var(--rs-safe-bottom));
+    left: max(10px, var(--rs-safe-left));
+  }
+
+  .command-dialog {
+    /* Mantém os 84dvh de style.css: só desloca o diálogo abaixo do notch. */
+    margin-top: max(5vh, calc(var(--rs-safe-top) + 8px));
+  }
+
+  .page-heading h1 {
+    font-size: var(--rs-title);
+  }
+
+  .page-heading,
+  .panel-heading,
+  .toolbar,
+  .page-actions,
+  .panel-actions {
+    flex-wrap: wrap;
+  }
+
+  /* Colunas auto-ajustáveis, sem contar com uma quantidade fixa de colunas
+     por largura: funciona de 320px a 760px com o mesmo conjunto de regras. */
+  .metric-grid,
+  .metric-grid.compact-metrics {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  }
+
+  /* Largura mínima igual à de style.css: garante que as colunas não se
+     esmaguem e que o scroll aconteça dentro de .table-scroll/.table-wrap. */
+  .data-table {
+    min-width: var(--rs-table-min);
+  }
+
+  .table-scroll,
+  .table-wrap {
+    scroll-padding-inline: 4px;
+  }
+}
+
+/* Celulares estreitos: menos colunas e botões com área de toque maior. */
+@media screen and (max-width: 480px) {
+  .page-actions .button,
+  .panel-actions .button {
+    flex: 1 1 auto;
+  }
+
+  .data-table th,
+  .data-table td {
+    padding-inline: 8px;
+  }
+}
+
+@media screen and (max-width: 380px) {
+  .metric-grid,
+  .metric-grid.compact-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Paisagem baixa (teclado aberto ou telefone deitado): apenas vertical. */
+@media screen and (max-height: 500px) and (orientation: landscape) {
+  .view-root {
+    padding-top: max(12px, var(--rs-safe-top));
+    padding-bottom: max(24px, var(--rs-safe-bottom));
+  }
+
+  .area-tabs-host {
+    padding-top: max(8px, var(--rs-safe-top));
+  }
+
+  .page-heading {
+    margin-bottom: 14px;
+  }
+}
+
+/* Impressão nunca deve herdar a rolagem ou a largura mínima das telas. */
+@media print {
+  .table-scroll,
+  .table-wrap,
+  .attack-scroll,
+  .graph-timeline {
+    overflow: visible !important;
+  }
+
+  .data-table {
+    min-width: 0 !important;
+  }
+}

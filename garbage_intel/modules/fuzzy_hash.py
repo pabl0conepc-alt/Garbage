@@ -5,11 +5,32 @@ Chen, "TLSH - A Locality Sensitive Hash", 2013; Kornblum, "Identifying almost
 identical files using context triggered piecewise hashing", 2006). Output is
 byte-for-byte compatible with py-tlsh 4.x/5.x (``T1`` digests, 128 buckets,
 1-byte checksum) and ssdeep 2.14; the test suite checks recorded reference
-digests. The C engine in ``native/c/garbage_fuzzy.c`` mirrors this module and
-is used when built.
+digests.
+
+Python is the reference implementation. The optional C engine in
+``native/c/garbage_fuzzy.c`` mirrors it and is an accelerator, not a second
+algorithm: recorded digests and scores are checked against both. The library
+is only loaded from ``GARBAGE_NATIVE_DIR`` or ``native/build``, never from a
+user-supplied file path, and is ignored on ABI mismatch or missing symbols.
+
+``similarity_digests`` picks the engine as follows:
+
+* native library available and input within ``MAX_INPUT_BYTES`` -> C engine;
+  the result reports ``engine="c-native"``;
+* native unavailable/failed and input within ``PYTHON_FALLBACK_LIMIT`` ->
+  pure-Python reference; ``engine="python-fallback"``;
+* native unavailable and input above ``PYTHON_FALLBACK_LIMIT`` -> no digests,
+  ``engine="unavailable"``, ``reason="native-engine-required"`` (the Python
+  fallback takes about two seconds per MiB and is not used on large inputs);
+* input above ``MAX_INPUT_BYTES`` -> no digests, ``engine="unavailable"``,
+  ``reason="input-too-large"`` (no engine is run).
+
+``tlsh_compare``/``ssdeep_score`` use the native compare function when it
+accepts the digests and otherwise the Python one. Digest strings longer than
+``MAX_DIGEST_CHARS`` and malformed digests are rejected before any engine runs.
 
 A similar digest means the bytes share structure. It does not mean the files
-share an author, purpose or verdict.
+share an author, purpose or verdict. No person, face or identity is recognized.
 """
 
 from __future__ import annotations
@@ -18,6 +39,31 @@ import math
 import re
 from collections import Counter
 from typing import Any
+
+# Hard ceiling for either engine; native work stays linear but unbounded input
+# must not be able to stall a request. The Python fallback has a much lower
+# separate ceiling because it is roughly 2000x slower than the C engine.
+MAX_INPUT_BYTES = 64 * 1024 * 1024
+PYTHON_FALLBACK_LIMIT = 1024 * 1024
+MAX_DIGEST_CHARS = 256
+
+
+def _checked_data(data: bytes | bytearray | memoryview) -> bytes:
+    """Normalize bytes-like input and enforce the hard input ceiling."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError("data must be bytes-like")
+    if len(data) > MAX_INPUT_BYTES:
+        raise ValueError(f"input exceeds {MAX_INPUT_BYTES} bytes")
+    return bytes(data)
+
+
+def _checked_digest(value: str, label: str) -> str:
+    """Reject oversized or non-text digests before handing them to an engine."""
+    if not isinstance(value, str):
+        raise ValueError(f"{label} digest must be a string")
+    if len(value) > MAX_DIGEST_CHARS:
+        raise ValueError(f"{label} digest is too long")
+    return value
 
 # ---------------------------------------------------------------------------
 # TLSH
@@ -70,8 +116,13 @@ def _swap(value: int) -> int:
 
 
 def python_tlsh(data: bytes) -> str | None:
-    """Return the TLSH digest, or None when the input is too short or too
-    uniform (fewer than half of the buckets used), like ``TNULL``."""
+    """Reference TLSH digest, or None when the input is too short or too
+    uniform (fewer than half of the buckets used), like ``TNULL``.
+
+    Raises ``ValueError`` above ``MAX_INPUT_BYTES``; callers that prefer a
+    result over an exception should use ``similarity_digests``.
+    """
+    data = _checked_data(data)
     length = len(data)
     if length < TLSH_MIN_LENGTH:
         return None
@@ -131,9 +182,12 @@ def _mod_diff(left: int, right: int, size: int) -> int:
 
 def tlsh_distance(left: str, right: str) -> int:
     """TLSH distance including the length component; 0 means identical
-    digests and values under roughly 50 usually indicate close variants."""
-    checksum_a, length_a, q1_a, q2_a, body_a = _tlsh_parts(left)
-    checksum_b, length_b, q1_b, q2_b, body_b = _tlsh_parts(right)
+    digests and values under roughly 50 usually indicate close variants.
+
+    Raises ``ValueError`` for malformed or oversized digests.
+    """
+    checksum_a, length_a, q1_a, q2_a, body_a = _tlsh_parts(_checked_digest(left, "left"))
+    checksum_b, length_b, q1_b, q2_b, body_b = _tlsh_parts(_checked_digest(right, "right"))
     distance = 0
     length_diff = _mod_diff(length_a, length_b, 256)
     distance += length_diff if length_diff <= 1 else length_diff * 12
@@ -208,6 +262,8 @@ def _block_digests(data: bytes, block_size: int) -> tuple[str, str, int]:
 
 
 def python_ssdeep(data: bytes) -> str:
+    """Reference ssdeep digest; rejects inputs above ``MAX_INPUT_BYTES``."""
+    data = _checked_data(data)
     block_size = MIN_BLOCKSIZE
     while block_size * SPAMSUM_LENGTH < len(data):
         block_size *= 2
@@ -224,7 +280,8 @@ _REPEATS = re.compile(r"(.)\1{3,}")
 
 
 def _ssdeep_parts(digest: str) -> tuple[int, str, str]:
-    match = _SSDEEP_PATTERN.match(digest or "") if isinstance(digest, str) else None
+    digest = _checked_digest(digest, "ssdeep")
+    match = _SSDEEP_PATTERN.match(digest)
     if not match:
         raise ValueError("not an ssdeep digest")
     collapse = lambda part: _REPEATS.sub(lambda found: found.group(1) * 3, part)
@@ -275,26 +332,36 @@ def ssdeep_compare(left: str, right: str) -> int:
 # ---------------------------------------------------------------------------
 
 
-PYTHON_FALLBACK_LIMIT = 1024 * 1024
-
-
 def similarity_digests(data: bytes) -> dict[str, Any]:
     """Both digests, preferring the C engine. ``engine`` names what ran.
 
-    The pure-Python fallback takes about two seconds per MiB, so above
-    ``PYTHON_FALLBACK_LIMIT`` it reports the digests as unavailable instead of
-    stalling the request."""
+    See the module docstring for the four native/Python/unavailable paths and
+    the two independent size ceilings. This function never raises on size;
+    direct calls to ``python_tlsh``/``python_ssdeep`` do.
+    """
     from .. import native
 
-    native_result = native.fuzzy_digests(data)
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError("data must be bytes-like")
+    if len(data) > MAX_INPUT_BYTES:
+        return {"tlsh": None, "ssdeep": None, "engine": "unavailable", "reason": "input-too-large"}
+    payload = bytes(data)
+    try:
+        native_result = native.fuzzy_digests(payload)
+    except (OSError, ValueError, UnicodeError):
+        native_result = None  # a broken native engine must not break the analysis
     if native_result is not None:
         return native_result
-    if len(data) > PYTHON_FALLBACK_LIMIT:
+    native.fallback_notice("c_similarity_digests")
+    if len(payload) > PYTHON_FALLBACK_LIMIT:
         return {"tlsh": None, "ssdeep": None, "engine": "unavailable", "reason": "native-engine-required"}
-    return {"tlsh": python_tlsh(data), "ssdeep": python_ssdeep(data), "engine": "python-fallback"}
+    return {"tlsh": python_tlsh(payload), "ssdeep": python_ssdeep(payload), "engine": "python-fallback"}
 
 
 def tlsh_compare(left: str, right: str) -> int:
+    """Native TLSH distance when available, Python reference otherwise."""
+    left = _checked_digest(left, "left")
+    right = _checked_digest(right, "right")
     from .. import native
 
     value = native.fuzzy_compare("tlsh", left, right)
@@ -302,6 +369,9 @@ def tlsh_compare(left: str, right: str) -> int:
 
 
 def ssdeep_score(left: str, right: str) -> int:
+    """Native ssdeep score when available, Python reference otherwise."""
+    left = _checked_digest(left, "left")
+    right = _checked_digest(right, "right")
     from .. import native
 
     value = native.fuzzy_compare("ssdeep", left, right)

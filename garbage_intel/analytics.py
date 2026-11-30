@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .db import _connection
+from .entities import graph_payload
 from .errors import NotFoundError, ValidationError
 
 PERIODS = (7, 30, 90, 365)
@@ -18,6 +19,31 @@ PERIODS = (7, 30, 90, 365)
 
 def _days(created_from: datetime, days: int) -> list[str]:
     return [(created_from + timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(days)]
+
+
+def graph_summary(database: str, *, investigation_id: str | None = None) -> dict[str, Any]:
+    """Bounded graph facts for the same scope as the analytics totals.
+
+    Totals above are uncapped SQL counts, while the rendered graph is capped at
+    ``GRAPH_MAX_NODES``/``GRAPH_MAX_EDGES``. Both numbers come from the same
+    scoped payload, and ``truncated`` says when the cap changed what is shown.
+    Centrality is skipped here: it is only needed by the graph view itself.
+    """
+    payload = graph_payload(database, investigation_id=investigation_id, compute_analytics=False)
+    metrics = payload["metrics"]
+    return {
+        "engine": metrics["engine"],
+        "nodes": metrics["nodes"],
+        "edges": metrics["edges"],
+        "components": metrics["components"],
+        "isolates": metrics["isolates"],
+        "self_loops": metrics["self_loops"],
+        "reciprocal_edges": metrics["reciprocal_edges"],
+        "degree_sum": metrics["degree_sum"],
+        "max_degree": metrics["max_degree"],
+        "density": round(metrics["density"], 6),
+        "truncated": metrics["truncated"] or payload["truncated"],
+    }
 
 
 def workspace_analytics(database: str, *, investigation_id: str | None = None, days: int = 30) -> dict[str, Any]:
@@ -130,6 +156,7 @@ def workspace_analytics(database: str, *, investigation_id: str | None = None, d
         "days": days,
         "since": labels[0],
         "totals": totals,
+        "graph": graph_summary(database, investigation_id=case),
         "activity": {
             "days": labels,
             "series": [{"key": action, "values": [by_day.get((day, action), 0) for day in labels]} for action in actions],

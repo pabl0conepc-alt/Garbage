@@ -1,0 +1,331 @@
+/* G-1134 — folha de estilos autônoma para impressão do caderno de análise.
+   Sem fontes, imagens, scripts ou CDN: tudo é CSS local e em preto e branco.
+   Deve ser carregada DEPOIS de /style.css (ver docs/UI_PRINT.md). Toda a folha
+   é inerte em tela: só produz efeito na mídia print. */
+
+@page {
+  size: A4 portrait;
+  margin: 18mm 15mm 16mm;
+}
+
+/* Cabeçalho/rodapé repetidos onde o navegador oferece margin boxes.
+   Texto estático: caso e data vêm do cabeçalho gerado abaixo. */
+@page {
+  @top-left {
+    content: "GARBAGE · Caderno de análise";
+    color: #000;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 8pt;
+  }
+  @bottom-right {
+    content: counter(page) " / " counter(pages);
+    color: #000;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 8pt;
+  }
+}
+
+@media print {
+  /* ---- Papel e variáveis da estação --------------------------------- */
+  :root[data-theme],
+  :root:not([data-theme]) {
+    color-scheme: light;
+
+    --background: #fff;
+    --background-secondary: #fff;
+    --surface: #fff;
+    --surface-secondary: #fff;
+    --surface-tertiary: #fff;
+    --panel: #fff;
+    --panel-raised: #fff;
+    --text: #000;
+    --text-primary: #000;
+    --text-secondary: #1a1a1a;
+    --text-muted: #333;
+    --soft: #1a1a1a;
+    --faint: #333;
+    --icon-primary: #000;
+    --icon-secondary: #333;
+    --accent: #000;
+    --accent-hover: #000;
+    --accent-contrast: #fff;
+    --border: #000;
+    --border-strong: #000;
+    --border-subtle: #666;
+    --divider: #999;
+    --viz-grid: #bbb;
+    --viz-axis: #000;
+    --viz-1: #000;
+    --viz-2: #444;
+    --viz-3: #777;
+    --viz-4: #aaa;
+  }
+
+  html,
+  body {
+    width: auto !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #fff !important;
+    color: #000 !important;
+    font: 10pt/1.42 Georgia, "Times New Roman", serif;
+  }
+
+  body {
+    orphans: 3;
+    widows: 3;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    animation: none !important;
+    transition: none !important;
+    -webkit-print-color-adjust: economy;
+    print-color-adjust: economy;
+  }
+
+  /* Remove o brilho decorativo do tema antes de gerar o cabeçalho. */
+  body::before,
+  body::after {
+    content: none !important;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    color: #000 !important;
+    font-family: Arial, Helvetica, sans-serif;
+    font-weight: 700;
+  }
+
+  h1 { font-size: 16pt; line-height: 1.2; }
+  h2 { font-size: 12.5pt; line-height: 1.25; margin-top: 6mm; }
+  h3 { font-size: 10.5pt; line-height: 1.3; margin-top: 4mm; }
+  p, ul, ol { orphans: 3; widows: 3; }
+
+  a {
+    color: #000 !important;
+    text-decoration: underline;
+  }
+
+  /* URLs ficam legíveis quando o destino não é inferido pelo papel. */
+  a[href^="http://"]::after,
+  a[href^="https://"]::after {
+    content: " (" attr(href) ")";
+    font-size: 8pt;
+    font-weight: normal;
+  }
+
+  img,
+  svg {
+    max-width: 100%;
+    filter: grayscale(100%);
+  }
+
+  pre, code, .hash, .mono {
+    color: #000 !important;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 8.5pt;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* ---- Esconde a interface (não é conteúdo do caderno) -------------- */
+  .skip-link,
+  .sidebar, .rail, .rail-button, .sidebar-head, .sidebar-bottom,
+  .nav-groups, .nav-bottom, .nav-link, .nav-backdrop,
+  .area-tabs-host, .area-tabs, .area-tab, .mobile-nav-toggle,
+  .toast, #status, .loading-bar, #loading-state, .tooltip, #tooltip,
+  .display-wrap, .display-menu, .notify-wrap, .notify-count,
+  .command-dialog, dialog, .app-dialog,
+  .assistant-fab, .assistant-panel, .a11y-panel,
+  .panel-actions, .panel-heading-side, .dossier-actions, .dossier-copy,
+  .report-actions, #print-button, .graph-controls, .graph-menu,
+  .graph-dock-actions, .graph-detail-actions, .board-toolbar,
+  .attack-toolbar, .query-panel, .toolbar, .hv-toolbar,
+  button, .button, select, [role="button"], [aria-hidden="true"], [hidden] {
+    display: none !important;
+  }
+
+  /* A aplicação inteira vira um fluxo contínuo de papel. */
+  .app-shell,
+  .main-shell,
+  .view-root,
+  .report-main {
+    display: block !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  .panel,
+  .metric-card,
+  .stat-strip,
+  .case-objective,
+  .dossier-head,
+  .dossier-block,
+  .dossier-raw,
+  .dossier-sources,
+  .query-field {
+    background: #fff !important;
+    color: #000 !important;
+    border-color: #000 !important;
+  }
+
+  /* ---- Cabeçalho com caso e data ----------------------------------- */
+  .report-main > header,
+  .page-heading,
+  .case-header,
+  .print-header,
+  .dossier-head {
+    margin: 0 0 5mm !important;
+    padding: 0 0 3mm !important;
+    border: 0 !important;
+    border-bottom: 1.5pt solid #000 !important;
+    background: #fff !important;
+    color: #000 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .report-main > header h1,
+  .page-heading h1 { margin: 0 0 2mm; }
+
+  body[data-print-case]::before,
+  body[data-print-date]:not([data-print-case])::before {
+    content: "CADERNO DE ANÁLISE · " attr(data-print-case) !important;
+    position: static !important;
+    inset: auto !important;
+    z-index: auto !important;
+    display: block;
+    width: 100%;
+    margin: 0 0 5mm;
+    padding: 0 0 3mm;
+    border-bottom: 1.5pt solid #000;
+    background: #fff !important;
+    color: #000;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 9pt;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  body[data-print-date]:not([data-print-case])::before {
+    content: "CADERNO DE ANÁLISE · " attr(data-print-date) !important;
+  }
+
+  body[data-print-case][data-print-date]::before {
+    content: "CADERNO DE ANÁLISE · " attr(data-print-case) " · " attr(data-print-date) !important;
+  }
+
+  /* ---- Quebras de página ------------------------------------------- */
+  h1, h2, h3, h4,
+  .panel-heading, .page-heading, .record-heading,
+  .subsection-heading, .result-heading, .timeline-heading {
+    break-after: avoid;
+    page-break-after: avoid;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Painéis longos podem fragmentar; tabelas e blocos curtos, não. */
+  .panel, .view-root, .report-main { break-inside: auto; }
+
+  .metric-card,
+  .stat-strip,
+  .case-objective,
+  .dossier-block,
+  .dossier-note,
+  figure, blockquote, pre,
+  .print-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Quebras explícitas, opt-in: <section class="print-break">… */
+  .print-break,
+  [data-print-break] {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  /* ---- Tabelas sem corte de linha ---------------------------------- */
+  .table-scroll,
+  .table-wrap {
+    display: block !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  table {
+    width: 100% !important;
+    max-width: 100% !important;
+    border-collapse: collapse !important;
+    table-layout: auto;
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  thead { display: table-header-group; }
+  tfoot { display: table-footer-group; }
+
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  th, td {
+    border: 1px solid #000 !important;
+    padding: 1.5mm 2mm !important;
+    background: #fff !important;
+    color: #000 !important;
+    font-size: 8.5pt;
+    line-height: 1.3;
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+    word-break: normal;
+  }
+
+  thead th {
+    border-bottom: 1.5pt solid #000 !important;
+    font-family: Arial, Helvetica, sans-serif;
+    font-weight: 700;
+  }
+
+  .data-table th,
+  .data-table td { position: static !important; }
+
+  caption {
+    caption-side: top;
+    padding-bottom: 1.5mm;
+    color: #000 !important;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 8.5pt;
+    font-weight: 700;
+    text-align: left;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  /* ---- Gráficos e mapas em escala de cinza legível ------------------ */
+  .graph-card { fill: #fff !important; stroke: #000 !important; }
+  .graph-node .graph-node-glyph { stroke: #000 !important; }
+  .graph-card-name, .graph-card-kind, .graph-card-line,
+  .graph-edge-label, .chart-axis-text { fill: #000 !important; }
+  .graph-edge, .graph-node-circle, .graph-card-rule,
+  .chart-grid, .chart-baseline, .chart-crosshair { stroke: #333 !important; }
+  .geo-ocean, .geo-land { fill: #fff !important; stroke: #000 !important; }
+  .geo-graticule, .geo-borders { stroke: #999 !important; }
+}

@@ -23,7 +23,12 @@ pub const BITSQUATTING: u8 = 9;
 pub const ADDITION: u8 = 10;
 pub const SUBDOMAIN: u8 = 11;
 
-const MAX_LABEL: usize = 63;
+/// Longest DNS label the generator accepts. Matches `native.py` and the
+/// Python reference (`_valid`).
+pub const MAX_LABEL_BYTES: usize = 63;
+/// Returned by the C entry point when the bytes are not a valid DNS label.
+/// The caller should use the Python reference instead of an empty result.
+pub const STATUS_INVALID_LABEL: i32 = -3;
 const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 const VOWELS: &[u8] = b"aeiou";
 const KEYBOARD: [&[u8]; 4] = [b"1234567890", b"qwertyuiop", b"asdfghjkl", b"zxcvbnm"];
@@ -61,7 +66,7 @@ fn neighbours(key: u8) -> Vec<u8> {
 
 fn valid(label: &[u8]) -> bool {
     !label.is_empty()
-        && label.len() <= MAX_LABEL
+        && label.len() <= MAX_LABEL_BYTES
         && label[0] != b'-'
         && label[label.len() - 1] != b'-'
         && label.iter().all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -75,12 +80,22 @@ fn splice(label: &[u8], start: usize, end: usize, middle: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Lowercase an ASCII label and validate it as a DNS label. Non-ASCII bytes
+/// are rejected here as well as in `valid`, so a malformed input is never
+/// silently folded into a different, plausible label.
+fn normalized(label: &[u8]) -> Option<Vec<u8>> {
+    if label.iter().any(|byte| !byte.is_ascii()) {
+        return None;
+    }
+    let value: Vec<u8> = label.iter().map(|byte| byte.to_ascii_lowercase()).collect();
+    valid(&value).then_some(value)
+}
+
 /// Candidates as (kind, spelling), sorted and without the original.
 pub fn generate(label: &[u8]) -> Vec<(u8, Vec<u8>)> {
-    let label: Vec<u8> = label.iter().map(|byte| byte.to_ascii_lowercase()).collect();
-    if !valid(&label) {
+    let Some(label) = normalized(label) else {
         return Vec::new();
-    }
+    };
     let mut out: BTreeSet<(u8, Vec<u8>)> = BTreeSet::new();
     let mut add = |kind: u8, candidate: Vec<u8>| {
         if candidate != label && (kind == SUBDOMAIN || valid(&candidate)) {
@@ -136,8 +151,11 @@ pub fn generate(label: &[u8]) -> Vec<(u8, Vec<u8>)> {
 }
 
 /// C ABI: writes "kind<TAB>candidate<LF>" records to `out`; `written`
-/// receives the bytes needed. Returns 0, -1 for invalid arguments and -2
-/// when `capacity` is too small.
+/// receives the bytes needed. Returns 0, -1 for invalid arguments, -2 when
+/// `capacity` is too small (nothing is written, so the caller can retry) and
+/// [`STATUS_INVALID_LABEL`] when the bytes are not a DNS letter-digit-hyphen
+/// label. Both negative results mean the caller should use the Python
+/// reference for this input.
 #[no_mangle]
 pub extern "C" fn gi_typosquat(
     label: *const u8,
@@ -146,11 +164,21 @@ pub extern "C" fn gi_typosquat(
     capacity: usize,
     written: *mut usize,
 ) -> i32 {
-    if label.is_null() || written.is_null() || length == 0 || length > MAX_LABEL || (out.is_null() && capacity > 0) {
+    if label.is_null()
+        || written.is_null()
+        || length == 0
+        || length > MAX_LABEL_BYTES
+        || (out.is_null() && capacity > 0)
+    {
         return -1;
     }
     // SAFETY: the caller provides `length` readable bytes for this call.
     let input = unsafe { slice::from_raw_parts(label, length) };
+    if normalized(input).is_none() {
+        // SAFETY: `written` is non-null per the check above.
+        unsafe { *written = 0 };
+        return STATUS_INVALID_LABEL;
+    }
     let mut buffer = Vec::new();
     for (kind, candidate) in generate(input) {
         buffer.extend_from_slice(kind.to_string().as_bytes());
@@ -198,5 +226,56 @@ mod tests {
         assert!(generate(b"").is_empty());
         assert!(generate(b"-bad").is_empty());
         assert!(generate(b"has.dot").is_empty());
+    }
+
+    #[test]
+    fn enforces_label_size_and_reports_malformed_input() {
+        let too_long = vec![b'a'; MAX_LABEL_BYTES + 1];
+        assert!(generate(&too_long).is_empty());
+        assert!(generate(b"caf\xc3\xa9").is_empty());
+        assert!(!generate(&vec![b'a'; MAX_LABEL_BYTES]).is_empty());
+
+        let mut out = [0u8; 16];
+        let mut written = usize::MAX;
+        assert_eq!(
+            gi_typosquat(b"-bad".as_ptr(), 4, out.as_mut_ptr(), out.len(), &mut written),
+            STATUS_INVALID_LABEL,
+        );
+        assert_eq!(written, 0);
+        assert_eq!(
+            gi_typosquat(b"caf\xc3\xa9".as_ptr(), 5, out.as_mut_ptr(), out.len(), &mut written),
+            STATUS_INVALID_LABEL,
+        );
+        assert_eq!(
+            gi_typosquat(too_long.as_ptr(), too_long.len(), out.as_mut_ptr(), out.len(), &mut written),
+            -1,
+        );
+        assert_eq!(
+            gi_typosquat(core::ptr::null(), 1, out.as_mut_ptr(), out.len(), &mut written),
+            -1,
+        );
+        assert_eq!(
+            gi_typosquat(b"google".as_ptr(), 6, out.as_mut_ptr(), out.len(), core::ptr::null_mut()),
+            -1,
+        );
+    }
+
+    #[test]
+    fn small_capacity_is_reported_without_writing() {
+        let mut out = [0x5Au8; 16];
+        let mut written = 0usize;
+        assert_eq!(
+            gi_typosquat(b"google".as_ptr(), 6, out.as_mut_ptr(), 0, &mut written),
+            -2,
+        );
+        assert!(written > 0);
+        assert!(out.iter().all(|&byte| byte == 0x5A));
+        // A null buffer with no capacity is a size query: it reports the
+        // needed size and never dereferences the pointer.
+        assert_eq!(
+            gi_typosquat(b"google".as_ptr(), 6, core::ptr::null_mut(), 0, &mut written),
+            -2,
+        );
+        assert!(written > 0);
     }
 }

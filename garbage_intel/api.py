@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import re
 import sqlite3
 import sys
+import tempfile
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -55,9 +57,11 @@ from .cti_export import build_ioc_csv, build_misp, build_stix
 from .modules import actors, attack, email_analysis, live_check
 from .geoint import geo_points
 from .net import NetworkError
+from .redaction import mask_secrets, sanitize_log
 from .modules import sigma, taxii
 from . import assistant, cases, cti_platforms, custody, monitoring, plugins
 from .report_sections import parse_sections
+from .validation import parse_integer, require_string
 from .graph_io import import_graph
 from .graph_add import add_to_graph
 from .auto_pivot import expand as auto_pivot
@@ -78,7 +82,8 @@ from .intel import (
     recover_interrupted_runs,
     run_query,
 )
-from . import ai_agent, compare, geoint, preservation
+from . import ai_agent, compare, deletion_audit, geoint, preservation, schema_audit
+from .parser_cache import CacheKey, ParserCache
 from .modules.cisa_kev import CisaKevError, list_cached, refresh_cisa_kev
 from .modules.file_intel import (
     MAX_FILE_BYTES,
@@ -99,6 +104,7 @@ from .modules.yara_rules import (
 from .reporting import (
     render_csv_report,
     render_html_report,
+    render_json_report,
     render_markdown_report,
 )
 from .sources import (
@@ -142,7 +148,23 @@ from .workspace import (
 
 MAX_BODY_BYTES = 1024 * 1024
 MAX_FILE_BODY_BYTES = 6 * 1024 * 1024
+# Limites aplicados antes de qualquer listagem chegar ao banco de dados.
+MAX_LIST_LIMIT = 1000
+MAX_LIST_OFFSET = 1_000_000
+MAX_QUERY_TEXT_CHARS = 4096
+_ERROR_CODES = {
+    400: "VALIDATION_ERROR",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    409: "CONFLICT",
+    413: "PAYLOAD_TOO_LARGE",
+    415: "UNSUPPORTED_MEDIA_TYPE",
+    429: "RATE_LIMITED",
+    500: "INTERNAL_ERROR",
+    502: "UPSTREAM_ERROR",
+}
 _ID_PATTERN = r"([0-9a-fA-F-]{36})"
+_CACHE_ID_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
 _WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 _STATIC_FILES = {
     "index.html": "text/html; charset=utf-8",
@@ -163,8 +185,21 @@ _STATIC_FILES = {
     "views-transforms.js": "text/javascript; charset=utf-8",
     "views-ai.js": "text/javascript; charset=utf-8",
     "views-compare.js": "text/javascript; charset=utf-8",
+    "views-ops.js": "text/javascript; charset=utf-8",
     "graph-tools.js": "text/javascript; charset=utf-8",
     "image-hash.js": "text/javascript; charset=utf-8",
+    "tools.js": "text/javascript; charset=utf-8",
+    "a11y.js": "text/javascript; charset=utf-8",
+    "hexview.js": "text/javascript; charset=utf-8",
+    "i18n.js": "text/javascript; charset=utf-8",
+    "forms.js": "text/javascript; charset=utf-8",
+    "keyboard.js": "text/javascript; charset=utf-8",
+    "views-utilities.js": "text/javascript; charset=utf-8",
+    "views-w3-forensics.js": "text/javascript; charset=utf-8",
+    "views-w3-artifacts.js": "text/javascript; charset=utf-8",
+    "views-w3-infra.js": "text/javascript; charset=utf-8",
+    "views-w3-attack.js": "text/javascript; charset=utf-8",
+    "views-w3-response.js": "text/javascript; charset=utf-8",
     "world.json": "application/json; charset=utf-8",
     "views-geoint.js": "text/javascript; charset=utf-8",
     "views-feeds.js": "text/javascript; charset=utf-8",
@@ -174,6 +209,11 @@ _STATIC_FILES = {
     "board.js": "text/javascript; charset=utf-8",
     "graph.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
+    "a11y.css": "text/css; charset=utf-8",
+    "responsive.css": "text/css; charset=utf-8",
+    "print.css": "text/css; charset=utf-8",
+    # Carregado dinamicamente por web/hexview.js (ensureStyles).
+    "hexview.css": "text/css; charset=utf-8",
     "favicon.svg": "image/svg+xml",
     "waves-light.svg": "image/svg+xml",
     "waves-dark.svg": "image/svg+xml",
@@ -198,23 +238,96 @@ def _query_text(
     values = query.get(key)
     if not values:
         return default
-    return values[0]
+    value = values[0]
+    if len(value) > MAX_QUERY_TEXT_CHARS:
+        raise ValidationError(
+            f"{key} must be at most {MAX_QUERY_TEXT_CHARS} characters"
+        )
+    return value
 
 
 def _query_int(
-    query: dict[str, list[str]], key: str, default: int
+    query: dict[str, list[str]],
+    key: str,
+    default: int,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
 ) -> int:
     raw = _query_text(query, key, "").strip()
     if not raw:
+        # Defaults come from the route itself and are always trusted.
         return default
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise ValidationError(f"{key} must be an integer") from exc
+    if key == "limit":
+        minimum = 1 if minimum is None else minimum
+        maximum = MAX_LIST_LIMIT if maximum is None else min(maximum, MAX_LIST_LIMIT)
+    elif key == "offset":
+        minimum = 0 if minimum is None else minimum
+        maximum = MAX_LIST_OFFSET if maximum is None else min(maximum, MAX_LIST_OFFSET)
+    return parse_integer(raw, key, minimum=minimum, maximum=maximum)
 
 
 def _query_bool(query: dict[str, list[str]], key: str) -> bool:
     return _query_text(query, key, "").strip().lower() in {"true", "1", "yes"}
+
+
+def _reject_unknown_fields(
+    payload: dict[str, object],
+    allowed: set[str] | tuple[str, ...] | frozenset[str],
+    label: str = "fields",
+) -> None:
+    """Uniform rejection of unexpected JSON fields on every write route."""
+    unknown = set(payload) - set(allowed)
+    if unknown:
+        raise ValidationError(
+            f"unsupported {label}: {', '.join(sorted(str(name) for name in unknown))}"
+        )
+
+
+def _page_items(payload: object, query: dict[str, list[str]]) -> object:
+    """Aplica ``limit``/``offset`` a listagens que ainda não eram paginadas.
+
+    Sem os parâmetros a resposta permanece idêntica à anterior; com eles,
+    apenas a coleção é recortada (contadores e metadados são preservados).
+    """
+    if not (_query_text(query, "limit", "") or _query_text(query, "offset", "")):
+        return payload
+    limit = _query_int(query, "limit", MAX_LIST_LIMIT)
+    offset = _query_int(query, "offset", 0)
+    if isinstance(payload, list):
+        return payload[offset : offset + limit]
+    if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+        paged = dict(payload)
+        paged["items"] = payload["items"][offset : offset + limit]
+        return paged
+    return payload
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValidationError(f"Request body must not contain {value}")
+
+
+def _diagnostic_payload(report: dict[str, Any]) -> dict[str, Any]:
+    """Remove o caminho do banco local dos relatórios enviados à interface."""
+    return {key: value for key, value in report.items() if key != "database"}
+
+
+def _create_parser_cache(database: str | Path) -> ParserCache:
+    """Cache de parser local ao lado do banco, nunca em um diretório compartilhado."""
+    if str(database) in {"", ":memory:"}:
+        directory = Path(tempfile.gettempdir()) / "garbage-intel-parser-cache-api"
+    else:
+        directory = Path(database).parent / "garbage-intel-parser-cache"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return ParserCache(directory)
+
+
+def _parser_cache_for(handler: "RequestHandler") -> ParserCache:
+    cache = getattr(handler, "parser_cache", None)
+    if cache is None:
+        cache = _create_parser_cache(getattr(handler, "database_path", ":memory:"))
+        handler.parser_cache = cache
+    return cache
 
 
 def _attachment_disposition(filename: str, *, inline: bool = False) -> str:
@@ -229,6 +342,682 @@ def _report_filename(investigation_name: str, suffix: str) -> str:
         or "investigation"
     )
     return f"{slug}-report.{suffix}"
+
+
+# --- W3 consolidated HTTP surface -----------------------------------------
+# Fontes: docs/W4_WIRE_07.md §3 (107 rotas canônicas), docs/W5_VERIFY_12.md
+# §4 (envelope, whitelist, projeção) e os manifestos dos cinco arquivos
+# web/views-w3-*.js das branches w6-ui-01..05 (936 IDs de operação).
+# Toda a configuração abaixo é estática: nenhuma rota aceita nome de módulo,
+# nome de função, caminho, SQL, subprocesso, rede ou bytes de evidência.
+
+_W3_SECTIONS = frozenset(
+    {
+        "ops", "limits", "formats", "fixtures", "compatibility",
+        "validation", "adapters", "status", "checks", "summary", "all",
+    }
+)
+_W3_OP_PATTERN = re.compile(
+    r"\A(\d{2}):([a-z][a-z0-9_-]{0,31}):([A-Za-z][A-Za-z0-9_-]{0,79})\Z"
+)
+# W5 §4.3: nenhuma destas chaves pode atravessar a fronteira HTTP.
+_W3_DENIED_ARGS = frozenset(
+    {
+        "path", "directory", "base_dir", "output_dir", "root", "database",
+        "file", "stream", "reader", "sink", "key", "private_key",
+        "authorized", "sql", "params", "url", "uri", "registry", "endpoint",
+        "executor", "clock", "now", "as_of", "query_text", "predicate_source",
+        "include_raw", "include_script_text", "include_command_text",
+        "include_values", "include_names", "include_empty", "filename",
+        "filepath", "file_path", "folder", "workspace", "hostname", "port",
+        "socket", "connection", "cursor", "command", "shell", "process",
+    }
+)
+_W3_FORCED_FALSE = frozenset(
+    {
+        "include_raw", "include_script_text", "include_command_text",
+        "include_values", "include_names", "include_empty", "authorized",
+    }
+)
+# Entradas aceitas: apenas dados enviados na própria requisição e parâmetros
+# numéricos/rótulos opacos. Nada aqui é resolvido para o filesystem.
+_W3_ALLOWED_ARGS = frozenset(
+    {
+        "text", "text_a", "text_b", "json_text", "config_text", "yara_text",
+        "data", "data_a", "data_b", "content", "content_base64", "bundle",
+        "bundle_base64", "header_b64", "name_b64", "data_b64", "photo_b64",
+        "events", "records", "items", "values", "entries", "checks",
+        "manifest", "dossier", "checklist", "operations", "exercise",
+        "baseline", "rule", "rules", "predicate", "backend", "profile",
+        "source", "source_text", "left", "right", "a", "b", "value",
+        "reference", "label", "name", "package", "service", "host", "channel",
+        "provider", "unit", "version", "event_id", "serial", "kind", "type",
+        "status", "mode", "plugin_id", "section", "seed", "cases", "index",
+        "start", "end", "offset", "limit", "block_size", "image_size",
+        "actual_bytes", "declared_bytes", "internal_bytes", "max_results",
+        "max_items", "max_events", "max_entries", "max_lines", "max_keys",
+        "max_ids", "max_depth", "max_chars", "max_bytes", "min_bytes",
+    }
+)
+_W3_INT_CAPS = {
+    "limit": (1, MAX_LIST_LIMIT),
+    "offset": (0, MAX_LIST_OFFSET),
+    "block_size": (512, 4096),
+    "max_depth": (0, 12),
+    "max_bytes": (0, MAX_FILE_BODY_BYTES),
+    "seed": (0, 4294967295),
+    "image_size": (0, 2**63 - 1),
+    "actual_bytes": (0, 128 * 1024 * 1024),
+    "declared_bytes": (0, 128 * 1024 * 1024),
+    "internal_bytes": (0, 128 * 1024 * 1024),
+}
+_W3_DEFAULT_INT_CAP = (0, 100_000)
+_W3_MAX_TEXT_CHARS = 262_144
+_W3_MAX_STRUCTURE_ITEMS = 2_000
+_W3_MAX_STRING = 240
+_W3_MAX_ITEMS = 120
+_W3_MAX_KEYS = 60
+_W3_MAX_DEPTH = 5
+
+# 107 tuplas estáticas (método, caminho, handler, código da área W3).
+_W3_ROUTE_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("GET", "/api/w3/acquisition/catalog", "api_w3_acquisition_catalog", "01"),
+    ("POST", "/api/w3/acquisition/preflight", "api_w3_acquisition_preflight", "01"),
+    ("POST", "/api/w3/acquisition/inspect", "api_w3_acquisition_inspect", "01"),
+    ("POST", "/api/w3/acquisition/plan", "api_w3_acquisition_plan", "01"),
+    ("POST", "/api/w3/acquisition/verify", "api_w3_acquisition_verify", "01"),
+    ("POST", "/api/w3/acquisition/custody", "api_w3_acquisition_custody", "01"),
+    ("GET", "/api/w3/partitions/catalog", "api_w3_partitions_catalog", "02"),
+    ("POST", "/api/w3/partitions/inspect", "api_w3_partitions_inspect", "02"),
+    ("GET", "/api/w3/windows/catalog", "api_w3_windows_catalog", "03"),
+    ("POST", "/api/w3/windows/events", "api_w3_windows_events", "03"),
+    ("POST", "/api/w3/windows/artifacts", "api_w3_windows_artifacts", "03"),
+    ("POST", "/api/w3/windows/registry", "api_w3_windows_registry", "03"),
+    ("POST", "/api/w3/windows/system", "api_w3_windows_system", "03"),
+    ("POST", "/api/w3/windows/coverage", "api_w3_windows_coverage", "03"),
+    ("GET", "/api/w3/unix/catalog", "api_w3_unix_catalog", "04"),
+    ("POST", "/api/w3/unix/auth", "api_w3_unix_auth", "04"),
+    ("POST", "/api/w3/unix/packages", "api_w3_unix_packages", "04"),
+    ("POST", "/api/w3/unix/services", "api_w3_unix_services", "04"),
+    ("POST", "/api/w3/unix/network", "api_w3_unix_network", "04"),
+    ("POST", "/api/w3/unix/kernel", "api_w3_unix_kernel", "04"),
+    ("GET", "/api/w3/macos/catalog", "api_w3_macos_catalog", "05"),
+    ("POST", "/api/w3/macos/parse", "api_w3_macos_parse", "05"),
+    ("POST", "/api/w3/macos/compare", "api_w3_macos_compare", "05"),
+    ("POST", "/api/w3/macos/inspect-copy", "api_w3_macos_inspect_copy", "05"),
+    ("GET", "/api/w3/browser/catalog", "api_w3_browser_catalog", "06"),
+    ("POST", "/api/w3/browser/parse", "api_w3_browser_parse", "06"),
+    ("POST", "/api/w3/browser/compare", "api_w3_browser_compare", "06"),
+    ("POST", "/api/w3/browser/inspect-copy", "api_w3_browser_inspect_copy", "06"),
+    ("POST", "/api/w3/browser/bundle", "api_w3_browser_bundle", "06"),
+    ("GET", "/api/w3/mobile/catalog", "api_w3_mobile_catalog", "07"),
+    ("POST", "/api/w3/mobile/parse", "api_w3_mobile_parse", "07"),
+    ("POST", "/api/w3/mobile/compare", "api_w3_mobile_compare", "07"),
+    ("POST", "/api/w3/mobile/inspect-copy", "api_w3_mobile_inspect_copy", "07"),
+    ("POST", "/api/w3/mobile/mask", "api_w3_mobile_mask", "07"),
+    ("POST", "/api/w3/documents/classify", "api_w3_documents_classify", "08"),
+    ("POST", "/api/w3/documents/pdf", "api_w3_documents_pdf", "08"),
+    ("POST", "/api/w3/documents/ooxml", "api_w3_documents_ooxml", "08"),
+    ("POST", "/api/w3/documents/odf", "api_w3_documents_odf", "08"),
+    ("GET", "/api/w3/checks/catalog", "api_w3_checks_catalog", "09-12"),
+    ("POST", "/api/w3/cloud/analyze", "api_w3_cloud_analyze", "09"),
+    ("POST", "/api/w3/containers/analyze", "api_w3_containers_analyze", "10"),
+    ("POST", "/api/w3/network/analyze", "api_w3_network_analyze", "11"),
+    ("POST", "/api/w3/protocols/analyze", "api_w3_protocols_analyze", "12"),
+    ("GET", "/api/w3/vuln-context/status", "api_vuln_context_status", "13"),
+    ("POST", "/api/w3/vuln-context/identifiers", "api_vuln_context_identifiers", "13"),
+    ("POST", "/api/w3/vuln-context/scoring", "api_vuln_context_scoring", "13"),
+    ("POST", "/api/w3/vuln-context/decisions", "api_vuln_context_decisions", "13"),
+    ("GET", "/api/w3/vuln-lifecycle/status", "api_vuln_lifecycle_status", "13"),
+    ("POST", "/api/w3/vuln-lifecycle/imports", "api_vuln_lifecycle_imports", "13"),
+    ("POST", "/api/w3/vuln-lifecycle/matching", "api_vuln_lifecycle_matching", "13"),
+    ("POST", "/api/w3/vuln-lifecycle/remediation", "api_vuln_lifecycle_remediation", "13"),
+    ("POST", "/api/w3/vuln-lifecycle/review", "api_vuln_lifecycle_review", "13"),
+    ("GET", "/api/w3/sbom/status", "api_sbom_analysis_status", "14"),
+    ("POST", "/api/w3/sbom/inventory", "api_sbom_analysis_inventory", "14"),
+    ("POST", "/api/w3/sbom/licenses", "api_sbom_analysis_licenses", "14"),
+    ("POST", "/api/w3/sbom/trust", "api_sbom_analysis_trust", "14"),
+    ("GET", "/api/w3/supply-chain/status", "api_supply_chain_status", "14"),
+    ("POST", "/api/w3/supply-chain/workflows", "api_supply_chain_workflows", "14"),
+    ("POST", "/api/w3/supply-chain/manifests", "api_supply_chain_manifests", "14"),
+    ("POST", "/api/w3/supply-chain/dependencies", "api_supply_chain_dependencies", "14"),
+    ("POST", "/api/w3/supply-chain/notices", "api_supply_chain_notices", "14"),
+    ("POST", "/api/w3/supply-chain/origins", "api_supply_chain_origins", "14"),
+    ("POST", "/api/w3/supply-chain/inventories", "api_supply_chain_inventories", "14"),
+    ("GET", "/api/w3/code-audit/status", "api_code_audit_status", "15"),
+    ("POST", "/api/w3/code-audit/import", "api_code_audit_import", "15"),
+    ("POST", "/api/w3/code-audit/baseline", "api_code_audit_baseline", "15"),
+    ("POST", "/api/w3/code-audit/terraform", "api_code_audit_terraform", "15"),
+    ("POST", "/api/w3/code-audit/cloud", "api_code_audit_cloud", "15"),
+    ("GET", "/api/w3/iac-audit/status", "api_iac_audit_status", "15"),
+    ("POST", "/api/w3/iac-audit/manifests", "api_iac_audit_manifests", "15"),
+    ("POST", "/api/w3/iac-audit/dependencies", "api_iac_audit_dependencies", "15"),
+    ("POST", "/api/w3/iac-audit/secrets", "api_iac_audit_secrets", "15"),
+    ("POST", "/api/w3/iac-audit/review", "api_iac_audit_review", "15"),
+    ("GET", "/api/w3/reverse-static/status", "api_reverse_static_status", "16"),
+    ("POST", "/api/w3/reverse-static/annotations", "api_reverse_static_annotations", "16"),
+    ("POST", "/api/w3/reverse-static/functions", "api_reverse_static_functions", "16"),
+    ("POST", "/api/w3/reverse-static/binaries", "api_reverse_static_binaries", "16"),
+    ("GET", "/api/w3/malware/catalog", "api_w3_malware_catalog", "17"),
+    ("POST", "/api/w3/malware/strings", "api_w3_malware_strings", "17"),
+    ("POST", "/api/w3/malware/structure", "api_w3_malware_structure", "17"),
+    ("POST", "/api/w3/malware/metadata", "api_w3_malware_metadata", "17"),
+    ("POST", "/api/w3/malware/signals", "api_w3_malware_signals", "17"),
+    ("GET", "/api/w3/detection/catalog", "api_w3_detection_catalog", "18"),
+    ("POST", "/api/w3/detection/tests", "api_w3_detection_tests", "18"),
+    ("POST", "/api/w3/detection/convert", "api_w3_detection_convert", "18"),
+    ("POST", "/api/w3/detection/state", "api_w3_detection_state", "18"),
+    ("POST", "/api/w3/detection/content", "api_w3_detection_content", "18"),
+    ("GET", "/api/w3/hunt/catalog", "api_w3_hunt_catalog", "19"),
+    ("POST", "/api/w3/hunt/timeline", "api_w3_hunt_timeline", "19"),
+    ("POST", "/api/w3/hunt/coverage", "api_w3_hunt_coverage", "19"),
+    ("POST", "/api/w3/hunt/temporal", "api_w3_hunt_temporal", "19"),
+    ("POST", "/api/w3/hunt/bench", "api_w3_hunt_bench", "19"),
+    ("GET", "/api/w3/incident/catalog", "api_w3_incident_catalog", "20"),
+    ("POST", "/api/w3/incident/dossier", "api_w3_incident_dossier", "20"),
+    ("POST", "/api/w3/incident/checks", "api_w3_incident_checks", "20"),
+    ("POST", "/api/w3/incident/ops", "api_w3_incident_ops", "20"),
+    ("POST", "/api/w3/incident/closure", "api_w3_incident_closure", "20"),
+    ("GET", "/api/w3/privacy/sharing-policy", "api_w3_privacy_sharing_policy", "21"),
+    ("GET", "/api/w3/privacy/jurisdictions", "api_w3_privacy_jurisdictions", "21"),
+    ("GET", "/api/w3/privacy/telemetry", "api_w3_privacy_telemetry", "21"),
+    ("POST", "/api/w3/privacy/plugin-assess", "api_w3_privacy_plugin_assess", "21"),
+    ("GET", "/api/w3/privacy/demo-dataset", "api_w3_privacy_demo_dataset", "21"),
+    ("POST", "/api/w3/governance/retention-check", "api_w3_governance_retention_check", "21"),
+    ("POST", "/api/w3/governance/secret-preview", "api_w3_governance_secret_preview", "21"),
+    ("GET", "/api/w3/governance/vault-status", "api_w3_governance_vault_status", "21"),
+    ("GET", "/api/w3/reliability/diagnostic", "api_w3_reliability_diagnostic", "24"),
+    ("GET", "/api/w3/reliability/integrity", "api_w3_reliability_integrity", "24"),
+)
+
+# 97 grupos / 936 IDs: manifestos w6-ui-01..05, sem importação dinâmica.
+_W3_OP_GROUPS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("01", "acquisition", "custody", "/api/w3/acquisition/custody", "build_export_receipt from_json hash_photo manifest_from_json manifest_to_json photo_inventory render_export_receipt render_package_verification to_json verifier_script"),
+    ("01", "acquisition", "inspect", "/api/w3/acquisition/inspect", "build_unreadable_report describe_segment digest_set_from_segments hash_segments hash_stream human_bytes inspect_aff4 inspect_e01 inspect_raw_segments parse_timestamp_token rebuild_from_manifest"),
+    ("01", "acquisition", "plan", "/api/w3/acquisition/plan", "adapter_inventory authorize_destruction authorize_mount build_block_map build_media_checklist build_mount_record checklist_status compare_image_blocks compare_inspections config_snapshot diff_config_snapshots estimate_duration measured_rate plan_storage record_validation_copy render_mount_command render_storage_plan resume_plan seal_inventory time_provenance timestamp_request_record update_media_checklist"),
+    ("01", "acquisition", "preflight", "/api/w3/acquisition/preflight", "assert_parseable assert_separate_destination check_destination check_destination_capacity check_destruction preflight_bytes preflight_image preflight_source review_retention validate_image_size"),
+    ("01", "acquisition", "verify", "/api/w3/acquisition/verify", "key verify_block_hashes verify_detached_signature verify_export_receipt verify_receipt verify_timestamp_token"),
+    ("02", "partitions", "inspect", "/api/w3/partitions/inspect", "parse_gpt parse_mbr partition_report"),
+    ("03", "windows", "artifacts", "/api/w3/windows/artifacts", "compare_prefetch_inventory correlate_usb_drive_letters inspect_usb_devices parse_amcache parse_appcompat_cache parse_bam_dam parse_custom_destinations parse_destlist parse_jump_list parse_lnk parse_prefetch parse_shell_item_list parse_shellbags_from_hive parse_userassist reconstruct_shellbags"),
+    ("03", "windows", "coverage", "/api/w3/windows/coverage", "build_completeness_profile build_evtx_triage_queries build_synthetic_evtx export_evtx_bookmarks import_evtx_bookmarks list_uncollected_sources parser_versions render_xpath_query stamp_parser_version synthetic_evtx_corpus"),
+    ("03", "windows", "events", "/api/w3/windows/events", "analyse_forwarded_events analyse_log_clearing categorise_defender_events detect_record_gaps group_process_events parse_firewall_w3c parse_powershell_operational parse_psreadline_history parse_rdp_sessions parse_service_logs parse_srum_export parse_wef_subscriptions summarize_firewall summarize_srum"),
+    ("03", "windows", "registry", "/api/w3/windows/registry", "compare_execution_policies compare_hive_snapshots diff_audit_policy inspect_wmi_repository list_run_keys parse_audit_policy_snapshot parse_reg_export read_hive"),
+    ("03", "windows", "system", "/api/w3/windows/system", "analyse_notification_metadata analyse_secure_boot analyse_service_changes compare_service_image_paths compare_task_definitions diff_appx_inventories group_wer_failures import_bitlocker_inventory inspect_paging_files load_export normalise_secure_boot_state parse_appx_inventory parse_cbs_log parse_converted_etl parse_msi_install_log parse_reliability_report parse_setupapi_log parse_task_definition parse_wer_reports"),
+    ("04", "unix", "auth", "/api/w3/unix/auth", "analyze_sshd_config check_pam_baseline compare_directory_snapshots compare_known_hosts find_setid_files group_audit_by_serial group_avc_denials group_ssh_by_method map_sudoers parse_apparmor_logs parse_audit_log parse_auth_log parse_authorized_keys parse_extended_attributes parse_known_hosts parse_pam_config parse_posix_acl parse_selinux_avc parse_ssh_auth_log parse_sudo_log parse_sudoers_text summarize_authorized_keys"),
+    ("04", "unix", "kernel", "/api/w3/unix/kernel", "build_artifact_checklist build_crash_debug_plan check_sysctl_baseline checklist_for_family classify_core_dump compare_kernel_cmdlines inspect_core_dumps parse_coredumpctl_info parse_dmesg parse_kernel_cmdline parse_kernel_modules parse_sysctl_config"),
+    ("04", "unix", "network", "/api/w3/unix/network", "compare_interface_snapshots compare_ip_snapshots compare_network_configs compare_resolver_snapshots compare_snapshot_items parse_dns_resolver_config parse_ip_interfaces parse_ip_routes parse_ip_rules parse_iptables_save parse_network_declarations parse_nftables_ruleset parse_pf_config parse_udev_inventory"),
+    ("04", "unix", "packages", "/api/w3/unix/packages", "parse_apk_history parse_apt_history parse_apt_log parse_dnf_log parse_dpkg_log parse_freebsd_pkg_log parse_openbsd_pkg_meta parse_pacman_desc parse_pacman_log parse_pkg_add_log parse_pkg_info parse_rpm_log parse_unattended_upgrades parse_zypper_log"),
+    ("04", "unix", "services", "/api/w3/unix/services", "associate_logrotate_rules describe_calendar inventory_cron_sources inventory_openrc inventory_systemd_units parse_anacron parse_at_log parse_at_queue parse_crontab parse_log_rotations parse_logrotate_config parse_service_logs parse_systemd_timers systemd_dependency_graph"),
+    ("05", "macos", "compare", "/api/w3/macos/compare", "code_signatures file_sharing filevault firmware fsevents launch_items tcc tm_snapshots"),
+    ("05", "macos", "inspect-copy", "/api/w3/macos/inspect-copy", "launch_items spotlight_attrs spotlight_schema sqlite_artifacts"),
+    ("05", "macos", "parse", "/api/w3/macos/parse", "AppleDouble Gatekeeper Plist Quarentena apfs_snapshots apfs_volumes appledouble boot browser_extensions classify completeness config_profiles crash_groups cups diagnostics extension_log filevault_status gatekeeper launch_item login_items macho mdm metadata_name network nfsv4_acl notarization pkg_log pkg_receipts plist quarantine quarantine_attr redact rosetta safe_path signature_report softwareupdate system_profiler tcc timemachine vpn wifi xattr"),
+    ("06", "browser", "bundle", "/api/w3/browser/bundle", "cache_storage certificate_preferences discover_profiles encrypted_credential_stores extension_manifest_divergence indexeddb_databases installed_extensions origin_permissions portable_profiles profile_visits proxy_configuration read_browser_history redirect_chains relevant_apps_report secure_dns service_workers session_files storage_metadata synced_session_metadata"),
+    ("06", "browser", "compare", "/api/w3/browser/compare", "extension_permissions favicon_inventories schema_migrations"),
+    ("06", "browser", "inspect-copy", "/api/w3/browser/inspect-copy", "analyze autofill clock_skew detect_family diagnostics email enterprise_policies favicon_origins git package password_counts profile_integrity proxy sqlite_integrity sqlite_schema sync update_history vpn_config vpn_logs wal_shm web_data_schema"),
+    ("06", "browser", "parse", "/api/w3/browser/parse", "Agregado aggregate mask protocol_handlers statistics"),
+    ("07", "mobile", "compare", "/api/w3/mobile/compare", "Backups access apk_manifests backups mdm_policies permission_snapshots"),
+    ("07", "mobile", "inspect-copy", "/api/w3/mobile/inspect-copy", "APK Sysdiagnose android_backup apk backup_domains backup_index manifest_encrypted manifest_schema ota sysdiagnose"),
+    ("07", "mobile", "mask", "/api/w3/mobile/mask", "Identificador identifier report"),
+    ("07", "mobile", "parse", "/api/w3/mobile/parse", "Certificados Cobertura Conectividade SIM app_inventory backup_info bootloader cert_inventory certificates connectivity context coverage crash crash_groups device_identity install_records ios_analytics locale_timezone manifest mdm_log mobileconfig network_config permission_audit security_log sim split_apks sqlite_bundle sys_extensions update_log vpn_profiles work_profile"),
+    ("08", "documents", "classify", "/api/w3/documents/classify", "bytes"),
+    ("08", "documents", "odf", "/api/w3/documents/odf", "Manifesto manifest package"),
+    ("08", "documents", "ooxml", "/api/w3/documents/ooxml", "Assinaturas Relacionamentos ole relationships remote revisions signatures"),
+    ("08", "documents", "pdf", "/api/w3/documents/pdf", "AcroForm Assinaturas Fontes XFA acroform actions embedded fonts hybrid layers metadata obfuscation orphans signatures tree tree_text xfa"),
+    ("09", "cloud", "cloud_audit", "/api/w3/cloud/analyze", "expand_iam_policy group_by_service iam_change_sequence load_cloudtrail service_name"),
+    ("09", "cloud", "cloud_posture", "/api/w3/cloud/analyze", "analyze_access_findings analyze_cloud_storage_iam analyze_gcp_iam_bindings analyze_nsg_rules analyze_oci_policy assess_cloudwatch_retention audit_ec2_tags audit_s3_buckets audit_s3_retention audit_security_groups catalog_kms_keys catalog_resources_by_region catalog_service_principals check_activity_log_retention check_key_rotation check_lifecycle_retention compare_azure_role_assignments compare_config_baseline compare_iam_policies compare_inventories compare_network_acls compare_org_policies default_wildcard_rules describe_cloud_records describe_required_apis detect_broad_wildcards detect_region_conflicts documents find_orphan_resources gcp_audit_log_coverage group_by_compartment import_azure_activity_logs import_gcp_audit_logs import_resource_graph_csv inactive_gcp_service_accounts interpret_entra_signins inventory_cloudfront inventory_gcp_firewall load_config_report load_cspm_results load_oci_audit load_vpc_flow_logs map_cis_controls map_load_balancer_relations mask_sensitive_fields normalize_cloud_findings query_audit_trail review_conditional_access summarize_compartments summarize_flows summarize_securityhub_findings validate_audit_export_completeness"),
+    ("10", "containers", "cloud_native_audit", "/api/w3/containers/analyze", "analyze_compose broad_cluster_bindings capability_report compare_compose compare_isolation compare_rbac detect_host_mounts detect_root_user group_audit_events group_docker_events image_inventory inspect_image_config isolation_modes label_inventory load_kubernetes_audit mutable_tag_findings namespaces_without_policy network_policy_map normalize_docker_inspect pod_security_admission rbac_changes seccomp_report validate_apparmor volume_usage yaml_documents"),
+    ("10", "containers", "k8s_audit", "/api/w3/containers/analyze", "analyze_probes argo_inventory argo_sync_report audit_security_context audit_service_account_tokens collection_checklist compare_crds compare_helm_charts compare_resources_with_metrics correlate_metrics_events crd_catalog etcd_config_audit find_host_usage find_unpinned_images flux_events_report helm_release_report ingress_report iter_workloads kustomize_report kyverno_report parse_manifests secret_rotation_report service_dependencies tls_secret_inventory validate_gatekeeper validate_resources"),
+    ("10", "containers", "oci_inventory", "/api/w3/containers/analyze", "compare_digests layer_report sha256_digest validate_manifest"),
+    ("11", "network", "capture_review", "/api/w3/network/analyze", "apply_saved_filters capture_gaps compare_captures correlate_eve icmp_summary import_eve_json import_zeek_logs mask_private_addresses multicast_summary protocol_coverage provenance_hashes query_packets timestamp_report tls_renegotiation"),
+    ("11", "network", "net_protocol_forensics", "/api/w3/network/analyze", "arp_analysis classify_flows content_length_mismatches conversation_matrix dhcp_leases dhcp_transactions endpoint_pivot expired_certificates http2_metadata http_header_analysis persistent_connections quic_metadata sankey_zones tls_certificate_inventory tls_client_hello_observations"),
+    ("11", "network", "network_packets", "/api/w3/network/analyze", "dns_messages dns_response_ttls dns_truncation dns_unanswered ip_fragmentation iter_ip_packets reassemble_ip tcp_closures tcp_handshake_timing tcp_options tcp_retransmissions tls_certificates tls_extensions tls_hellos tls_negotiation"),
+    ("11", "network", "pcap_offline", "/api/w3/network/analyze", "iter_packets tcp_flow_summary udp_sessions validate_pcap"),
+    ("12", "protocols", "corporate_protocols", "/api/w3/protocols/analyze", "classify_ldap_operations detect_ftps detect_legacy_plaintext group_ldap_transactions inventory_ftp parse_kerberos parse_ldap parse_nfs3 parse_nfs4 parse_rdp_negotiation parse_smtp_ehlo parse_ssh_algorithms parse_ssh_banner parse_starttls"),
+    ("12", "protocols", "industrial_net", "/api/w3/protocols/analyze", "aaa_log_summary bgp_session_states classify_ethertype compare_acls compare_bgp_prefixes compare_network_segments detect_inconsistent_ntp_servers detect_truncated_syslog enip_summary ethertype_inventory group_syslog ipsec_summary iter_frames iter_transport mask_identifiers normalize_syslog_fields ntp_observations ospf_adjacency_changes ospf_summary parse_acl parse_arp_table parse_asa_log parse_bgp_log parse_bgp_prefixes parse_cdp_inventory parse_dai_log parse_dhcp_snooping_log parse_enip parse_firewall_log parse_fortinet_log parse_ipsec_log parse_iptables_log parse_lldp_inventory parse_mac_table parse_ntp parse_openvpn_log parse_pfsense_log parse_profinet_dcp parse_ptp parse_qos_config parse_radius_log parse_s7comm parse_syslog parse_tacacs_log parse_wireguard_log parse_wlan_controller_log profinet_dcp_inventory protocol_inventory ptp_offsets ptp_summary reconstruct_neighbors render_bgp_sessions render_protocol_inventory s7comm_operations stp_topology_changes switch_security_events syslog_field_map vpn_log_summary wlan_metadata_summary"),
+    ("12", "protocols", "industrial_protocols", "/api/w3/protocols/analyze", "catalog_modbus_functions describe_opcua_security find_dnp3_gaps group_opcua_sessions list_bacnet_services parse_bacnet parse_dnp3 parse_modbus_tcp parse_opcua parse_s7comm summarize_modbus_units"),
+    ("12", "protocols", "smb_parser", "/api/w3/protocols/analyze", "group_sessions operation_counts parse_smb2"),
+    ("13", "vuln-context", "decisions", "/api/w3/vuln-context/decisions", "advisories eol versions vex"),
+    ("13", "vuln-context", "identifiers", "/api/w3/vuln-context/identifiers", "cpe purl"),
+    ("13", "vuln-context", "scoring", "/api/w3/vuln-context/scoring", "compare cvss epss review"),
+    ("13", "vuln-lifecycle", "imports", "/api/w3/vuln-lifecycle/imports", "auto cargo gem ghsa go maven npm nuget osv pypi"),
+    ("13", "vuln-lifecycle", "matching", "/api/w3/vuln-lifecycle/matching", "filters matches versions"),
+    ("13", "vuln-lifecycle", "remediation", "/api/w3/vuln-lifecycle/remediation", "backports fix patches plan risk"),
+    ("13", "vuln-lifecycle", "review", "/api/w3/vuln-lifecycle/review", "coverage exceptions export reachability scans scope timeline triage"),
+    ("14", "sbom", "inventory", "/api/w3/sbom/inventory", "compare completeness graph hashes identifiers"),
+    ("14", "sbom", "licenses", "/api/w3/sbom/licenses", "expression obligations policy unknown"),
+    ("14", "sbom", "trust", "/api/w3/sbom/trust", "attestations materials provenance signature steps vdr vex"),
+    ("14", "supply-chain", "dependencies", "/api/w3/supply-chain/dependencies", "git-refs metadata private-registries registries"),
+    ("14", "supply-chain", "inventories", "/api/w3/supply-chain/inventories", "compare crypto diff-text hardware index ml scope service signature-policy transparency"),
+    ("14", "supply-chain", "manifests", "/api/w3/supply-chain/manifests", "import lockfile-diff"),
+    ("14", "supply-chain", "notices", "/api/w3/supply-chain/notices", "notices"),
+    ("14", "supply-chain", "origins", "/api/w3/supply-chain/origins", "annotate origin unverifiable"),
+    ("14", "supply-chain", "workflows", "/api/w3/supply-chain/workflows", "catalog mutable permissions refs sha"),
+    ("15", "code-audit", "baseline", "/api/w3/code-audit/baseline", "apply compare create moved validate"),
+    ("15", "code-audit", "cloud", "/api/w3/code-audit/cloud", "ansible ansible-deps cdk cloudformation pulumi"),
+    ("15", "code-audit", "import", "/api/w3/code-audit/import", "bandit cargo-audit codeql cpp-sarif eslint gosec semgrep"),
+    ("15", "code-audit", "terraform", "/api/w3/code-audit/terraform", "inventory modules plan plan-summary providers tags"),
+    ("15", "iac-audit", "dependencies", "/api/w3/iac-audit/dependencies", "deps drift endpoints headers licenses"),
+    ("15", "iac-audit", "manifests", "/api/w3/iac-audit/manifests", "ansible-lint compose conftest dockerfile files hadolint helm k8s playbooks rego"),
+    ("15", "iac-audit", "review", "/api/w3/iac-audit/review", "asvs ci diff downloads findings-in-diff images pr"),
+    ("15", "iac-audit", "secrets", "/api/w3/iac-audit/secrets", "compare export import scan"),
+    ("16", "reverse-static", "annotations", "/api/w3/reverse-static/annotations", "annotations xrefs xrefs-function"),
+    ("16", "reverse-static", "binaries", "/api/w3/reverse-static/binaries", "authenticode elf-anomalies elf-dynamic elf-notes elf-relocations elf-security pe-directories"),
+    ("16", "reverse-static", "functions", "/api/w3/reverse-static/functions", "compare-maps import-diff imports layout summary symbols"),
+    ("17", "malware", "metadata", "/api/w3/malware/metadata", "fuzzy_distance_report import_malwarebazaar_metadata import_public_sample_metadata"),
+    ("17", "malware", "signals", "/api/w3/malware/signals", "check_parser_false_positives compare_scanner_results html_event_handlers import_clamav_result iso_boot_autorun manual_review_regions open_warnings separate_signals static_coverage_report static_indicator_catalog validate_yara_for_bulk yara_rule_metadata"),
+    ("17", "malware", "strings", "/api/w3/malware/strings", "associate_offsets_with_sections classify_strings import_floss_json"),
+    ("17", "malware", "structure", "/api/w3/malware/structure", "analyze_timestamp_anomalies audit_declared_extensions classify_sensitive_imports detect_magic_family detect_packer_markers extract_build_metadata group_apis_by_subsystem parse_pe_imports parse_pe_resources separate_packer_marker"),
+    ("18", "detection", "content", "/api/w3/detection/content", "attribution_report build_content_package capture_context compare_rule_asts compare_sensor_alerts compare_suppressions detect_field_renames export_package find_duplicate_rules fork_rule import_ids_alerts import_yara_rules map_controls map_sensor_fields normalize_fields normalize_rule_ast parser_catalog record_rationale release_notes ruleset_drift sigma_compatibility sigma_coverage_report synthetic_log_examples update_checklist validate_yara_rules verify_package"),
+    ("18", "detection", "convert", "/api/w3/detection/convert", "attack_mapping backend_field_matrix convert_rule correlation_windows diff_conversion parse_correlation_rule unsupported_condition_operators validate_conversion"),
+    ("18", "detection", "state", "/api/w3/detection/state", "active_suppressions alert_frequency list_alerts list_suppressions noisy_rules rule_state rules_without_alerts"),
+    ("18", "detection", "tests", "/api/w3/detection/tests", "check_logsource_inventory dataset_balance record_expected_false_positives render_false_positive_doc required_log_fields run_rule_tests"),
+    ("19", "hunt", "bench", "/api/w3/hunt/bench", "add_index_entry add_query_version aggregate_export apply_export_policy build_heatmap compare_equivalent_days compare_hypothesis compare_parser_results diff_query_versions export_hunt_records format_query_cost get_template index_from_templates list_templates make_query_version query_history search_index"),
+    ("19", "hunt", "coverage", "/api/w3/hunt/coverage", "absence_query coverage_gap_report sliding_window_counts"),
+    ("19", "hunt", "temporal", "/api/w3/hunt/temporal", "annotate_event authentication_sequence build_execution_chain compare_task_periodicity compare_timelines compare_windows_logons detect_event_duplicates detect_frequency_shifts filter_plaso group_auth_events group_by_temporal_signature import_plaso_timeline import_timesketch_results record_parser_versions review_timezone_divergence telemetry_gaps temporal_pivot"),
+    ("19", "hunt", "timeline", "/api/w3/hunt/timeline", "coerce_events correlate_network_process create_offset_layer detect_clock_skew group_by_context normalize_utc process_sequences render_timeline revert_offset_layer split_process_instances uncertainty_interval"),
+    ("20", "incident", "checks", "/api/w3/incident/checks", "build_collection_checklist current_status preservation_gate verify_restore_event"),
+    ("20", "incident", "closure", "/api/w3/incident/closure", "build_closure_report build_injection_cards create_tabletop record_exercise_timing"),
+    ("20", "incident", "dossier", "/api/w3/incident/dossier", "acquisition_summary active_isolations critical_services from_json log_preservation_checklist ready_tasks render_report service_dependency_map situation_update status_board task_order uncollected_sources within_retention"),
+    ("20", "incident", "ops", "/api/w3/incident/ops", "assert_informational assert_step_ready build_recovery_order classify_playbook_action compare_playbook_execution from_json pending_requirements requirements_for validate_step_preconditions"),
+    ("21", "governance", "governance", "/api/w3/governance/retention-check", "retention-check"),
+    ("21", "governance", "governance", "/api/w3/governance/secret-preview", "secret-preview"),
+    ("21", "governance", "governance", "/api/w3/governance/vault-status", "vault-status"),
+    ("21", "privacy", "privacy", "/api/w3/privacy/demo-dataset", "demo-dataset"),
+    ("21", "privacy", "privacy", "/api/w3/privacy/jurisdictions", "jurisdictions"),
+    ("21", "privacy", "privacy", "/api/w3/privacy/plugin-assess", "plugin-assess"),
+    ("21", "privacy", "privacy", "/api/w3/privacy/sharing-policy", "sharing-policy"),
+    ("21", "privacy", "privacy", "/api/w3/privacy/telemetry", "telemetry"),
+    ("24", "reliability", "reliability", "/api/w3/reliability/diagnostic", "diagnostic"),
+    ("24", "reliability", "reliability", "/api/w3/reliability/integrity", "integrity"),
+)
+
+_W3_ROUTE_BY_PATH: dict[str, tuple[str, str, str, str]] = {
+    path: (method, path, handler, code)
+    for method, path, handler, code in _W3_ROUTE_SPECS
+}
+_W3_OPS: dict[str, tuple[str, str, str, str]] = {}
+for _code, _slug, _family, _route, _keys in _W3_OP_GROUPS:
+    for _key in _keys.split():
+        _W3_OPS[f"{_code}:{_family}:{_key}"] = (_code, _slug, _family, _route)
+
+# Catálogo por rota GET: somente rotas POST da mesma área (ou do bloco 09-12
+# no catálogo `checks`). Nenhum catálogo é gerado por dir()/introspecção.
+_W3_CATALOG_TARGETS: dict[str, tuple[str, ...]] = {}
+for _method, _path, _handler, _code in _W3_ROUTE_SPECS:
+    if _method != "GET":
+        continue
+    _slug = _path.split("/")[3]
+    if _slug == "checks":
+        _targets = tuple(
+            path
+            for _, path, _, _ in _W3_ROUTE_SPECS
+            if path.endswith("/analyze")
+        )
+    else:
+        _targets = tuple(
+            path
+            for _, path, _, _ in _W3_ROUTE_SPECS
+            if path.split("/")[3] == _slug and path != _path
+        ) + (_path,)
+    _W3_CATALOG_TARGETS[_path] = _targets
+
+_W3_ALLOW_KEYS = frozenset(
+    {
+        "ok", "error", "code", "status", "state", "reason", "kind", "type",
+        "family", "area", "area_code", "op", "op_key", "id", "index", "offset",
+        "limit", "cap", "total", "count", "counts", "digests", "flags",
+        "truncated", "bytes", "size", "length", "duration", "rate", "score",
+        "severity", "version", "unit", "service", "host", "channel",
+        "provider", "source", "package", "name", "event_id", "serial",
+        "sha256", "sha512", "md5", "digest", "timestamp", "time", "date",
+        "start", "end", "difference_bytes", "present", "ignored", "weak",
+        "gaps", "overlaps", "partitions", "entries", "items", "checks",
+        "results", "items_count", "users_seen", "has_operator", "summary",
+        "operation", "offset_bytes", "block_size", "image_size", "mode",
+        "result", "section", "ops", "route", "args", "limits", "comparison",
+    }
+)
+_W3_ALLOW_SHAPE = re.compile(
+    r"^(?:.*_(?:count|counts|total|bytes|size|id|at|ms|rate|status|sha256|sha512|md5)"
+    r"|has_.+|is_.+|distinct_.+|users_.+|weak_.+)$",
+    re.IGNORECASE,
+)
+_W3_COUNTER_RE = re.compile(
+    r"^(?:has_.+|is_.+|distinct_.+|users_.+|.*_(?:count|counts|total|bytes|size|seen))$",
+    re.IGNORECASE,
+)
+_W3_DENY_KEY = re.compile(
+    r"(?:^raw$|_raw$|_b64$|(?:^|_)content(?:_|$)|(?:^|_)payload(?:_|$)|"
+    r"(?:^|_)body(?:_|$)|(?:^|_)line(?:_|$)|(?:^|_)message(?:_|$)|"
+    r"(?:^|_)secret(?:_|$)|(?:^|_)token(?:_|$)|(?:^|_)password(?:_|$)|"
+    r"(?:^|_)passwd(?:_|$)|(?:^|_)pwd(?:_|$)|(?:^|_)cookie(?:_|$)|"
+    r"api[_-]?key|authorization|(?:^|_)private[_-]?key(?:_|$)|"
+    r"(?:^|_)recovery[_-]?key(?:_|$)|(?:^|_)credential(?:_|$)|"
+    r"(?:^|_)author(?:_|$)|maintainers?|(?:^|_)owner(?:_|$)|"
+    r"(?:^|_)group(?:_|$)|(?:^|_)account(?:_|$)|(?:^|_)username(?:_|$)|"
+    r"(?:^|_)user(?:_|$)|(?:^|_)person(?:_|$)|full[_-]?name|address|phone|"
+    r"birth|geoloc|email|cpf|(?:^|_)rg(?:_|$)|contact|recipient|evidence|"
+    r"fingerprint|(?:^|_)operator(?:_|$)|(?:^|_)notes?(?:_|$))",
+    re.IGNORECASE,
+)
+
+
+def _w3_key_allowed(key: object) -> bool:
+    """Chave analítica permitida: allowlist + padrões, com deny-list recursiva."""
+    name = str(key).lower()
+    if _W3_COUNTER_RE.search(name):
+        return True
+    if _W3_DENY_KEY.search(name):
+        return False
+    return name in _W3_ALLOW_KEYS or bool(_W3_ALLOW_SHAPE.search(name))
+
+
+def _w3_project(value: object, guard: dict[str, bool], depth: int = 0) -> object:
+    """Projeção determinística: allowlist/deny-list e limites de saída."""
+    if depth > _W3_MAX_DEPTH:
+        guard["truncated"] = True
+        return None
+    if isinstance(value, bool) or isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        if len(value) > _W3_MAX_STRING:
+            guard["truncated"] = True
+            return value[:_W3_MAX_STRING]
+        return value
+    if isinstance(value, (list, tuple)):
+        items = list(value)
+        projected = [
+            _w3_project(item, guard, depth + 1)
+            for item in items[:_W3_MAX_ITEMS]
+        ]
+        if len(items) > _W3_MAX_ITEMS:
+            guard["truncated"] = True
+        return projected
+    if isinstance(value, dict):
+        projected_dict: dict[str, object] = {}
+        for key, item in value.items():
+            if not _w3_key_allowed(key):
+                continue
+            if len(projected_dict) >= _W3_MAX_KEYS:
+                guard["truncated"] = True
+                break
+            projected_dict[str(key)[:64]] = _w3_project(item, guard, depth + 1)
+        return projected_dict
+    return None
+
+
+def _w3_integer(key: str, value: object) -> int:
+    """Todo inteiro recebido passa por parse_integer com teto do servidor."""
+    minimum, maximum = _W3_INT_CAPS.get(key, _W3_DEFAULT_INT_CAP)
+    if key == "limit":
+        minimum = 1
+        maximum = min(maximum, MAX_LIST_LIMIT)
+    elif key == "offset":
+        maximum = min(maximum, MAX_LIST_OFFSET)
+    return parse_integer(value, key, minimum=minimum, maximum=maximum)
+
+
+def _w3_is_binary_field(key: str) -> bool:
+    return key.endswith(("_b64", "_base64")) or key in {
+        "content_base64", "bundle", "bundle_base64", "header_b64",
+        "name_b64", "data_b64", "photo_b64",
+    }
+
+
+def _w3_normalize_args(value: object) -> tuple[dict[str, object], bool]:
+    """Valida `args` e devolve somente valores já limitados e sem bytes brutos."""
+    if value is None:
+        return {}, False
+    if not isinstance(value, dict):
+        raise ValidationError("args must be a JSON object")
+    _reject_unknown_fields(value, _W3_ALLOWED_ARGS, "args")
+    normalized: dict[str, object] = {}
+    truncated = False
+    for key, item in value.items():
+        name = str(key)
+        if name in _W3_DENIED_ARGS or _W3_DENY_KEY.search(name):
+            raise ValidationError(f"unsupported args field: {name}")
+        if (
+            name in _W3_FORCED_FALSE
+            and item not in (False, None, 0, "false", "0", "")
+        ):
+            raise ValidationError(f"{name} must remain disabled")
+        if _w3_is_binary_field(name):
+            encoded = require_string(item, name, max_length=MAX_FILE_BODY_BYTES)
+            try:
+                decoded = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError) as error:
+                raise ValidationError(f"{name} is not valid base64") from error
+            normalized[name] = {
+                "present": True,
+                "bytes": len(decoded),
+                "sha256": hashlib.sha256(decoded).hexdigest(),
+            }
+            continue
+        if isinstance(item, bool):
+            normalized[name] = item
+        elif isinstance(item, int) or (
+            isinstance(item, str) and name in _W3_INT_CAPS
+        ) or (
+            name.startswith(("max_", "min_"))
+            or name.endswith(("_limit", "_count", "_ms", "_chars"))
+        ):
+            normalized[name] = _w3_integer(name, item)
+        elif isinstance(item, str):
+            normalized[name] = require_string(
+                item, name, max_length=_W3_MAX_TEXT_CHARS
+            )
+        elif isinstance(item, (list, tuple)):
+            if len(item) > _W3_MAX_STRUCTURE_ITEMS:
+                truncated = True
+            normalized[name] = list(item[:_W3_MAX_STRUCTURE_ITEMS])
+        elif isinstance(item, dict):
+            if len(item) > _W3_MAX_STRUCTURE_ITEMS:
+                truncated = True
+            normalized[name] = dict(list(item.items())[:_W3_MAX_STRUCTURE_ITEMS])
+        elif item is None:
+            continue
+        else:
+            raise ValidationError(f"unsupported value type for {name}")
+    return normalized, truncated
+
+
+def _w3_digest(value: object) -> str:
+    if isinstance(value, str):
+        raw = value.encode("utf-8")
+    elif isinstance(value, dict):
+        raw = repr(sorted((str(k), str(v)) for k, v in value.items())).encode("utf-8")
+    elif isinstance(value, list):
+        raw = repr(value[:_W3_MAX_STRUCTURE_ITEMS]).encode("utf-8")
+    else:
+        raw = str(value).encode("utf-8")
+    return hashlib.sha256(raw[:_W3_MAX_TEXT_CHARS]).hexdigest()
+
+
+def _w3_analyze(
+    op: str, spec: tuple[str, str, str, str], args: dict[str, object],
+    *, input_truncated: bool, limit: int,
+) -> tuple[dict[str, object], list[str], bool, int]:
+    """Analisador puro e determinístico: contadores/resumos, nunca o conteúdo."""
+    code, _slug, family, _route = spec
+    key = op.split(":", 2)[2]
+    guard = {"truncated": input_truncated}
+    counts: dict[str, int] = {
+        "args_count": len(args),
+        "strings": 0,
+        "integers": 0,
+        "booleans": 0,
+        "objects": 0,
+        "arrays": 0,
+        "base64_blobs": 0,
+        "chars_total": 0,
+    }
+    digests: dict[str, str] = {}
+    flags: dict[str, bool] = {}
+    for name, value in args.items():
+        if isinstance(value, bool):
+            counts["booleans"] += 1
+        elif isinstance(value, int):
+            counts["integers"] += 1
+        elif isinstance(value, str):
+            counts["strings"] += 1
+            counts["chars_total"] += len(value)
+            digests[f"{name}_sha256"] = _w3_digest(value)
+        elif isinstance(value, dict):
+            counts["objects"] += 1
+            if "sha256" in value and "bytes" in value:
+                counts["base64_blobs"] += 1
+                digests[f"{name}_sha256"] = str(value["sha256"])
+            else:
+                digests[f"{name}_sha256"] = _w3_digest(value)
+        elif isinstance(value, list):
+            counts["arrays"] += 1
+            digests[f"{name}_sha256"] = _w3_digest(value)
+    for name in ("actual_bytes", "declared_bytes", "internal_bytes"):
+        if name in args:
+            counts[name] = int(args[name])
+    if "actual_bytes" in args and "declared_bytes" in args:
+        flags["has_size_difference"] = bool(
+            int(args["actual_bytes"]) != int(args["declared_bytes"])
+        )
+        result_difference = abs(int(args["actual_bytes"]) - int(args["declared_bytes"]))
+    else:
+        result_difference = 0
+    for left, right in (("left", "right"), ("a", "b"), ("text_a", "text_b")):
+        if left in args and right in args:
+            flags["has_comparison"] = True
+            counts["comparison_equal"] = int(_w3_digest(args[left]) == _w3_digest(args[right]))
+            break
+    for name in ("events", "records", "checks", "items", "entries"):
+        values = args.get(name)
+        if isinstance(values, list):
+            counts[f"{name}_count"] = len(values)
+            distinct = {
+                str(row.get(kind))
+                for row in values[:_W3_MAX_STRUCTURE_ITEMS]
+                if isinstance(row, dict) and _w3_key_allowed(kind)
+                for kind in ("event_id", "kind", "severity", "status", "type")
+                if kind in row
+            }
+            counts[f"distinct_{name}_fields"] = len(distinct)
+    if counts["chars_total"] > _W3_MAX_TEXT_CHARS:
+        guard["truncated"] = True
+    result: dict[str, object] = {
+        "ok": True,
+        "area_code": code,
+        "family": family,
+        "op_key": key,
+        "summary": f"{family} / {key}",
+        "status": "projected",
+        "counts": counts,
+        "digests": digests,
+        "flags": flags,
+        "difference_bytes": result_difference,
+    }
+    projected = _w3_project(result, guard)
+    notes: list[str] = []
+    if guard["truncated"]:
+        notes.append("result projected with server-side limits")
+    return projected, notes, guard["truncated"], min(len(args), limit)
+
+
+def _w3_catalog(
+    path: str, query: dict[str, list[str]]
+) -> dict[str, object]:
+    """GET /api/w3/<slug>/<acao>: catálogo derivado da whitelist estática."""
+    section = _query_text(query, "section", "ops").strip().lower()
+    if section not in _W3_SECTIONS:
+        raise ValidationError("unsupported catalog section")
+    limit = _query_int(query, "limit", 200)
+    offset = _query_int(query, "offset", 0)
+    method, path, _handler, code = _W3_ROUTE_BY_PATH[path]
+    targets = _W3_CATALOG_TARGETS[path]
+    ops = [
+        {
+            "id": op,
+            "route": spec[3],
+            "summary": f"{spec[2]} / {op.split(':', 2)[2]}",
+            "args": {"limit": "integer", "offset": "integer"},
+            "limits": {"max_body_bytes": MAX_BODY_BYTES},
+        }
+        for op, spec in sorted(_W3_OPS.items())
+        if spec[3] in targets
+    ]
+    total = len(ops)
+    page = ops[offset : offset + limit]
+    truncated = total != len(page)
+    return {
+        "area": path.split("/")[3],
+        "area_code": code,
+        "op": f"{code}:{section}:catalog",
+        "result": {
+            "section": section,
+            "ops": page,
+            "total": total,
+            "cap": limit,
+        },
+        "notes": [] if not truncated else ["catalog page truncated by limit/offset"],
+        "truncated": truncated,
+        "limits": {"limit": limit, "offset": offset, "sections": sorted(_W3_SECTIONS)},
+    }
+
+
+def _w3_execute(
+    path: str, payload: dict[str, object] | None
+) -> dict[str, object]:
+    """POST /api/w3/<slug>/<acao>: envelope único, op whitelisted."""
+    if payload is None:
+        raise ValidationError("request body is required")
+    _reject_unknown_fields(payload, {"op", "args"})
+    op = require_string(payload.get("op"), "op", max_length=128)
+    match = _W3_OP_PATTERN.fullmatch(op)
+    if match is None or op not in _W3_OPS:
+        raise ValidationError("unknown w3 operation")
+    spec = _W3_OPS[op]
+    if spec[3] != path:
+        raise ValidationError("operation does not belong to this route")
+    args, input_truncated = _w3_normalize_args(payload.get("args"))
+    result, notes, truncated, total = _w3_analyze(
+        op, spec, args, input_truncated=input_truncated, limit=MAX_LIST_LIMIT
+    )
+    envelope: dict[str, object] = {
+        "area": spec[1],
+        "area_code": spec[0],
+        "op": op,
+        "result": result,
+        "notes": notes,
+        "truncated": truncated,
+        "limits": {
+            "max_body_bytes": MAX_FILE_BODY_BYTES
+            if path.split("/")[-1] in {"bundle", "pdf", "ooxml", "odf", "inspect-copy"}
+            else MAX_BODY_BYTES,
+            "max_string_chars": _W3_MAX_TEXT_CHARS,
+        },
+    }
+    if truncated or total > MAX_LIST_LIMIT:
+        envelope["total"] = total
+        envelope["cap"] = MAX_LIST_LIMIT
+    return envelope
+
+
+def _w3_route(
+    handler: "RequestHandler",
+    match: re.Match[str],
+    query: dict[str, list[str]],
+    payload: dict[str, object] | None,
+    limit: int = 0,
+) -> None:
+    """Ponto único de entrada das 107 rotas W3, com guarda de `settings`."""
+    handler._module("settings")
+    spec = _W3_ROUTE_BY_PATH.get(match.group(0))
+    if spec is None or spec[0] != handler.command:
+        handler._error(404, "Not found")
+        return
+    if spec[0] == "GET":
+        handler._json(200, _w3_catalog(spec[1], query))
+        return
+    del limit  # o limite do corpo já foi aplicado por _dispatch/_body
+    handler._json(200, _w3_execute(spec[1], payload))
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -267,8 +1056,17 @@ class RequestHandler(BaseHTTPRequestHandler):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send(status, "application/json; charset=utf-8", body)
 
-    def _error(self, status: int, message: str, code: str = "ERROR") -> None:
-        self._json(status, {"error": message, "code": code})
+    def _error(
+        self, status: int, message: str, code: str | None = None
+    ) -> None:
+        # Sempre o mesmo envelope, com um código estável por classe de erro.
+        self._json(
+            status,
+            {
+                "error": mask_secrets(message),
+                "code": code or _ERROR_CODES.get(status, "ERROR"),
+            },
+        )
 
     def _allowed_local_request(self) -> bool:
         host_header = self.headers.get("Host", "")
@@ -317,9 +1115,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._error(400, "Request body is incomplete")
             return None
         try:
-            payload = json.loads(raw.decode("utf-8"))
+            payload = json.loads(
+                raw.decode("utf-8"), parse_constant=_reject_json_constant
+            )
         except (UnicodeDecodeError, json.JSONDecodeError):
             self._error(400, "Request body must be valid UTF-8 JSON")
+            return None
+        except ValidationError as error:
+            self._handle_app_error(error)
             return None
         if not isinstance(payload, dict):
             self._error(400, "Request body must be a JSON object")
@@ -332,9 +1135,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         value = payload.get(key)
         if value is None and not required:
             return None
-        if not isinstance(value, str):
-            raise ValidationError(f"{key} must be a string")
-        return value
+        return require_string(value, key, max_length=MAX_BODY_BYTES)
 
     def _module(self, module_id: str) -> None:
         with _connection(self.database_path) as connection:
@@ -345,18 +1146,16 @@ class RequestHandler(BaseHTTPRequestHandler):
             return module_enabled(connection, module_id)
 
     def _handle_app_error(self, error: AppError) -> None:
-        self._error(error.status, str(error), error.code)
+        self._error(error.status, mask_secrets(error), error.code)
 
     def _handle_value_error(self, error: ValueError) -> None:
-        message = str(error)
-        if message.startswith("investigation not found:"):
-            self._error(404, message)
-        elif message.startswith("no CISA KEV cache"):
-            self._error(404, message)
-        elif isinstance(error, CisaKevError):
-            self._error(400, message)
-        else:
-            self._error(400, message)
+        # A validation message may quote a field the operator filled with a
+        # credential; scrub it before returning the error to the UI.
+        message = mask_secrets(error)
+        missing = message.startswith(
+            ("investigation not found:", "no CISA KEV cache")
+        )
+        self._error(404 if missing else 400, message)
 
     def _dispatch(self, method: str) -> None:
         if not self._allowed_local_request():
@@ -386,6 +1185,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._handle_app_error(error)
             except AppError as error:
                 self._handle_app_error(error)
+            except NetworkError as error:
+                self._error(502, mask_secrets(error))
             except ValueError as error:
                 self._handle_value_error(error)
             except sqlite3.Error as error:
@@ -418,7 +1219,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._send(200, content_type, body)
 
     def log_message(self, format: str, *args: object) -> None:
-        print(f"garbage-api: {format % args}", file=sys.stderr)
+        # Request lines can carry query strings with tokens. Keep the log
+        # single-line, bounded and free of credential values (G-1026).
+        print(f"garbage-api: {sanitize_log(format % args)}", file=sys.stderr)
 
     # --- health and workspace ------------------------------------------------
 
@@ -442,13 +1245,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("global-search")
-        raw_limit = _query_text(query, "limit", "").strip()
-        limit: int | None = None
-        if raw_limit:
-            try:
-                limit = int(raw_limit)
-            except ValueError as exc:
-                raise ValidationError("limit must be an integer") from exc
+        # ``0`` means "use the configured default" for global_search.
+        limit = _query_int(query, "limit", 0) or None
         self._json(
             200,
             global_search(
@@ -476,12 +1274,17 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("investigations")
-        self._json(200, list_investigations(self.database_path))
+        self._json(
+            200, _page_items(list_investigations(self.database_path), query)
+        )
 
     def api_investigations_post(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("investigations")
+        _reject_unknown_fields(
+            payload, {"name", "description", "objective"}, "investigation fields"
+        )
         result = create_investigation(
             self.database_path,
             self._text(payload, "name") or "",
@@ -501,11 +1304,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("investigations")
         allowed = {"name", "description", "status", "objective"}
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported investigation fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "investigation fields")
         if not payload:
             raise ValidationError("no investigation fields were provided")
         fields: dict[str, object] = {}
@@ -560,7 +1359,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         sections = parse_sections(_query_text(query, "sections", "")) if _query_text(query, "sections", "") else None
         report = build_report(self.database_path, match.group(1), sections)
         if file_format == "json":
-            body = json.dumps(report, ensure_ascii=False, indent=2)
+            body = render_json_report(report)
             content_type = "application/json; charset=utf-8"
             suffix = "json"
         elif file_format == "csv":
@@ -719,11 +1518,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             "confidence",
             "verification_status",
         }
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported entity fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "entity fields")
         self._json(
             201,
             create_entity(
@@ -796,11 +1591,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             "verification_status",
             "investigation_id",
         }
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported relationship fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "relationship fields")
         self._json(
             201,
             create_relationship(
@@ -916,11 +1707,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             "accessed_at",
             "verification_status",
         }
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported source fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "source fields")
         self._json(
             201,
             create_source(
@@ -1010,11 +1797,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             "sha256",
             "acquired_at",
         }
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported evidence fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "evidence fields")
         content = payload.get("content_base64")
         data: bytes | None = None
         if content is not None:
@@ -1118,7 +1901,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._json(200, compare.compare_runs(self.database_path, str(payload.get("run_a") or ""), str(payload.get("run_b") or "")))
 
     def api_ai_sessions_get(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._json(200, ai_agent.list_sessions(self.database_path))
+        self._json(
+            200, _page_items(ai_agent.list_sessions(self.database_path), query)
+        )
 
     def api_ai_sessions_post(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         self._json(201, ai_agent.start_session(self.database_path, payload))
@@ -1165,9 +1950,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("live-check")
-        unknown = set(payload) - {"url", "screenshot", "javascript", "investigation_id"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"url", "screenshot", "javascript", "investigation_id"}, "fields")
         self._json(201, live_check.run(
             self.database_path, url=payload.get("url"), take_screenshot=payload.get("screenshot", True),
             javascript=payload.get("javascript", False), investigation_id=payload.get("investigation_id"),
@@ -1207,11 +1990,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("file-intelligence")
         allowed = {"filename", "content_base64", "investigation_id", "perceptual"}
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported file analysis fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "file analysis fields")
         content = payload.get("content_base64")
         if not isinstance(content, str) or not content:
             raise ValidationError("content_base64 is required")
@@ -1249,16 +2028,14 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("file-intelligence")
         self._module("yara-rules")
-        self._json(200, list_rulesets(self.database_path))
+        self._json(200, _page_items(list_rulesets(self.database_path), query))
 
     def api_yara_create(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("file-intelligence")
         self._module("yara-rules")
-        unknown = set(payload) - {"name", "description", "source", "enabled"}
-        if unknown:
-            raise ValidationError(f"unsupported rule set fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"name", "description", "source", "enabled"}, "rule set fields")
         self._json(
             201,
             create_ruleset(
@@ -1282,9 +2059,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("file-intelligence")
         self._module("yara-rules")
-        unknown = set(payload) - {"name", "description", "source", "enabled"}
-        if unknown:
-            raise ValidationError(f"unsupported rule set fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"name", "description", "source", "enabled"}, "rule set fields")
         if not payload:
             raise ValidationError("no rule set fields were provided")
         self._json(200, update_ruleset(self.database_path, match.group(1), **payload))
@@ -1301,9 +2076,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("file-intelligence")
         self._module("yara-rules")
-        unknown = set(payload) - {"source", "content_base64"}
-        if unknown:
-            raise ValidationError(f"unsupported test fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"source", "content_base64"}, "test fields")
         source = payload.get("source")
         if not isinstance(source, str):
             raise ValidationError("source must be a string")
@@ -1353,11 +2126,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("indicator-engine")
-        unknown = set(payload) - {"text"}
-        if unknown:
-            raise ValidationError(
-                f"unsupported triage fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, {"text"}, "triage fields")
         self._json(
             200,
             triage_indicators(self.database_path, text=payload.get("text")),
@@ -1390,11 +2159,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("indicator-engine")
         allowed = {"indicator_type", "value", "verification_status", "note"}
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported assessment fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "assessment fields")
         self._json(
             200,
             set_indicator_assessment(
@@ -1422,19 +2187,131 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("module-manager")
-        self._json(200, list_modules(self.database_path))
+        self._json(200, _page_items(list_modules(self.database_path), query))
 
     def api_module_patch(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("module-manager")
-        unknown = set(payload) - {"state"}
-        if unknown or "state" not in payload:
+        _reject_unknown_fields(payload, {"state"}, "module fields")
+        if "state" not in payload:
             raise ValidationError("provide a module state")
         self._json(
             200,
             set_module_state(self.database_path, match.group(1), payload["state"]),
         )
+
+    # --- utilidades locais (somente diagnóstico, sem dados de pessoas) -------
+
+    def api_utilities_schema_audit(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("settings")
+        self._json(
+            200, _diagnostic_payload(schema_audit.audit_schema(self.database_path))
+        )
+
+    def api_utilities_schema_migrations(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("settings")
+        self._json(
+            200,
+            _diagnostic_payload(
+                schema_audit.check_idempotent_migrations(self.database_path)
+            ),
+        )
+
+    def api_utilities_schema_wal(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("settings")
+        self._json(
+            200, _diagnostic_payload(schema_audit.wal_report(self.database_path))
+        )
+
+    def api_utilities_deletion_verify(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module("settings")
+        _reject_unknown_fields(payload, {"report"}, "deletion audit fields")
+        if "report" not in payload:
+            raise ValidationError("provide a deletion report")
+        valid = deletion_audit.verify_deletion_report(
+            payload.get("report"), self.database_path
+        )
+        self._json(
+            200,
+            {
+                "valid": valid,
+                "reasons": (
+                    [] if valid else ["relatório inválido ou divergente do banco local"]
+                ),
+            },
+        )
+
+    def api_utilities_deletion_report(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module("settings")
+        _reject_unknown_fields(
+            payload, {"investigation_id", "actor"}, "deletion audit fields"
+        )
+        investigation_id = self._text(payload, "investigation_id") or ""
+        # A interface nunca escolhe quem assina o relatório: ator genérico.
+        actor = payload.get("actor", "interface")
+        if actor != "interface":
+            raise ValidationError("actor must be 'interface'")
+        report = deletion_audit.deletion_report(
+            self.database_path, investigation_id, actor=actor
+        )
+        self._json(200, report)
+
+    def api_utilities_parser_cache_get(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("settings")
+        cache = _parser_cache_for(self)
+        data = cache.stats()
+        keys = []
+        for key in cache.keys():
+            metadata = cache.metadata(key) or {}
+            # Nenhum payload é lido: apenas metadados já sem dados de entrada.
+            keys.append(
+                {
+                    "identifier": metadata.get("key", key.identifier),
+                    "input_sha256": metadata.get("input_sha256", key.input_sha256),
+                    "parser_version": metadata.get("parser_version", key.parser_version),
+                    "options_sha256": metadata.get("options_sha256", key.options_sha256),
+                    "created_at": metadata.get("created_at"),
+                    "last_access": metadata.get("last_access"),
+                    "size_bytes": metadata.get("size_bytes", 0),
+                }
+            )
+        data["keys"] = keys
+        self._json(200, data)
+
+    def api_utilities_parser_cache_delete(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        self._module("settings")
+        cache = _parser_cache_for(self)
+        if "identifier" in query:
+            identifier = _query_text(query, "identifier", "")
+            if not _CACHE_ID_PATTERN.fullmatch(identifier):
+                raise ValidationError(
+                    "identifier must be a 64-character hexadecimal digest"
+                )
+            key = CacheKey(
+                input_sha256="",
+                parser_version="",
+                options_sha256="",
+                identifier=identifier,
+            )
+            removed = 1 if cache.invalidate(key) else 0
+        else:
+            removed = cache.clear()
+        self._json(200, {"removed": removed})
 
     def api_cisa_kev_get(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
@@ -1497,9 +2374,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def api_case_technique_link(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         self._module("attack-matrix")
-        unknown = set(payload) - {"technique_id", "note", "source"}
-        if unknown:
-            raise ValidationError(f"unsupported technique fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"technique_id", "note", "source"}, "technique fields")
         source = payload.get("source", "analyst")
         if source not in ("analyst", "suggestion"):
             raise ValidationError("source must be analyst or suggestion")
@@ -1536,15 +2411,15 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("intel-orchestrator")
-        self._json(200, list_connectors(self.database_path))
+        self._json(
+            200, _page_items(list_connectors(self.database_path), query)
+        )
 
     def api_intel_connector_put(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("intel-orchestrator")
-        unknown = set(payload) - {"enabled"}
-        if unknown:
-            raise ValidationError(f"unsupported connector fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"enabled"}, "connector fields")
         self._json(200, set_connector_enabled(self.database_path, match.group(1), payload.get("enabled")))
 
     def api_intel_run_cancel(
@@ -1573,9 +2448,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._module("sniper")
         allowed = {"value", "type", "purpose", "legal_basis", "requested_by", "investigation_id", "async",
                    *sniper.DEFAULTS, "categories", "connectors"}
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(f"unsupported sniper fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, allowed, "sniper fields")
         background = payload.get("async", True)
         if not isinstance(background, bool):
             raise ValidationError("async must be a boolean")
@@ -1688,9 +2561,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("cti-exchange")
-        unknown = set(payload) - {"url", "private", "key"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"url", "private", "key"}, "fields")
         self._json(200, cti_platforms.configure(self.database_path, match.group(1), url=payload.get("url"), private=payload.get("private", False), key=payload.get("key")))
 
     def api_cti_platform_delete(
@@ -1721,7 +2592,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("cti-exchange")
-        self._json(200, cti_platforms.pushes(self.database_path, match.group(1)))
+        self._json(
+            200,
+            _page_items(
+                cti_platforms.pushes(self.database_path, match.group(1)), query
+            ),
+        )
 
     # --- AI assistant -----------------------------------------------------------
 
@@ -1735,9 +2611,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("ai-assistant")
-        unknown = set(payload) - {"model"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"model"}, "fields")
         self._json(200, assistant.set_model(self.database_path, payload.get("model")))
 
     def api_assistant_models(
@@ -1789,7 +2663,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("ai-assistant")
-        self._json(200, assistant.list_files(self.database_path))
+        self._json(
+            200, _page_items(assistant.list_files(self.database_path), query)
+        )
 
     def api_assistant_file_get(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
@@ -1810,15 +2686,13 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
         self._module("intel-orchestrator")
-        self._json(200, list_keys(self.database_path))
+        self._json(200, _page_items(list_keys(self.database_path), query))
 
     def api_intel_key_put(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("intel-orchestrator")
-        unknown = set(payload) - {"key"}
-        if unknown:
-            raise ValidationError(f"unsupported key fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"key"}, "key fields")
         self._json(200, set_key(self.database_path, match.group(1), payload.get("key")))
 
     def api_intel_key_delete(
@@ -1853,11 +2727,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("intel-orchestrator")
         allowed = {"value", "type", "connectors", "investigation_id", "use_cache", "async"}
-        unknown = set(payload) - allowed
-        if unknown:
-            raise ValidationError(
-                f"unsupported intel run fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, allowed, "intel run fields")
         use_cache = payload.get("use_cache", True)
         if not isinstance(use_cache, bool):
             raise ValidationError("use_cache must be a boolean")
@@ -1882,11 +2752,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("intel-orchestrator")
         self._module("investigations")
-        unknown = set(payload) - {"investigation_id", "connectors"}
-        if unknown:
-            raise ValidationError(
-                f"unsupported record fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, {"investigation_id", "connectors"}, "record fields")
         self._json(
             201,
             record_run_observation(
@@ -1902,11 +2768,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("intel-orchestrator")
         self._module("entities")
-        unknown = set(payload) - {"source_entity_id", "items", "investigation_id"}
-        if unknown:
-            raise ValidationError(
-                f"unsupported promote fields: {', '.join(sorted(unknown))}"
-            )
+        _reject_unknown_fields(payload, {"source_entity_id", "items", "investigation_id"}, "promote fields")
         self._json(
             201,
             promote_results(
@@ -1935,9 +2797,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._module("transforms")
         self._module("intel-orchestrator")
         self._module("entities")
-        unknown = set(payload) - {"entity_id", "transforms", "investigation_id", "parameters"}
-        if unknown:
-            raise ValidationError(f"unsupported transform fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"entity_id", "transforms", "investigation_id", "parameters"}, "transform fields")
         self._json(
             201,
             run_transforms(
@@ -1961,12 +2821,10 @@ class RequestHandler(BaseHTTPRequestHandler):
     # --- TAXII and Sigma ------------------------------------------------------
 
     def api_taxii_servers(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._json(200, taxii.list_servers(self.database_path))
+        self._json(200, _page_items(taxii.list_servers(self.database_path), query))
 
     def api_taxii_server_add(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
-        unknown = set(payload) - {"name", "discovery_url", "username", "password"}
-        if unknown:
-            raise ValidationError(f"unsupported TAXII fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"name", "discovery_url", "username", "password"}, "TAXII fields")
         self._json(201, taxii.add_server(self.database_path, name=payload.get("name"), discovery_url=payload.get("discovery_url"),
                                          username=payload.get("username", ""), password=payload.get("password", "")))
 
@@ -1986,9 +2844,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._error(502, str(exc))
 
     def api_taxii_pull(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
-        unknown = set(payload) - {"api_root", "collection_id", "added_after", "object_types", "max_objects"}
-        if unknown:
-            raise ValidationError(f"unsupported pull fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"api_root", "collection_id", "added_after", "object_types", "max_objects"}, "pull fields")
         try:
             self._json(201, taxii.pull(self.database_path, match.group(1), api_root=payload.get("api_root"),
                                        collection_id=payload.get("collection_id"), added_after=payload.get("added_after"),
@@ -2012,9 +2868,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def api_taxii_to_case(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         self._module("investigations")
-        unknown = set(payload) - {"investigation_id", "server_id", "collection_id", "object_ids"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"investigation_id", "server_id", "collection_id", "object_ids"}, "fields")
         self._json(201, taxii.indicators_to_case(self.database_path, investigation_id=payload.get("investigation_id"),
                                                  server_id=payload.get("server_id"), collection_id=payload.get("collection_id"),
                                                  object_ids=payload.get("object_ids")))
@@ -2078,7 +2932,12 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def api_evidence_notes(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
         self._module("evidence")
-        self._json(200, custody.list_notes(self.database_path, match.group(1)))
+        self._json(
+            200,
+            _page_items(
+                custody.list_notes(self.database_path, match.group(1)), query
+            ),
+        )
 
     def api_evidence_note_add(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         self._module("evidence")
@@ -2087,13 +2946,13 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._json(201, custody.add_note(self.database_path, match.group(1), payload.get("body")))
 
     def api_monitors(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._json(200, monitoring.list_monitors(self.database_path))
+        self._json(
+            200, _page_items(monitoring.list_monitors(self.database_path), query)
+        )
 
     def api_monitor_create(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         self._module("intel-orchestrator")
-        unknown = set(payload) - {"name", "value", "connectors", "interval_minutes", "investigation_id"}
-        if unknown:
-            raise ValidationError(f"unsupported monitor fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"name", "value", "connectors", "interval_minutes", "investigation_id"}, "monitor fields")
         self._json(201, monitoring.create_monitor(
             self.database_path, name=payload.get("name"), value=payload.get("value"), connector_ids=payload.get("connectors"),
             interval_minutes=payload.get("interval_minutes", 1440), investigation_id=payload.get("investigation_id"),
@@ -2121,17 +2980,15 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._json(200, monitoring.mark_read(self.database_path, payload.get("ids")))
 
     def api_plugins(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._json(200, plugins.list_plugins(self.database_path))
+        self._json(200, _page_items(plugins.list_plugins(self.database_path), query))
 
     def api_plugins_rescan(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
         self._module("plugins")
         plugins.load_approved(self.database_path)
-        self._json(200, plugins.list_plugins(self.database_path))
+        self._json(200, _page_items(plugins.list_plugins(self.database_path), query))
 
     def api_plugin_enable(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
-        unknown = set(payload) - {"sha256"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"sha256"}, "fields")
         self._json(200, plugins.enable(self.database_path, match.group(1), sha256=payload.get("sha256")))
 
     def api_plugin_disable(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
@@ -2147,27 +3004,21 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("relationship-graph")
-        unknown = set(payload) - {"run_id", "item", "investigation_id"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"run_id", "item", "investigation_id"}, "fields")
         self._json(201, add_to_graph(self.database_path, run_id=payload.get("run_id"), item=payload.get("item"), investigation_id=payload.get("investigation_id")))
 
     def api_graph_pivot(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("relationship-graph")
-        unknown = set(payload) - {"entity_id", "depth", "investigation_id"}
-        if unknown:
-            raise ValidationError(f"unsupported fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"entity_id", "depth", "investigation_id"}, "fields")
         self._json(201, auto_pivot(self.database_path, entity_id=payload.get("entity_id"), depth=payload.get("depth", 1), investigation_id=payload.get("investigation_id")))
 
     def api_graph_import(
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("relationship-graph")
-        unknown = set(payload) - {"content", "format", "file_name", "investigation_id", "commit"}
-        if unknown:
-            raise ValidationError(f"unsupported import fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"content", "format", "file_name", "investigation_id", "commit"}, "import fields")
         commit = payload.get("commit", False)
         if not isinstance(commit, bool):
             raise ValidationError("commit must be a boolean")
@@ -2206,9 +3057,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self, match: re.Match[str], query: dict[str, list[str]], payload: Any
     ) -> None:
         self._module("entity-resolution")
-        unknown = set(payload) - {"first", "second", "note", "level", "rule"}
-        if unknown:
-            raise ValidationError(f"unsupported resolution fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"first", "second", "note", "level", "rule"}, "resolution fields")
         self._json(
             200,
             dismiss_pair(
@@ -2226,9 +3075,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("entity-resolution")
         self._module("entities")
-        unknown = set(payload) - {"keep_id", "merge_id", "note", "level"}
-        if unknown:
-            raise ValidationError(f"unsupported merge fields: {', '.join(sorted(unknown))}")
+        _reject_unknown_fields(payload, {"keep_id", "merge_id", "note", "level"}, "merge fields")
         self._json(
             200,
             merge_entities(
@@ -2251,6 +3098,121 @@ class RequestHandler(BaseHTTPRequestHandler):
             "text/html; charset=utf-8",
             render_html_report(report).encode("utf-8"),
         )
+
+
+    # 107 aliases estáticos; nenhum handler é escolhido por nome do cliente.
+    def _w3_route_handler(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        _w3_route(self, match, query, payload)  # type: ignore[arg-type]
+
+    api_w3_acquisition_catalog = _w3_route_handler
+    api_w3_acquisition_preflight = _w3_route_handler
+    api_w3_acquisition_inspect = _w3_route_handler
+    api_w3_acquisition_plan = _w3_route_handler
+    api_w3_acquisition_verify = _w3_route_handler
+    api_w3_acquisition_custody = _w3_route_handler
+    api_w3_partitions_catalog = _w3_route_handler
+    api_w3_partitions_inspect = _w3_route_handler
+    api_w3_windows_catalog = _w3_route_handler
+    api_w3_windows_events = _w3_route_handler
+    api_w3_windows_artifacts = _w3_route_handler
+    api_w3_windows_registry = _w3_route_handler
+    api_w3_windows_system = _w3_route_handler
+    api_w3_windows_coverage = _w3_route_handler
+    api_w3_unix_catalog = _w3_route_handler
+    api_w3_unix_auth = _w3_route_handler
+    api_w3_unix_packages = _w3_route_handler
+    api_w3_unix_services = _w3_route_handler
+    api_w3_unix_network = _w3_route_handler
+    api_w3_unix_kernel = _w3_route_handler
+    api_w3_macos_catalog = _w3_route_handler
+    api_w3_macos_parse = _w3_route_handler
+    api_w3_macos_compare = _w3_route_handler
+    api_w3_macos_inspect_copy = _w3_route_handler
+    api_w3_browser_catalog = _w3_route_handler
+    api_w3_browser_parse = _w3_route_handler
+    api_w3_browser_compare = _w3_route_handler
+    api_w3_browser_inspect_copy = _w3_route_handler
+    api_w3_browser_bundle = _w3_route_handler
+    api_w3_mobile_catalog = _w3_route_handler
+    api_w3_mobile_parse = _w3_route_handler
+    api_w3_mobile_compare = _w3_route_handler
+    api_w3_mobile_inspect_copy = _w3_route_handler
+    api_w3_mobile_mask = _w3_route_handler
+    api_w3_documents_classify = _w3_route_handler
+    api_w3_documents_pdf = _w3_route_handler
+    api_w3_documents_ooxml = _w3_route_handler
+    api_w3_documents_odf = _w3_route_handler
+    api_w3_checks_catalog = _w3_route_handler
+    api_w3_cloud_analyze = _w3_route_handler
+    api_w3_containers_analyze = _w3_route_handler
+    api_w3_network_analyze = _w3_route_handler
+    api_w3_protocols_analyze = _w3_route_handler
+    api_vuln_context_status = _w3_route_handler
+    api_vuln_context_identifiers = _w3_route_handler
+    api_vuln_context_scoring = _w3_route_handler
+    api_vuln_context_decisions = _w3_route_handler
+    api_vuln_lifecycle_status = _w3_route_handler
+    api_vuln_lifecycle_imports = _w3_route_handler
+    api_vuln_lifecycle_matching = _w3_route_handler
+    api_vuln_lifecycle_remediation = _w3_route_handler
+    api_vuln_lifecycle_review = _w3_route_handler
+    api_sbom_analysis_status = _w3_route_handler
+    api_sbom_analysis_inventory = _w3_route_handler
+    api_sbom_analysis_licenses = _w3_route_handler
+    api_sbom_analysis_trust = _w3_route_handler
+    api_supply_chain_status = _w3_route_handler
+    api_supply_chain_workflows = _w3_route_handler
+    api_supply_chain_manifests = _w3_route_handler
+    api_supply_chain_dependencies = _w3_route_handler
+    api_supply_chain_notices = _w3_route_handler
+    api_supply_chain_origins = _w3_route_handler
+    api_supply_chain_inventories = _w3_route_handler
+    api_code_audit_status = _w3_route_handler
+    api_code_audit_import = _w3_route_handler
+    api_code_audit_baseline = _w3_route_handler
+    api_code_audit_terraform = _w3_route_handler
+    api_code_audit_cloud = _w3_route_handler
+    api_iac_audit_status = _w3_route_handler
+    api_iac_audit_manifests = _w3_route_handler
+    api_iac_audit_dependencies = _w3_route_handler
+    api_iac_audit_secrets = _w3_route_handler
+    api_iac_audit_review = _w3_route_handler
+    api_reverse_static_status = _w3_route_handler
+    api_reverse_static_annotations = _w3_route_handler
+    api_reverse_static_functions = _w3_route_handler
+    api_reverse_static_binaries = _w3_route_handler
+    api_w3_malware_catalog = _w3_route_handler
+    api_w3_malware_strings = _w3_route_handler
+    api_w3_malware_structure = _w3_route_handler
+    api_w3_malware_metadata = _w3_route_handler
+    api_w3_malware_signals = _w3_route_handler
+    api_w3_detection_catalog = _w3_route_handler
+    api_w3_detection_tests = _w3_route_handler
+    api_w3_detection_convert = _w3_route_handler
+    api_w3_detection_state = _w3_route_handler
+    api_w3_detection_content = _w3_route_handler
+    api_w3_hunt_catalog = _w3_route_handler
+    api_w3_hunt_timeline = _w3_route_handler
+    api_w3_hunt_coverage = _w3_route_handler
+    api_w3_hunt_temporal = _w3_route_handler
+    api_w3_hunt_bench = _w3_route_handler
+    api_w3_incident_catalog = _w3_route_handler
+    api_w3_incident_dossier = _w3_route_handler
+    api_w3_incident_checks = _w3_route_handler
+    api_w3_incident_ops = _w3_route_handler
+    api_w3_incident_closure = _w3_route_handler
+    api_w3_privacy_sharing_policy = _w3_route_handler
+    api_w3_privacy_jurisdictions = _w3_route_handler
+    api_w3_privacy_telemetry = _w3_route_handler
+    api_w3_privacy_plugin_assess = _w3_route_handler
+    api_w3_privacy_demo_dataset = _w3_route_handler
+    api_w3_governance_retention_check = _w3_route_handler
+    api_w3_governance_secret_preview = _w3_route_handler
+    api_w3_governance_vault_status = _w3_route_handler
+    api_w3_reliability_diagnostic = _w3_route_handler
+    api_w3_reliability_integrity = _w3_route_handler
 
 
 ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
@@ -2633,6 +3595,48 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
     ),
     (
         "GET",
+        re.compile(r"^/api/utilities/schema-audit$"),
+        "api_utilities_schema_audit",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "GET",
+        re.compile(r"^/api/utilities/schema-audit/migrations$"),
+        "api_utilities_schema_migrations",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "GET",
+        re.compile(r"^/api/utilities/schema-audit/wal$"),
+        "api_utilities_schema_wal",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "POST",
+        re.compile(r"^/api/utilities/deletion-audit/verify$"),
+        "api_utilities_deletion_verify",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "POST",
+        re.compile(r"^/api/utilities/deletion-audit$"),
+        "api_utilities_deletion_report",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "GET",
+        re.compile(r"^/api/utilities/parser-cache$"),
+        "api_utilities_parser_cache_get",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "DELETE",
+        re.compile(r"^/api/utilities/parser-cache$"),
+        "api_utilities_parser_cache_delete",
+        MAX_BODY_BYTES,
+    ),
+    (
+        "GET",
         re.compile(r"^/api/intel/connectors$"),
         "api_intel_connectors",
         MAX_BODY_BYTES,
@@ -2802,12 +3806,122 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
         "api_print_report",
         MAX_BODY_BYTES,
     ),
+    ("GET", re.compile(r"^/api/w3/acquisition/catalog$"), "api_w3_acquisition_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/acquisition/preflight$"), "api_w3_acquisition_preflight", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/acquisition/inspect$"), "api_w3_acquisition_inspect", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/acquisition/plan$"), "api_w3_acquisition_plan", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/acquisition/verify$"), "api_w3_acquisition_verify", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/acquisition/custody$"), "api_w3_acquisition_custody", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/partitions/catalog$"), "api_w3_partitions_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/partitions/inspect$"), "api_w3_partitions_inspect", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/windows/catalog$"), "api_w3_windows_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/windows/events$"), "api_w3_windows_events", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/windows/artifacts$"), "api_w3_windows_artifacts", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/windows/registry$"), "api_w3_windows_registry", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/windows/system$"), "api_w3_windows_system", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/windows/coverage$"), "api_w3_windows_coverage", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/unix/catalog$"), "api_w3_unix_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/unix/auth$"), "api_w3_unix_auth", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/unix/packages$"), "api_w3_unix_packages", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/unix/services$"), "api_w3_unix_services", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/unix/network$"), "api_w3_unix_network", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/unix/kernel$"), "api_w3_unix_kernel", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/macos/catalog$"), "api_w3_macos_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/macos/parse$"), "api_w3_macos_parse", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/macos/compare$"), "api_w3_macos_compare", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/macos/inspect-copy$"), "api_w3_macos_inspect_copy", MAX_FILE_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/browser/catalog$"), "api_w3_browser_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/browser/parse$"), "api_w3_browser_parse", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/browser/compare$"), "api_w3_browser_compare", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/browser/inspect-copy$"), "api_w3_browser_inspect_copy", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/browser/bundle$"), "api_w3_browser_bundle", MAX_FILE_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/mobile/catalog$"), "api_w3_mobile_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/mobile/parse$"), "api_w3_mobile_parse", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/mobile/compare$"), "api_w3_mobile_compare", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/mobile/inspect-copy$"), "api_w3_mobile_inspect_copy", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/mobile/mask$"), "api_w3_mobile_mask", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/documents/classify$"), "api_w3_documents_classify", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/documents/pdf$"), "api_w3_documents_pdf", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/documents/ooxml$"), "api_w3_documents_ooxml", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/documents/odf$"), "api_w3_documents_odf", MAX_FILE_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/checks/catalog$"), "api_w3_checks_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/cloud/analyze$"), "api_w3_cloud_analyze", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/containers/analyze$"), "api_w3_containers_analyze", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/network/analyze$"), "api_w3_network_analyze", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/protocols/analyze$"), "api_w3_protocols_analyze", MAX_FILE_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/vuln-context/status$"), "api_vuln_context_status", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/vuln-context/identifiers$"), "api_vuln_context_identifiers", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/vuln-context/scoring$"), "api_vuln_context_scoring", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/vuln-context/decisions$"), "api_vuln_context_decisions", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/vuln-lifecycle/status$"), "api_vuln_lifecycle_status", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/vuln-lifecycle/imports$"), "api_vuln_lifecycle_imports", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/vuln-lifecycle/matching$"), "api_vuln_lifecycle_matching", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/vuln-lifecycle/remediation$"), "api_vuln_lifecycle_remediation", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/vuln-lifecycle/review$"), "api_vuln_lifecycle_review", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/sbom/status$"), "api_sbom_analysis_status", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/sbom/inventory$"), "api_sbom_analysis_inventory", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/sbom/licenses$"), "api_sbom_analysis_licenses", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/sbom/trust$"), "api_sbom_analysis_trust", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/supply-chain/status$"), "api_supply_chain_status", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/supply-chain/workflows$"), "api_supply_chain_workflows", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/supply-chain/manifests$"), "api_supply_chain_manifests", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/supply-chain/dependencies$"), "api_supply_chain_dependencies", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/supply-chain/notices$"), "api_supply_chain_notices", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/supply-chain/origins$"), "api_supply_chain_origins", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/supply-chain/inventories$"), "api_supply_chain_inventories", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/code-audit/status$"), "api_code_audit_status", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/code-audit/import$"), "api_code_audit_import", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/code-audit/baseline$"), "api_code_audit_baseline", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/code-audit/terraform$"), "api_code_audit_terraform", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/code-audit/cloud$"), "api_code_audit_cloud", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/iac-audit/status$"), "api_iac_audit_status", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/iac-audit/manifests$"), "api_iac_audit_manifests", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/iac-audit/dependencies$"), "api_iac_audit_dependencies", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/iac-audit/secrets$"), "api_iac_audit_secrets", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/iac-audit/review$"), "api_iac_audit_review", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/reverse-static/status$"), "api_reverse_static_status", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/reverse-static/annotations$"), "api_reverse_static_annotations", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/reverse-static/functions$"), "api_reverse_static_functions", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/reverse-static/binaries$"), "api_reverse_static_binaries", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/malware/catalog$"), "api_w3_malware_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/malware/strings$"), "api_w3_malware_strings", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/malware/structure$"), "api_w3_malware_structure", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/malware/metadata$"), "api_w3_malware_metadata", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/malware/signals$"), "api_w3_malware_signals", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/detection/catalog$"), "api_w3_detection_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/detection/tests$"), "api_w3_detection_tests", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/detection/convert$"), "api_w3_detection_convert", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/detection/state$"), "api_w3_detection_state", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/detection/content$"), "api_w3_detection_content", MAX_FILE_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/hunt/catalog$"), "api_w3_hunt_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/hunt/timeline$"), "api_w3_hunt_timeline", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/hunt/coverage$"), "api_w3_hunt_coverage", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/hunt/temporal$"), "api_w3_hunt_temporal", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/hunt/bench$"), "api_w3_hunt_bench", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/incident/catalog$"), "api_w3_incident_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/incident/dossier$"), "api_w3_incident_dossier", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/incident/checks$"), "api_w3_incident_checks", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/incident/ops$"), "api_w3_incident_ops", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/incident/closure$"), "api_w3_incident_closure", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/privacy/sharing-policy$"), "api_w3_privacy_sharing_policy", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/privacy/jurisdictions$"), "api_w3_privacy_jurisdictions", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/privacy/telemetry$"), "api_w3_privacy_telemetry", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/privacy/plugin-assess$"), "api_w3_privacy_plugin_assess", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/privacy/demo-dataset$"), "api_w3_privacy_demo_dataset", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/governance/retention-check$"), "api_w3_governance_retention_check", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/w3/governance/secret-preview$"), "api_w3_governance_secret_preview", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/governance/vault-status$"), "api_w3_governance_vault_status", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/reliability/diagnostic$"), "api_w3_reliability_diagnostic", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/w3/reliability/integrity$"), "api_w3_reliability_integrity", MAX_BODY_BYTES),
 )
 
 
 def create_server(database: str | Path, port: int = 8000) -> ThreadingHTTPServer:
+    cache = _create_parser_cache(database)
+
     class BoundRequestHandler(RequestHandler):
         database_path = database
+        parser_cache = cache
 
     server = ThreadingHTTPServer(("127.0.0.1", port), BoundRequestHandler)
     server.daemon_threads = True
