@@ -178,7 +178,7 @@ def _records(value: object, cls: type, label: str) -> list[Any]:
 
 
 class Record:
-    """Common JSON helpers for the small record dataclasses below."""
+    """G-0954..G-0975: common JSON helpers for the record dataclasses below."""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)  # type: ignore[arg-type]
@@ -193,7 +193,7 @@ class Record:
 
 @dataclass
 class AuthorizedAction(Record):
-    """A containment action executed *outside* GARBAGE, with its authoriser."""
+    """G-0954: a containment action executed *outside* GARBAGE, with its authoriser."""
 
     id: str
     action: str
@@ -219,7 +219,7 @@ class AuthorizedAction(Record):
 
 @dataclass
 class Decision(Record):
-    """A declared decision, the alternatives considered and its rationale."""
+    """G-0963: a declared decision, the alternatives considered and its rationale."""
 
     id: str
     decision: str
@@ -245,7 +245,7 @@ class Decision(Record):
 
 @dataclass
 class RecommendationDisposition(Record):
-    """Why a response recommendation was *not* executed (documentation only)."""
+    """G-0964: why a recommendation was *not* executed (documentation only)."""
 
     id: str
     recommendation: str
@@ -271,7 +271,7 @@ class RecommendationDisposition(Record):
 
 @dataclass
 class EvidenceSource(Record):
-    """A planned source in the authorised scope; ``collected_at`` is empty until declared."""
+    """G-0967: a planned source in the authorised scope; ``collected_at`` is empty until declared."""
 
     id: str
     name: str
@@ -301,7 +301,7 @@ class EvidenceSource(Record):
 
 @dataclass
 class FailedAttempt(Record):
-    """A collection attempt reported as failed, with the reason returned."""
+    """G-0968: a collection attempt reported as failed, with the reason returned."""
 
     source_id: str
     at: str
@@ -319,7 +319,7 @@ class FailedAttempt(Record):
 
 @dataclass
 class AcquisitionStep(Record):
-    """Declared acquisition order and the collection side effect to explain."""
+    """G-0958: declared acquisition order and the collection side effect to explain."""
 
     source_id: str
     position: int
@@ -337,7 +337,7 @@ class AcquisitionStep(Record):
 
 @dataclass
 class ChecklistItem(Record):
-    """A local reminder for collection: tool and timestamp are operator fields."""
+    """G-0956/G-0957: a local collection reminder with operator tool and timestamp."""
 
     id: str
     title: str
@@ -359,7 +359,7 @@ class ChecklistItem(Record):
 
 @dataclass
 class LogSource(Record):
-    """A declared log source with its expected expiry and preservation reference."""
+    """G-0965: a declared log source with its expiry and preservation reference."""
 
     id: str
     name: str
@@ -379,7 +379,7 @@ class LogSource(Record):
 
 @dataclass
 class RetentionWindow(Record):
-    """Declared log-retention window; previous declarations stay in ``history``."""
+    """G-0966: declared log-retention window; previous declarations stay in ``history``."""
 
     start: str = ""
     end: str = ""
@@ -404,7 +404,7 @@ class RetentionWindow(Record):
 
 @dataclass
 class Dependency(Record):
-    """An operational dependency declared by the administrator."""
+    """G-0960: an operational dependency declared by the administrator."""
 
     id: str
     name: str
@@ -424,7 +424,7 @@ class Dependency(Record):
 
 @dataclass
 class ServiceImpact(Record):
-    """Technical impact declared for one affected service."""
+    """G-0959/G-0961: technical impact declared for one affected service."""
 
     service: str
     observed_effect: str
@@ -452,7 +452,7 @@ class ServiceImpact(Record):
 
 @dataclass
 class StatusChange(Record):
-    """One appended entry of the audited status board."""
+    """G-0962: one appended entry of the audited status board."""
 
     at: str
     to_status: str
@@ -472,7 +472,7 @@ class StatusChange(Record):
 
 @dataclass
 class TaskNode(Record):
-    """A task with explicit dependencies, blockers and an operational role."""
+    """G-0969/G-0970: a task with dependencies, blockers and an operational role."""
 
     id: str
     title: str
@@ -494,7 +494,7 @@ class TaskNode(Record):
 
 @dataclass
 class Statement(Record):
-    """A fact, hypothesis, risk or decision kept in its own report section."""
+    """G-0972: a fact, hypothesis, risk or decision in its own report section."""
 
     id: str
     kind: str
@@ -512,7 +512,7 @@ class Statement(Record):
 
 @dataclass
 class ImpactAssessment(Record):
-    """Declared availability/integrity/confidentiality ratings for one service."""
+    """G-0973: declared availability/integrity/confidentiality ratings for one service."""
 
     id: str
     service: str
@@ -535,7 +535,7 @@ class ImpactAssessment(Record):
 
 @dataclass
 class Isolation(Record):
-    """A service isolated by administrator decision, recorded without acting."""
+    """G-0974: a service isolated by administrator decision, recorded without acting."""
 
     id: str
     service: str
@@ -562,7 +562,7 @@ class Isolation(Record):
 
 @dataclass
 class RestoreEvent(Record):
-    """A backup restore event tied to the evidence that validated the backup."""
+    """G-0975: a backup restore event tied to the evidence that validated the backup."""
 
     id: str
     backup_ref: str
@@ -609,7 +609,7 @@ _LIST_FIELDS: dict[str, type] = {
 
 @dataclass
 class IRDossier(Record):
-    """All declared response material for one incident, serialisable offline."""
+    """G-0954..G-0975: all declared response material for one incident, serialisable offline."""
 
     incident_id: str
     title: str
@@ -736,7 +736,7 @@ def update_checklist_item(
     note: object = _MISSING,
     ref: object = _MISSING,
 ) -> ChecklistItem:
-    """Update one collection reminder; omitted fields keep their old values."""
+    """G-0956/G-0957: update one collection reminder; omitted fields are kept."""
     if kind not in COLLECTION_TEMPLATES:
         raise ValidationError(f"kind must be one of: {', '.join(COLLECTION_TEMPLATES)}")
     step_id = _text(step_id, "step_id", limit=200, required=True)
@@ -910,7 +910,7 @@ def add_evidence_source(
     authorized: bool = True,
     note: str = "",
 ) -> EvidenceSource:
-    """Register a planned source; registration is not collection."""
+    """G-0967: register a planned source; registration is not collection."""
     record = EvidenceSource(
         id=id,
         name=name,
@@ -928,7 +928,7 @@ def add_evidence_source(
 def mark_collected(
     dossier: IRDossier, source_id: str, *, at: str, collection_ref: str
 ) -> EvidenceSource:
-    """Declare that a source was collected and where its local record lives."""
+    """G-0967: declare that a source was collected and where its local record lives."""
     record = _find(dossier, "evidence_sources", source_id, "source_id")
     record.collected_at = _at(at, "at")
     record.collection_ref = _text(
@@ -999,7 +999,7 @@ def plan_acquisition_order(
 
 
 def acquisition_summary(dossier: IRDossier) -> str:
-    """Render the declared acquisition order as an explanatory local note."""
+    """G-0958: render the declared acquisition order as an explanatory local note."""
     if not isinstance(dossier, IRDossier):
         raise ValidationError("dossier must be an IRDossier")
     lines = []
@@ -1019,7 +1019,7 @@ def add_log_source(
     expires_at: str,
     note: str = "",
 ) -> LogSource:
-    """Register a log source and its declared automatic expiry date."""
+    """G-0965: register a log source and its declared automatic expiry date."""
     record = LogSource(id=id, name=name, expires_at=expires_at, note=note)
     if any(item.id == record.id for item in dossier.log_sources):
         raise ValidationError(f"duplicate log source id {record.id!r}")
@@ -1030,7 +1030,7 @@ def add_log_source(
 def mark_log_preserved(
     dossier: IRDossier, source_id: str, *, preserved_ref: str
 ) -> LogSource:
-    """Record the local preservation reference for a declared log source."""
+    """G-0965: record the local preservation reference for a declared log source."""
     record = _find(dossier, "log_sources", source_id, "source_id")
     record.preserved_ref = _text(
         preserved_ref, "preserved_ref", limit=2000, required=True
@@ -1096,7 +1096,7 @@ def set_retention_window(
 
 
 def within_retention(window: RetentionWindow, day: str) -> bool:
-    """True when a declared ISO date falls inside the declared window."""
+    """G-0966: True when a declared ISO date falls inside the declared window."""
     if not isinstance(window, RetentionWindow):
         raise ValidationError("window must be a RetentionWindow")
     value = _day(day, "day")
@@ -1160,7 +1160,7 @@ def add_service_impact(
 
 
 def critical_services(dossier: IRDossier) -> list[ServiceImpact]:
-    """Declared critical services, in insertion order."""
+    """G-0961: declared critical services, in insertion order."""
     if not isinstance(dossier, IRDossier):
         raise ValidationError("dossier must be an IRDossier")
     return [item for item in dossier.service_impacts if item.critical]
@@ -1179,7 +1179,7 @@ def service_dependency_map(dossier: IRDossier) -> dict[str, dict[str, list[str]]
 
 
 def current_status(dossier: IRDossier) -> str:
-    """The last status appended to the audited board (default: ``declared``)."""
+    """G-0962: the last status appended to the audited board (default: ``declared``)."""
     if not isinstance(dossier, IRDossier):
         raise ValidationError("dossier must be an IRDossier")
     return dossier.status_changes[-1].to_status if dossier.status_changes else "declared"
@@ -1206,7 +1206,7 @@ def change_status(
 
 
 def status_board(dossier: IRDossier) -> list[dict[str, Any]]:
-    """Return an append-only, numbered view of the audited status board."""
+    """G-0962: return an append-only, numbered view of the audited status board."""
     if not isinstance(dossier, IRDossier):
         raise ValidationError("dossier must be an IRDossier")
     return [
@@ -1241,7 +1241,7 @@ def add_task(
 
 
 def assign_role(dossier: IRDossier, task_id: str, role: str) -> TaskNode:
-    """Assign an operational role label to a task; people are never stored."""
+    """G-0970: assign an operational role label to a task; people are never stored."""
     record = _find(dossier, "tasks", task_id, "task_id")
     record.role = _role(role, "role")
     return record
@@ -1281,14 +1281,14 @@ def task_order(dossier: IRDossier) -> list[str]:
 
 
 def mark_task_done(dossier: IRDossier, task_id: str, done: bool) -> TaskNode:
-    """Record task progress; dependencies are never auto-completed."""
+    """G-0969: record task progress; dependencies are never auto-completed."""
     record = _find(dossier, "tasks", task_id, "task_id")
     record.done = _flag(done, "done", False)
     return record
 
 
 def ready_tasks(dossier: IRDossier) -> list[TaskNode]:
-    """Tasks whose dependencies and blockers are all declared done."""
+    """G-0969: tasks whose dependencies and blockers are all declared done."""
     if not isinstance(dossier, IRDossier):
         raise ValidationError("dossier must be an IRDossier")
     by_id = {item.id: item for item in dossier.tasks}
@@ -1377,9 +1377,11 @@ def isolate_service(
 
 
 def restore_isolation(dossier: IRDossier, isolation_id: str, *, at: str) -> Isolation:
-    """Record that a previously isolated service was declared restored."""
+    """G-0974: record that a previously isolated service was declared restored."""
     record = _find(dossier, "isolations", isolation_id, "isolation_id")
     restored = _at(at, "restored_at")
+    if restored < record.at:
+        raise ValidationError("restored_at must not precede the isolation declaration")
     if record.restored_at and restored < record.restored_at:
         raise ValidationError("restored_at must not precede the previous declaration")
     record.restored_at = restored
@@ -1387,7 +1389,7 @@ def restore_isolation(dossier: IRDossier, isolation_id: str, *, at: str) -> Isol
 
 
 def active_isolations(dossier: IRDossier) -> list[Isolation]:
-    """Isolations without a declared restoration timestamp."""
+    """G-0974: isolations without a declared restoration timestamp."""
     if not isinstance(dossier, IRDossier):
         raise ValidationError("dossier must be an IRDossier")
     return [item for item in dossier.isolations if not item.restored_at]
@@ -1421,7 +1423,7 @@ def record_restore(
 
 
 def verify_restore_event(event: RestoreEvent) -> bool:
-    """Check that a restore event has both a backup and a validation reference."""
+    """G-0975: check that a restore event has both a backup and a validation reference."""
     if not isinstance(event, RestoreEvent):
         raise ValidationError("event must be a RestoreEvent")
     return bool(event.backup_ref and event.validation_ref and event.outcome != "unknown")
@@ -1437,10 +1439,15 @@ def situation_update(dossier: IRDossier) -> str:
         raise ValidationError("dossier must be an IRDossier")
     facts = [item for item in dossier.statements if item.kind == "fact"]
     done = [item for item in dossier.tasks if item.done]
+    by_id = {item.id: item for item in dossier.tasks}
     blocked = [
         item
         for item in dossier.tasks
-        if not item.done and (item.depends_on or item.blocked_by)
+        if not item.done
+        and any(
+            ref not in by_id or not by_id[ref].done
+            for ref in (*item.depends_on, *item.blocked_by)
+        )
     ]
     lines = [
         f"Incidente {dossier.incident_id}: {dossier.title}",
