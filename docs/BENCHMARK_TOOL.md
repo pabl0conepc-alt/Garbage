@@ -2,8 +2,9 @@
 
 `tools/benchmark.py` is an opt-in developer CLI that measures elapsed time and
 peak traced memory of local parsers against controlled synthetic datasets. It
-addresses G-1151 (repeatable local parser measurement) and G-1152 (native
-backend versus Python fallback comparison). It is standard library only.
+addresses G-1151 (repeatable local parser measurement) and G-1152 (peak traced
+memory in controlled datasets plus native backend versus Python fallback
+comparison). It is standard library only.
 
 The tool never reads a user file as input, resolves a URL, starts a process,
 executes input bytes or writes anywhere except the single `--output` path. Every
@@ -107,7 +108,7 @@ They never touch the network or a real sample.
 
 ## Non-goals
 
-- No CI performance gate, load test or claimed speedup (G-1153).
+- No CI performance gate, load test or claimed speedup (G-1151/G-1152).
 - No fuzzing, sanitizer builds, native build step or subprocess isolation.
 - No real or user-supplied samples, no URL or file input, no person-related data.
 - No change to parser behaviour or to the production native/fallback selection.
