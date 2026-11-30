@@ -191,6 +191,7 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b|(?:[0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}\b")
 _EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
 _HEX_RE = re.compile(r"\b[0-9A-Fa-f]{12,}\b")
+_AAA_COMMAND_RE = re.compile(r"(?i)\b(?:cmd|command)\s*=\s*[^\r\n]*")
 
 
 def _normalize_mac(value: object) -> str:
@@ -231,6 +232,7 @@ def mask_identifiers(value: object) -> str:
     keys = (
         "user", "username", "userid", "account", "name", "session", "session_id",
         "session-id", "calling_station_id", "nas_identifier", "common_name", "peer",
+        "cmd", "command",
     )
     for key in keys:
         text = re.sub(
@@ -657,14 +659,23 @@ _INDUSTRIAL_ETHERTYPES = {0x8892, 0x88A4, 0x88AB, 0x88CD, 0x88E3, 0x88F7}
 
 
 def classify_ethertype(value: object) -> dict[str, Any]:
-    """G-0579: name an Ethernet protocol number without decoding its payload."""
-    number = _int(value) if not isinstance(value, str) else _int(value)
-    if isinstance(value, str) and value.lower().startswith("0x"):
-        number = int(value, 16)
+    """G-0579: name an Ethernet protocol number without decoding its payload.
+
+    Malformed values are reported as unrecognized instead of raising, so a
+    single bad row cannot abort an inventory or a capture report.
+    """
+    number = _int(value)
+    if isinstance(value, str) and value.strip().lower().startswith("0x"):
+        try:
+            number = int(value.strip(), 16)
+        except ValueError:
+            number = -1
+    if not 0 <= number <= 0xFFFF:
+        number = -1
     name = ETHERTYPE_NAMES.get(number, "unrecognized")
     return {
         "ethertype": number,
-        "ethertype_hex": f"0x{number:04X}",
+        "ethertype_hex": f"0x{number:04X}" if number >= 0 else "invalid",
         "name": name,
         "industrial": number in _INDUSTRIAL_ETHERTYPES,
         "recognized": number in ETHERTYPE_NAMES,
@@ -957,7 +968,7 @@ def _fw_event(
     interface: str = "", timestamp: str = "", message: str = "",
 ) -> dict[str, Any]:
     return {
-        "vendor": vendor, "action": action.lower(), "protocol": protocol.lower(),
+        "vendor": vendor, "action": _canonical_action(action), "protocol": protocol.lower(),
         "src_ip": src_ip, "dst_ip": dst_ip, "src_port": src_port, "dst_port": dst_port,
         "interface": interface, "timestamp": timestamp, "message": _clip(message),
         "offset": offset, "line": _clip(line),
@@ -975,7 +986,20 @@ def _log_timestamp(line: str) -> str:
         return match.group(1)
     iso = re.search(r"\d{4}-\d{2}-\d{2}T[\d:.]+Z?", line)
     return iso.group(0) if iso else ""
-_ACTION_RE = re.compile(r"(?i)\b(accepted|accept|allowed|pass|permit|denied|deny|drop|dropped|reject|rejected|block|blocked)\b")
+_ACTION_RE = re.compile(r"(?i)\b(accepted|accept|allowed|pass|permit|permitted|denied|deny|drop|dropped|reject|rejected|block|blocked|discard|discarded)\b")
+_ACTION_CANONICAL = {
+    "accept": "allow", "accepted": "allow", "allow": "allow", "allowed": "allow",
+    "pass": "allow", "permit": "allow", "permitted": "allow",
+    "deny": "deny", "denied": "deny", "drop": "deny", "dropped": "deny",
+    "reject": "deny", "rejected": "deny", "block": "deny", "blocked": "deny",
+    "discard": "deny", "discarded": "deny",
+}
+
+
+def _canonical_action(value: object) -> str:
+    """Collapse vendor wording to the canonical ``allow``/``deny`` pair."""
+    token = _text(value).lower()
+    return _ACTION_CANONICAL.get(token, token)
 
 
 def parse_iptables_log(source: object) -> list[dict[str, Any]]:
@@ -1948,9 +1972,8 @@ def parse_dhcp_snooping_log(source: object) -> list[dict[str, Any]]:
         mac_match = _MAC_RE.search(line)
         vlan_match = _SWITCH_VLAN_RE.search(line)
         port_match = _SWITCH_PORT_RE.search(line)
-        action = "deny" if _ACTION_RE.search(line) and any(word in lower for word in ("deny", "drop", "block")) else (
-            "permit" if any(word in lower for word in ("permit", "allow")) else ""
-        )
+        action_match = _ACTION_RE.search(line)
+        action = _canonical_action(action_match.group(1)) if action_match else ""
         events.append({
             "protocol": "DHCP-snooping", "event": event, "action": action,
             "vlan": _int(vlan_match.group(1)) if vlan_match else None,
@@ -1983,9 +2006,8 @@ def parse_dai_log(source: object) -> list[dict[str, Any]]:
             event = "permitted"
         else:
             event = "observed"
-        action = "deny" if any(word in lower for word in ("deny", "drop", "discard", "block")) else (
-            "permit" if any(word in lower for word in ("permit", "allow")) else ""
-        )
+        action_match = _ACTION_RE.search(line)
+        action = _canonical_action(action_match.group(1)) if action_match else ""
         events.append({
             "protocol": "DAI", "event": event, "action": action,
             "vlan": _int(vlan_match.group(1)) if vlan_match else None,
@@ -2034,11 +2056,17 @@ def _aaa_event(
             if fields.get(key):
                 fields[key] = "***" if key in wholesale else mask_identifiers(fields[key])
                 masked_fields.append(key)
+        text = mask_identifiers(line)
+        # A command may contain spaces or arguments; redact the whole value in
+        # the free-text copy as well, not just the parsed ``command`` field.
+        if "command" in keys:
+            text = _AAA_COMMAND_RE.sub("cmd=***", text)
+    else:
+        text = _clip(line)
     result = {
         "protocol": protocol, "event": event, "offset": offset,
-        "message": mask_identifiers(line) if mask else _clip(line),
-        "masked": mask, "masked_fields": sorted(masked_fields),
-        "line": mask_identifiers(line) if mask else _clip(line),
+        "message": text, "masked": mask, "masked_fields": sorted(masked_fields),
+        "line": text,
     }
     result.update(fields)
     return result
@@ -2083,7 +2111,10 @@ def parse_tacacs_log(source: object, mask: bool = True) -> list[dict[str, Any]]:
             "command": _first_key(values, ("cmd", "command")),
             "nas_ip": _first_key(values, ("address", "nas-ip", "peer")) or (addresses[0] if addresses else ""),
         }
-        events.append(_aaa_event("TACACS+", event, offset, line, fields, ("user", "nas_ip", "task_id"), mask))
+        events.append(_aaa_event(
+            "TACACS+", event, offset, line, fields,
+            ("user", "nas_ip", "task_id", "command"), mask,
+        ))
         if len(events) >= MAX_ITEMS:
             break
     return events
@@ -2207,28 +2238,30 @@ def _cisco_acl_rules(source: object) -> list[dict[str, Any]]:
         if match is None:
             continue
         tokens = match.group("rest").split()
-        src = "any"
-        dst = "any"
-        src_port = dst_port = ""
-        index = 0
-        if tokens:
-            if tokens[0].lower() == "host" and len(tokens) > 1:
-                src, index = tokens[1], 2
-            elif tokens[0].lower() != "any":
-                src, index = tokens[0], 2 if len(tokens) > 1 and re.fullmatch(r"0x[0-9A-Fa-f]+|\d+\.\d+\.\d+\.\d+", tokens[1]) else 1
-            else:
-                index = 1
-        if index < len(tokens):
-            if tokens[index].lower() == "host" and index + 1 < len(tokens):
-                dst, index = tokens[index + 1], index + 2
-            elif tokens[index].lower() != "any":
-                dst = tokens[index]
-        for position, token in enumerate(tokens):
-            if token.lower() in ("eq", "gt", "lt", "neq") and position + 1 < len(tokens):
-                if position < index:
-                    src_port = tokens[position + 1]
-                else:
-                    dst_port = tokens[position + 1]
+        operators = ("eq", "gt", "lt", "neq")
+
+        def read_address(position: int) -> tuple[str, int]:
+            if position >= len(tokens):
+                return "any", position
+            token = tokens[position].lower()
+            if token == "any":
+                return "any", position + 1
+            if token == "host" and position + 1 < len(tokens):
+                return tokens[position + 1], position + 2
+            end = position + 1
+            if end < len(tokens) and re.fullmatch(r"0x[0-9A-Fa-f]+|(?:\d+\.){3}\d+", tokens[end]):
+                end += 1  # wildcard mask belongs to the same address
+            return tokens[position], end
+
+        def read_port(position: int) -> tuple[str, int]:
+            if position + 1 < len(tokens) and tokens[position].lower() in operators:
+                return tokens[position + 1], position + 2
+            return "", position
+
+        src, position = read_address(0)
+        src_port, position = read_port(position)
+        dst, position = read_address(position)
+        dst_port, _position = read_port(position)
         rules.append(_acl_rule(
             "cisco", match.group("action"), match.group("protocol"), src, src_port,
             dst, dst_port, stripped, offset, _int(match.group("seq")),
