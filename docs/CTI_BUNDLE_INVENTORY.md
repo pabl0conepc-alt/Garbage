@@ -7,7 +7,7 @@ compartilhado (`cti_bundle_model.py`) pelos readers de
 `db.py`, sem mudança de esquema**, sem rede, sem subprocesso, sem `eval`/`exec`
 e sem escrita de dados de entrada. A entrada do chamador nunca é alterada.
 
-Testes: `python3 -m unittest tests.test_cti_bundle_inventory -v` (43 testes).
+Testes: `python3 -m unittest tests.test_cti_bundle_inventory -v` (53 testes).
 
 ## Contrato consumido
 
@@ -49,10 +49,14 @@ report.totals["objects_out"]            # contagens determinísticas
    pessoa (`person`, `user-account`, `identity` com `identity_class=individual`)
    são excluídos com nota `PERSON_OBJECT_SKIPPED`.
 2. **Allowlist.** Somente campos não-pessoais conhecidos de STIX/MISP/OpenCTI
-   (mais campos customizados `x_*` sem marcador de pessoa) são lidos. Nomes como
-   `username`, `user_id`, `email`, `full_name`, `account_login`, `phone` e
-   `contact_information` nunca são lidos nem emitidos. `created_by_ref` é uma
-   referência CTI, não um campo de pessoa, e é mantido.
+   (mais campos customizados `x_*` sem marcador de pessoa) são lidos. O filtro
+   é aplicado em **todos os níveis**: um contêiner permitido como `extensions`
+   ou `external_references` não é porta de entrada para `username`/`email`.
+   Aliases com separadores ou `camelCase` (`e-mail`, `e_mail`, `user_name`,
+   `firstName`, `lastName`, `birth_date`, `contact_info`, `surname`) também são
+   reconhecidos por comparação compacta e por tokens. `created_by_ref` é uma
+   referência CTI, não um campo de pessoa, e é mantido. Chaves de pessoa em
+   proveniência declarada por campo são igualmente descartadas.
 3. **Proveniência por campo.** Rótulos declarados (`source`, `origin`,
    `provenance`, coleção, rótulo do bundle) e definições por campo vindas do
    reader são anexados a **cada campo** da projeção. Nada é inferido do valor:
@@ -65,7 +69,10 @@ report.totals["objects_out"]            # contagens determinísticas
    determinística — nunca pela posição na entrada — e nenhum objeto é
    descartado: `occurrences` registra quantas entradas foram fundidas.
    O mesmo conteúdo sob ids diferentes gera `CONTENT_DUPLICATE_IDS`; o mesmo id
-   com conteúdos diferentes gera `ID_CONFLICT`.
+   com conteúdos diferentes gera `ID_CONFLICT`. Se um id declarado colidir com
+   o digest de conteúdo de um objeto sem id, o segundo grupo recebe um sufixo
+   determinístico derivado da chave do grupo (`OBJECT_ID_COLLISION`), para que
+   `by_id` não perca entradas e consultas não devolvam duplicatas.
 5. **Identidade.** `stable_id` usa o primitivo do contrato sobre o objeto
    original; `digest` é o SHA-256 canônico dos campos permitidos, e
    `content_digest` ignora campos de identidade. Todas as listas emitidas são
@@ -135,8 +142,10 @@ logicamente iguais, em ordens diferentes, produzem os mesmos bytes canônicos
 Critérios de `query_cti_index`: `object_id`, `stable_id`, `type`, `family`,
 `source`, `field`, `value`, `reason_code` e `limit` (padrão 50, máximo 1000).
 Cada critério aceita uma string ou uma lista para OR. `field`/`value` filtram
-campos não-pessoais declarados; o valor é comparado tanto em forma textual como
-canônica. Campo de consulta desconhecido ou `limit` inválido levanta
+campos não-pessoais declarados **em conjunto**: quando ambos são informados, o
+valor é comparado somente nos campos nomeados, não em qualquer campo do objeto;
+o valor é comparado tanto em forma textual como canônica. Campo de consulta
+desconhecido ou `limit` inválido levanta
 `ValidationError` (`UNKNOWN_QUERY_FIELD`, `INVALID_QUERY_VALUE`). Sem resultados,
 a nota `QUERY_NO_MATCH` é emitida; quando `limit` corta a lista,
 `QUERY_TRUNCATED` registra o total.
@@ -144,9 +153,11 @@ a nota `QUERY_NO_MATCH` é emitida; quando `limit` corta a lista,
 O documento é um sidecar derivado: perdê-lo nunca perde a origem. A persistência
 é explícita e opcional — `write_cti_index(index, path, directory)` e
 `read_cti_index(path, directory)` exigem um diretório fornecido pelo analista,
-recusam `..`/`symlinks` que saiam dele (`PATH_ESCAPE`) e usam escrita atômica.
-Reindexar um documento (ou um relatório de inventário/classificação) produz o
-mesmo `digest`.
+recusam `..` que saia dele (`PATH_ESCAPE`), recusam links simbólicos e o próprio
+diretório como arquivo (`INVALID_FILE_TYPE`) e usam escrita atômica. A gravação
+canoniza o documento antes de serializar, para que conjuntos e outros valores
+não-JSON não dependam de `PYTHONHASHSEED`. Reindexar um documento (ou um
+relatório de inventário/classificação) produz o mesmo `digest`.
 
 ## Limites e segurança
 
@@ -164,8 +175,10 @@ Códigos de issue/nota emitidos por este módulo (todos declarados em
 `DEDUPLICATED_BY_ID`, `PROVENANCE_BY_FIELD`, `CLASSIFICATION_NOT_ATTRIBUTION`,
 `FIELD_INDEX_TRUNCATED`, `QUERY_TRUNCATED`, `QUERY_NO_MATCH`,
 `INDEX_SCHEMA_INVALID`, `INDEX_TOO_LARGE`, `UNKNOWN_QUERY_FIELD`,
-`INVALID_QUERY_VALUE` e `INPUT_TRUNCATED`. Issues de readers são preservadas
-com os códigos próprios deles.
+`INVALID_QUERY_VALUE`, `INPUT_TRUNCATED`, `OBJECT_ID_COLLISION`, `PATH_ESCAPE`,
+`INVALID_FILE_TYPE`, `UNREADABLE_FILE`, `INVALID_JSON`, `INVALID_SOURCE`,
+`NOT_OBJECT` e `UNKNOWN_FIELD`. Issues de readers são preservadas com os códigos
+próprios deles.
 
 Este módulo não compara bundles, não verifica assinaturas, não atribui autoria,
  não afirma monitoramento em tempo real e não toca a API ou a UI — esses pacotes

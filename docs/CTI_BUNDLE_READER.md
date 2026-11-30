@@ -6,9 +6,12 @@ pelo operador** em bundles do modelo compartilhado
 campo**: cada campo normalizado aponta para o local exato do documento de origem.
 
 Somente biblioteca padrão: sem rede, sem PyMISP, sem subprocesso, sem SQL, sem
-escrita em disco e sem execução de dados fornecidos pelo chamador. Um caminho de
-arquivo é aberto apenas para leitura, depois de validado e limitado em tamanho.
-A entrada nunca é alterada.
+escrita em disco e sem execução de dados fornecidos pelo chamador. A cópia da
+entrada usa apenas iteração de contêineres e construção de escalares — ganchos
+`__deepcopy__` fornecidos pelo chamador nunca são executados. Um caminho de
+arquivo é aberto apenas para leitura com `O_NOFOLLOW`, e o descritor é
+reverificado (tipo regular e tamanho) para que uma troca por *symlink* entre a
+validação e a abertura não leia fora da árvore. A entrada nunca é alterada.
 
 Testes: `python3 -m unittest tests.test_cti_bundle_reader -v`.
 
@@ -127,7 +130,9 @@ OpenCTI $.data.entities.edges[0].node.standard_id
   `data.<nome>.nodes[]`, listas de entidades ou uma entidade isolada são
   normalizadas para `entity_type` + `standard_id`/`x_opencti_id`/`id`.
 * Entidades ficam agrupadas em `collections` pelo próprio `entity_type`, com
-  proveniência apontando para o nó GraphQL de origem.
+  proveniência apontando para o nó GraphQL de origem. Um contêiner que declara
+  `entity_type` diretamente também é lido como entidade, mesmo quando outro
+  contêiner do mesmo `data` já forneceu nós via `edges`/`nodes`.
 * Um bundle STIX produzido pelo OpenCTI é lido pelo normalizador STIX e gera a
   nota `OPENCTI_STIX_BUNDLE` — nenhum campo é reescrito.
 
@@ -143,6 +148,11 @@ OpenCTI $.data.entities.edges[0].node.standard_id
 | `MAX_MESSAGES` | 500 | issues/notas são limitadas com `REPORT_TRUNCATED` |
 | `MAX_PATH_TEXT` | 512 | caminhos de proveniência são cortados ao fim |
 
+`_depth` e `_estimated_bytes` também percorrem `set`/`frozenset`, para que um
+valor aninhado nesses contêineres não escape dos limites de profundidade e
+tamanho. Números não finitos (`NaN`, `inf`) em campos `number` ou `text` geram
+`FIELD_TYPE_INVALID` em vez de serem convertidos em texto.
+
 As três constantes compartilhadas são importadas de `cti_bundle_model` quando
 ele está presente; antes da integração, os valores do contrato são usados como
 fallback local. Erros de limite usam a assinatura do modelo
@@ -152,10 +162,18 @@ fallback local. Erros de limite usam a assinatura do modelo
 
 Nenhum campo de pessoa, usuário ou conta (`creator`, `author`, `username`,
 `user_id`, `email`, `first_name`, `owner`, `password`, …) é lido ou copiado,
-inclusive dentro de valores aninhados. Quando esses campos existem na entrada,
-o leitor registra `PERSON_FIELD_DROPPED` com os nomes declarados, sem copiar os
-valores. Identidades STIX com `identity_class = "individual"` têm o `name`
-suprimido. Correlação usa somente referências entre objetos CTI declarados.
+inclusive dentro de valores aninhados (por exemplo `extensions` e
+`external_references`). Antes de comparar, a chave é normalizada: compactação
+Unicode (NFKC), remoção de espaços, separadores e caracteres invisíveis
+(zero-width), divisão de camelCase e minúsculas. Assim ` author `,
+`auth\u200bor`, `firstName`, ` user name `, `owner` e `e-mail` são todos
+reconhecidos como aliases de pessoa em qualquer profundidade. Referências de
+objetos CTI (`created_by_ref`, `x_opencti_created_by_ref`) e observáveis
+(`user-account`, `email-addr`, `email-message`) são mantidos: não nomeiam
+pessoas. Quando campos de pessoa existem na entrada, o leitor registra
+`PERSON_FIELD_DROPPED` com os nomes declarados, sem copiar os valores.
+Identidades STIX com `identity_class = "individual"` têm o `name` suprimido.
+Correlação usa somente referências entre objetos CTI declarados.
 
 ## Integração
 

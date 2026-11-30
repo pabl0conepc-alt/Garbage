@@ -30,6 +30,7 @@ import math
 import os
 import re
 import stat
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
@@ -50,11 +51,80 @@ MAX_PATH_DEPTH = 8
 
 _BYTES_TAG = "__cti_bundle_model_bytes__"
 _SET_TAG = "__cti_bundle_model_set__"
+_RESERVED_TAGS = frozenset({_BYTES_TAG, _SET_TAG})
+_KEY_ESCAPE = "~"
 _CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _ALLOWED_FIELDS = frozenset(
     {"source", "objects", "collections", "declared_digests"}
 )
 _JSON_SEPARATORS = (",", ":")
+
+# Person/account keys are never recorded in a bundle. Keys are normalised
+# before matching so padded, zero-width, camelCase and separator variants of
+# the same alias cannot slip through the filter. The reader applies the same
+# rule to nested allowlisted values.
+_PERSON_ALIASES = frozenset(
+    {
+        "user", "usr", "username", "usrname", "user_name", "user_id",
+        "author", "auth", "author_name", "author_email",
+        "owner", "owner_id", "owner_name",
+        "creator", "created_by", "updater", "updated_by", "modifier", "modified_by",
+        "analyst", "contact", "contact_email", "contact_information",
+        "person", "personal", "profile", "individual",
+        "account", "account_id", "account_login",
+        "email", "e_mail", "email_address", "mail",
+        "first_name", "last_name", "full_name", "fullname", "display_name",
+        "phone", "mobile", "telephone",
+        "password", "passwd", "passphrase", "passport", "secret", "credential",
+        "credentials", "ssn", "birthdate", "birth_date", "national_id",
+        "social_security",
+    }
+)
+# STIX/OpenCTI keys that declare an object reference or a CTI observable type
+# are not person fields and must survive the filter.
+_NON_PERSON_KEYS = frozenset(
+    {
+        "created_by_ref",
+        "x_opencti_created_by_ref",
+        "user_account",
+        "email_addr",
+        "email_message",
+    }
+)
+
+
+def _normalise_key_text(key: Any) -> str:
+    """Fold a mapping key to stable, separator-free lower-case tokens."""
+
+    text = unicodedata.normalize("NFKC", str(key))
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text)
+    chars: list[str] = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category == "Cf":  # zero-width space and other invisible format chars
+            continue
+        if char.isspace() or category.startswith("P"):
+            chars.append("_")
+        else:
+            chars.append(char.lower())
+    return re.sub(r"_+", "_", "".join(chars)).strip("_")
+
+
+def _is_person_key(key: Any) -> bool:
+    """Whether a declared key names a person, account or contact detail."""
+
+    text = _normalise_key_text(key)
+    if not text or text in _NON_PERSON_KEYS:
+        return False
+    tokens = set(text.split("_"))
+    for alias in _PERSON_ALIASES:
+        if "_" not in alias:
+            if alias in tokens:
+                return True
+        elif f"_{alias}_" in f"_{text}_":
+            return True
+    return False
+
 
 __all__ = [
     "MAX_OBJECTS",
@@ -222,12 +292,19 @@ def _bundle_mapping(bundle: Any) -> dict[str, Any]:
     raise TypeError("bundle must be a CtiBundle or a mapping")
 
 
-def _plain_copy(value: Any, depth: int = 0, label: str = "value") -> Any:
+def _plain_copy(
+    value: Any,
+    depth: int = 0,
+    label: str = "value",
+    *,
+    drop_people: bool = False,
+) -> Any:
     """Copy a JSON-compatible value without invoking caller-defined hooks.
 
     Only immutable scalars, byte-like values, mappings and sequences are
     accepted. Nesting is bounded by :data:`MAX_NESTING` before any copy is
     made, so a pathological structure cannot exhaust the interpreter stack.
+    With ``drop_people`` every person/account key is withheld at every depth.
     """
 
     if depth > MAX_NESTING:
@@ -245,11 +322,15 @@ def _plain_copy(value: Any, depth: int = 0, label: str = "value") -> Any:
         for key, item in value.items():
             if not isinstance(key, str):
                 raise TypeError(f"{label} keys must be strings")
-            result[key] = _plain_copy(item, depth + 1, f"{label}.{key}")
+            if drop_people and _is_person_key(key):
+                continue
+            result[key] = _plain_copy(
+                item, depth + 1, f"{label}.{key}", drop_people=drop_people
+            )
         return result
     if isinstance(value, (list, tuple)):
         return [
-            _plain_copy(item, depth + 1, f"{label}[{index}]")
+            _plain_copy(item, depth + 1, f"{label}[{index}]", drop_people=drop_people)
             for index, item in enumerate(value)
         ]
     raise TypeError(f"{label} has unsupported type {type(value).__name__}")
@@ -262,7 +343,7 @@ def _copy_objects(value: Any, label: str) -> list[dict]:
     for index, item in enumerate(value):
         if not isinstance(item, Mapping):
             raise TypeError(f"{label}[{index}] must be a mapping")
-        result.append(_plain_copy(item, 0, f"{label}[{index}]"))
+        result.append(_plain_copy(item, 0, f"{label}[{index}]", drop_people=True))
     return result
 
 
@@ -344,6 +425,8 @@ def check_limits(bundle: Any) -> None:
 
     if source:
         charge(len(source.encode("utf-8")))
+    for name in collections:
+        charge(len(name.encode("utf-8")))
     for item in list(objects) + [obj for items in collection_items for obj in items]:
         charge(len(canonical(item)))
     for label, digest in digests.items():
@@ -606,6 +689,22 @@ def coerce_bundle(source: Any) -> CtiBundle:
 # ---------------------------------------------------------------------------
 
 
+def _escape_key(key: str) -> str:
+    """Make caller-supplied mapping keys unable to forge a bytes/set tag.
+
+    Bytes and sets are encoded as tagged mappings. Without escaping, a caller
+    could supply ``{_BYTES_TAG: "..."}`` and obtain the very same canonical
+    text (and therefore the same :func:`stable_id`) as a real byte string.
+    Reserved keys and keys already starting with the escape character get one
+    escape prefix; the mapping is injective because every escaped key starts
+    with ``~`` while an unescaped key never does.
+    """
+
+    if key in _RESERVED_TAGS or key.startswith(_KEY_ESCAPE):
+        return _KEY_ESCAPE + key
+    return key
+
+
 def _normalize(obj: Any, depth: int, seen: set[int]) -> Any:
     if depth > MAX_NESTING:
         raise CtiLimitError("depth", depth, MAX_NESTING)
@@ -628,7 +727,7 @@ def _normalize(obj: Any, depth: int, seen: set[int]) -> Any:
             for key, value in obj.items():
                 if not isinstance(key, str):
                     raise TypeError("canonical mapping keys must be strings")
-                result[key] = _normalize(value, depth + 1, seen)
+                result[_escape_key(key)] = _normalize(value, depth + 1, seen)
             return result
         finally:
             seen.discard(marker)
@@ -655,11 +754,17 @@ def _normalize(obj: Any, depth: int, seen: set[int]) -> Any:
         finally:
             seen.discard(marker)
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return _normalize(
-            {item.name: getattr(obj, item.name) for item in dataclasses.fields(obj)},
-            depth + 1,
-            seen,
-        )
+        if marker in seen:
+            raise ValueError("canonical does not support circular references")
+        seen.add(marker)
+        try:
+            return _normalize(
+                {item.name: getattr(obj, item.name) for item in dataclasses.fields(obj)},
+                depth + 1,
+                seen,
+            )
+        finally:
+            seen.discard(marker)
     raise TypeError(f"canonical does not support {type(obj).__name__}")
 
 
@@ -706,7 +811,10 @@ def bundle_totals(bundle: Any) -> dict[str, int]:
         for items in value.collections.values()
         for item in items
     )
-    digest_bytes = sum(len(k) + len(v) for k, v in value.declared_digests.items())
+    digest_bytes = sum(
+        len(k.encode("utf-8")) + len(v.encode("utf-8"))
+        for k, v in value.declared_digests.items()
+    )
     return {
         "objects": len(value.objects),
         "collections": len(value.collections),

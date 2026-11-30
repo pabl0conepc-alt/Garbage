@@ -132,3 +132,4 @@
 - [11:37] T003 — done. P03 CTI inventory/classify/index verbs, 43 tests passing
 - [11:38] T010 — done. P10 CTI docs/status bookkeeping, 33 rows closed (240/321/131/40)
 - [11:39] T007 — done. P07 read-only CTI API, 13 tests passing
+- [12:40] D07 (ETAPA 004 debug) — PROGRESS/KNOWN_FAILURES synced to ETAPA 004 closure.

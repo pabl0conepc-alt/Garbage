@@ -466,6 +466,26 @@ class CorrelateRecordsTests(unittest.TestCase):
         self.assertIn("no", joined.lower())
         self.assertTrue(any("person" in note for note in result.notes))
 
+    def test_malformed_reference_is_rejected_and_never_copied(self):
+        # A value in a ref field is not a declared identifier: it must become
+        # REF_INVALID, never a dangling edge carrying the raw value.
+        data = bundle(
+            objects=[
+                stix(
+                    "relationship",
+                    REL_C,
+                    relationship_type="related-to",
+                    source_ref="ana@example.com",
+                    target_ref=MALWARE,
+                )
+            ]
+        )
+        result = correlate_cti_records(data)
+        self.assertFalse(result.valid)
+        self.assertIn("REF_INVALID", all_reasons(result))
+        self.assertEqual(result["links"], [])
+        self.assertNotIn("ana@example.com", json.dumps(result.as_dict(), ensure_ascii=False))
+
 
 class ReaderIntegrationTests(unittest.TestCase):
     """Reader outputs must be accepted directly, with their provenance kept."""

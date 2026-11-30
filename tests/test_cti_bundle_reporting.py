@@ -157,6 +157,19 @@ class ExplanationTests(unittest.TestCase):
         self.assertNotIn("caused", texts.lower())
         self.assertIn("declared alongside", texts)
 
+    def test_causal_language_in_values_and_provenance_is_neutralised(self):
+        bundle = {
+            "objects": [{
+                "id": "x", "type": "indicator",
+                "provenance": {"source": "caused by attacker", "field": "because of x"},
+            }],
+            "totals": {"caused by foo": 3},
+        }
+        blob = json.dumps(cbr.explain_cti(bundle), ensure_ascii=False).lower()
+        for word in cbr._CAUSAL_WORDS:
+            self.assertNotIn(word, blob, word)
+        self.assertIn("declared alongside", blob)
+
     def test_no_people_or_raw_identifier_in_output(self):
         bundle = sample_bundle()
         bundle["objects"][0]["author"] = "Alice Example"
@@ -306,6 +319,22 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(len(result["columns"]), 4)
         self.assertIn("OUTPUT_BOUNDED", result["reason_codes"])
 
+    def test_column_truncation_is_flagged(self):
+        result = cbr.export_cti(
+            [{"c%d" % i: i for i in range(10)}],
+            format="json", max_rows=5, max_columns=3,
+        )
+        self.assertEqual(len(result["columns"]), 3)
+        self.assertEqual(result["row_count"], 1)
+        self.assertTrue(result["truncated"])
+        self.assertIn("OUTPUT_BOUNDED", result["reason_codes"])
+
+    def test_csv_formula_guard_covers_unicode_whitespace(self):
+        for lead in ("\u00a0=SUM(1)", "\u2028=SUM(1)", "\t=SUM(1)", " =SUM(1)"):
+            with self.subTest(lead=lead):
+                content = cbr.export_cti([{"v": lead}], format="csv")["content"]
+                self.assertIn("'" + lead, content)
+
     def test_control_characters_removed(self):
         content = cbr.export_cti([{"v": "a\x00b\x07c"}], format="json")["content"]
         self.assertNotIn("\x00", content)
@@ -412,6 +441,57 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("Alice Example", blob)
         self.assertNotIn("<script>", blob)
 
+    def test_unselected_section_truncation_does_not_leak(self):
+        def many_items(records):
+            return {"items": [{"object": "x%d" % i} for i in range(10)]}
+
+        with patch.object(cbr, "inventory_cti", many_items):
+            report = cbr.cti_report_sections(sample_bundle(), "summary", max_items=2)
+        self.assertEqual(report["order"], ["summary"])
+        self.assertFalse(report["truncated"])
+        self.assertNotIn("OUTPUT_BOUNDED", report["reason_codes"])
+
+    def test_index_truncation_is_flagged(self):
+        def many_index(records):
+            return {"index": [{"k": i} for i in range(10)]}
+
+        with patch.object(cbr, "index_cti", many_index):
+            report = cbr.cti_report_sections({}, "index", max_items=3)
+        self.assertEqual(len(report["sections"]["index"]["items"]), 3)
+        self.assertTrue(report["sections"]["index"]["truncated"])
+        self.assertTrue(report["truncated"])
+        self.assertIn("OUTPUT_BOUNDED", report["reason_codes"])
+
+    def test_causal_hook_text_is_neutralised(self):
+        def validate(records):
+            return {"valid": False, "issues": [{
+                "code": "X", "subject": "s", "detail": "because of a mistake",
+            }]}
+
+        def verify(records, digest=None):
+            return {"valid": True, "notes": ["destroyed because of operator error"]}
+
+        with patch.object(cbr, "validate_cti", validate), \
+                patch.object(cbr, "verify_cti_integrity", verify):
+            report = cbr.cti_report_sections(
+                {"objects": [{"id": "x"}]}, "validation,integrity"
+            )
+        blob = json.dumps(report, ensure_ascii=False).lower()
+        for word in cbr._CAUSAL_WORDS:
+            self.assertNotIn(word, blob, word)
+        self.assertIn("declared alongside", blob)
+
+    def test_upstream_reason_codes_are_tokens_not_free_text(self):
+        def validate(records):
+            return {"valid": False, "reason_codes": ["because code", "VALID_CODE"]}
+
+        with patch.object(cbr, "validate_cti", validate):
+            report = cbr.cti_report_sections({}, "validation")
+        codes = report["reason_codes"]
+        self.assertIn("VALID_CODE", codes)
+        self.assertIn("MALFORMED_INPUT", codes)
+        self.assertNotIn("because code", codes)
+
     def test_report_is_deterministic(self):
         self.assertEqual(
             cbr.cti_report_sections(sample_bundle()),
@@ -478,6 +558,35 @@ class ReportTests(unittest.TestCase):
         self.assertFalse(any(line.startswith("## FAKE SECTION") for line in lines))
         self.assertFalse(any(line.startswith("[click]") for line in lines))
         self.assertNotIn("\n", report["method_statement"])
+
+    def test_render_filters_non_allowlisted_sections(self):
+        crafted = {
+            "order": ["summary", "EVIL\n## FAKE SECTION"],
+            "sections": {
+                "summary": {"a": "b"},
+                "EVIL\n## FAKE SECTION": {"x": "y"},
+            },
+            "bundle_id": "abc",
+            "method_statement": "m",
+        }
+        for fmt in cbr.REPORT_FORMATS:
+            with self.subTest(fmt=fmt):
+                content = cbr.render_cti_report(format=fmt, report=crafted)
+                self.assertNotIn("FAKE SECTION", content)
+                parsed = json.loads(content) if fmt == "json" else None
+                if parsed is not None:
+                    self.assertEqual(list(parsed["sections"]), ["summary"])
+                    self.assertEqual(parsed["section_count"], 1)
+
+    def test_markdown_metadata_cannot_inject_headings(self):
+        crafted = {
+            "order": ["summary"],
+            "sections": {"summary": {"a": "b"}},
+            "bundle_id": "x\n## EVIL HEADER",
+            "method_statement": "m\n## EVIL METHOD",
+        }
+        content = cbr.render_cti_report(format="markdown", report=crafted)
+        self.assertFalse(any(line.startswith("## EVIL") for line in content.splitlines()))
 
     def test_render_accepts_precomputed_report(self):
         report = cbr.cti_report_sections(sample_bundle(), "inventory")
@@ -591,6 +700,25 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(len(result["changes"]), 3)
         self.assertTrue(result["truncated"])
 
+    def test_exact_change_limit_is_not_reported_as_truncated(self):
+        before = {"objects": [{"id": i} for i in range(3)]}
+        after = {"objects": []}
+        with patch.multiple(cbr, compare_cti_bundles=None, detect_cti_changes=None):
+            result = cbr.track_cti([before, after], max_changes=3)
+        self.assertEqual(len(result["changes"]), 3)
+        self.assertFalse(result["checks"][0]["truncated"])
+        self.assertFalse(result["truncated"])
+
+    def test_further_check_with_changes_after_exact_limit_is_flagged(self):
+        first = {"objects": [{"id": i} for i in range(3)]}
+        empty = {"objects": []}
+        later = {"objects": [{"id": "later"}]}
+        with patch.multiple(cbr, compare_cti_bundles=None, detect_cti_changes=None):
+            result = cbr.track_cti([first, empty, later], max_changes=3)
+        self.assertEqual(len(result["changes"]), 3)
+        self.assertTrue(result["checks"][1]["truncated"])
+        self.assertTrue(result["truncated"])
+
     def test_invalid_snapshots_rejected(self):
         with self.assertRaises(ValidationError):
             cbr.track_cti("not a snapshot sequence")
@@ -611,6 +739,15 @@ class HelperTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue(cbr._is_people_field(name))
         self.assertFalse(cbr._is_people_field("value"))
+
+    def test_additional_people_aliases_are_dropped(self):
+        for name in (" authors ", "analyst", "reporter", "reported_by", "submitter"):
+            with self.subTest(name=name):
+                content = cbr.export_cti(
+                    [{"id": "x", name: "SECRET_PERSON"}], format="json"
+                )["content"]
+                self.assertNotIn("SECRET_PERSON", content)
+                self.assertTrue(cbr._is_people_field(name))
 
     def test_aliases_point_at_public_verbs(self):
         self.assertIs(cbr.explicar_cti, cbr.explain_cti)

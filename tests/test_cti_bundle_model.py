@@ -14,7 +14,7 @@ import os
 import re
 import tempfile
 import unittest
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from pathlib import Path
 from unittest import mock
 
@@ -156,6 +156,64 @@ class CoerceTests(unittest.TestCase):
         snapshot = copy.deepcopy(data)
         coerce_bundle(data)
         self.assertEqual(data, snapshot)
+
+    def test_person_fields_are_withheld_recursively(self):
+        source = {
+            "objects": [
+                {
+                    "type": "indicator",
+                    "id": "indicator--1",
+                    "author": "alice",
+                    " author ": "bob",
+                    "auth\u200bor": "carol",
+                    "firstName": "dave",
+                    "created_by_ref": "identity--1",
+                    "nested": {
+                        "owner": "erin",
+                        "e-mail": "frank@example.com",
+                        "keep": 1,
+                    },
+                    "list": [{"user name": "grace"}, {"value": "ok"}],
+                }
+            ]
+        }
+        snapshot = copy.deepcopy(source)
+
+        bundle = coerce_bundle(source)
+
+        self.assertEqual(source, snapshot)
+        emitted = json.dumps(bundle.objects, sort_keys=True, ensure_ascii=False)
+        for secret in ("alice", "bob", "carol", "dave", "erin", "frank@example.com", "grace"):
+            with self.subTest(secret=secret):
+                self.assertNotIn(secret, emitted)
+        self.assertIn("keep", emitted)
+        self.assertIn("identity--1", emitted)
+        self.assertEqual(bundle.objects[0]["nested"], {"keep": 1})
+        self.assertEqual(bundle.objects[0]["list"], [{}, {"value": "ok"}])
+
+    def test_stix_observable_keys_survive_the_person_filter(self):
+        bundle = coerce_bundle(
+            {
+                "objects": [
+                    {
+                        "observable": {
+                            "user-account": {"username": "alice"},
+                            "email-addr": {"value": "a@example.com"},
+                        }
+                    }
+                ]
+            }
+        )
+        self.assertEqual(
+            bundle.objects[0]["observable"],
+            {"user-account": {}, "email-addr": {"value": "a@example.com"}},
+        )
+
+    def test_collection_names_count_toward_byte_budget(self):
+        with mock.patch.object(cti_bundle_model, "MAX_BYTES", 4):
+            with self.assertRaises(CtiLimitError) as caught:
+                coerce_bundle({"collections": {"abcdef": []}})
+        self.assertEqual(caught.exception.kind, "bytes")
 
     def test_json_text_and_bytes_are_accepted(self):
         payload = {
@@ -309,6 +367,33 @@ class CanonicalTests(unittest.TestCase):
     def test_sets_are_order_independent(self):
         self.assertEqual(canonical({"a", "b"}), canonical({"b", "a"}))
 
+    def test_reserved_tag_keys_cannot_forge_bytes_or_sets(self):
+        self.assertNotEqual(
+            canonical({"v": b"\x00\xff"}),
+            canonical({"v": {"__cti_bundle_model_bytes__": "00ff"}}),
+        )
+        self.assertNotEqual(
+            stable_id({"v": b"\x00\xff"}),
+            stable_id({"v": {"__cti_bundle_model_bytes__": "00ff"}}),
+        )
+        self.assertNotEqual(
+            canonical({"v": {"a", "b"}}),
+            canonical({"v": {"__cti_bundle_model_set__": ['"a"', '"b"']}}),
+        )
+        # The escaping is injective, so escaped keys stay distinct too.
+        self.assertNotEqual(canonical({"~k": 1}), canonical({"~~k": 1}))
+
+    def test_dataclass_cycle_is_a_value_error(self):
+        @dataclass
+        class Node:
+            next: object = None
+
+        node = Node()
+        node.next = node
+        with self.assertRaises(ValueError) as caught:
+            canonical(node)
+        self.assertNotIsInstance(caught.exception, CtiLimitError)
+
     def test_canonical_never_mutates_input(self):
         value = {"z": {"list": [1, 2]}, "a": [{"x": b"y"}]}
         snapshot = copy.deepcopy(value)
@@ -440,6 +525,10 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(totals["total_objects"], 2)
         self.assertEqual(totals["declared_digests"], 1)
         self.assertIn("total_bytes", totals)
+
+    def test_bundle_totals_counts_utf8_digest_bytes(self):
+        totals = bundle_totals({"declared_digests": {"\u00e9": "\u00e9"}})
+        self.assertEqual(totals["total_bytes"], 4)
 
     def test_validate_bundle_reports_issues_and_preserves_fail_closed(self):
         bad = validate_bundle({"objects": [], "extra": 1})

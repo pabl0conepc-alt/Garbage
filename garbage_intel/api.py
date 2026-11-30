@@ -743,12 +743,30 @@ _CTI_MAX_ITEMS = 500
 _CTI_MAX_OBJECTS = 20_000
 _CTI_MAX_SNAPSHOTS = 50
 _CTI_MAX_NOTES = 100
+_CTI_MAX_NESTING = 32
 _CTI_PEOPLE_FIELDS = frozenset(
     {
         "people", "person", "persons", "username", "user", "author",
         "creator", "owner", "employee", "full_name", "email_address",
     }
 )
+# Person-field aliases mirror the offline CTI modules' person-key filter: a
+# separator, camelCase or a longer identifier must not smuggle a people field
+# past the HTTP boundary. These are key *names* only; values stay opaque.
+_CTI_PERSON_MARKERS = (
+    "username", "user_id", "full_name", "first_name", "last_name", "email",
+    "phone", "mobile", "password", "passport", "credential", "ssn",
+    "birthdate", "contact_information", "contact_info", "account_login",
+    "national_id", "social_security", "surname", "given_name", "login",
+)
+_CTI_PERSON_KEYS = frozenset(
+    {
+        "person", "people", "persons", "user", "username", "author",
+        "creator", "owner", "employee", "full_name", "email_address",
+        "updater", "account", "individual", "profile", "committer",
+    }
+)
+_CTI_KEY_SEPARATOR_RE = re.compile(r"[^a-z0-9]+")
 
 
 def _cti_endpoint(handler):
@@ -869,13 +887,46 @@ def _cti_one_of(payload: dict[str, object], names: tuple[str, ...], label: str) 
     return present[0]
 
 
+def _cti_is_people_key(key: object) -> bool:
+    """Detect a person/account field name, including separator aliases."""
+    if not isinstance(key, str):
+        return False
+    text = key.strip().casefold()
+    if text in _CTI_PEOPLE_FIELDS:
+        return True
+    compact = _CTI_KEY_SEPARATOR_RE.sub("", text)
+    tokens = tuple(token for token in _CTI_KEY_SEPARATOR_RE.split(text) if token)
+    candidates = {compact, *tokens}
+    for marker in (*_CTI_PERSON_MARKERS, *_CTI_PERSON_KEYS):
+        needle = _CTI_KEY_SEPARATOR_RE.sub("", marker)
+        if any(needle in candidate for candidate in candidates):
+            return True
+    return False
+
+
+def _cti_check_fields(value: object, label: str, depth: int = 0) -> None:
+    """Reject people fields at every nesting level, with a bounded depth."""
+    if depth > _CTI_MAX_NESTING:
+        raise ValidationError(f"{label} nesting exceeds {_CTI_MAX_NESTING} levels")
+    if isinstance(value, dict):
+        people = sorted({str(key) for key in value if _cti_is_people_key(key)})
+        if people:
+            raise ValidationError(f"unsupported {label} fields: {', '.join(people)}")
+        for item in value.values():
+            _cti_check_fields(item, label, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _cti_check_fields(item, label, depth + 1)
+
+
 def _cti_bundle_value(value: object, label: str = "bundle") -> object:
     """Validate one in-memory CTI bundle without ever resolving a path.
 
     JSON text is parsed here into a plain object before the offline core sees
     it, so a caller can never smuggle a filesystem path through the core's
-    local-caller path support. Known people fields are rejected at the
-    boundary, and both the object count and the encoded size are bounded.
+    local-caller path support. Known people fields are rejected at every
+    nesting level, and both the object count and the encoded size are bounded
+    for dictionary and list-shaped bundles alike.
     """
     if isinstance(value, (dict, list)):
         parsed: object = value
@@ -883,38 +934,33 @@ def _cti_bundle_value(value: object, label: str = "bundle") -> object:
         text = _cti_text(value, label, _CTI_MAX_TEXT_CHARS)
         try:
             parsed = json.loads(text)
-        except (TypeError, ValueError) as error:
+        except (TypeError, ValueError, RecursionError) as error:
             raise ValidationError(f"{label} must be JSON text") from error
         if not isinstance(parsed, (dict, list)):
             raise ValidationError(f"{label} must decode to a JSON object or list")
     else:
         raise ValidationError(f"{label} must be a list, a JSON object or JSON text")
 
+    # Fail fast on size before walking the whole structure.
     if isinstance(parsed, dict):
-        people = sorted(
-            {
-                str(key)
-                for key in parsed
-                if isinstance(key, str) and key.strip().casefold() in _CTI_PEOPLE_FIELDS
-            }
-        )
-        if people:
-            raise ValidationError(
-                f"unsupported {label} fields: {', '.join(people)}"
-            )
         objects = parsed.get("objects")
         if isinstance(objects, (list, dict)) and len(objects) > _CTI_MAX_OBJECTS:
             raise PayloadTooLargeError(
                 f"{label} objects limit exceeded", field=label, detail="objects"
             )
+    elif isinstance(parsed, list) and len(parsed) > _CTI_MAX_OBJECTS:
+        raise PayloadTooLargeError(
+            f"{label} objects limit exceeded", field=label, detail="objects"
+        )
     try:
         encoded = json.dumps(parsed, ensure_ascii=False, default=str)
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, RecursionError) as error:
         raise ValidationError(f"{label} must be JSON serializable") from error
     if len(encoded.encode("utf-8")) > MAX_BODY_BYTES:
         raise PayloadTooLargeError(
             f"{label} is too large", field=label, detail="bytes"
         )
+    _cti_check_fields(parsed, label)
     return parsed
 
 

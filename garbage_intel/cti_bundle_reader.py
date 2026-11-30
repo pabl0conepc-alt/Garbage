@@ -34,8 +34,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 import re
+import stat
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -207,38 +210,76 @@ REASON_CODES = frozenset(
 
 _CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _SIMPLE_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
-_PERSON_KEYS = frozenset(
+# Person/account keys are withheld at every nesting depth. The alias set and
+# normalisation are the same as in ``cti_bundle_model`` so a padded, zero-width
+# or camelCase variant of a known alias cannot bypass the allowlist. STIX
+# ``created_by_ref`` and CTI observable keys are object references, not people.
+_PERSON_ALIASES = frozenset(
     {
-        "user",
-        "username",
-        "user_name",
-        "user_id",
-        "account",
-        "account_id",
-        "creator",
-        "created_by",
-        "updated_by",
-        "modifier",
-        "analyst",
-        "author",
-        "owner",
-        "contact",
-        "email",
-        "email_address",
-        "first_name",
-        "last_name",
-        "full_name",
-        "display_name",
-        "person",
-        "person_name",
-        "phone",
-        "mobile",
-        "password",
-        "passwd",
-        "secret",
-        "credential",
+        "user", "usr", "username", "usrname", "user_name", "user_id",
+        "author", "auth", "author_name", "author_email",
+        "owner", "owner_id", "owner_name",
+        "creator", "created_by", "updater", "updated_by", "modifier", "modified_by",
+        "analyst", "contact", "contact_email", "contact_information",
+        "person", "personal", "profile", "individual",
+        "account", "account_id", "account_login",
+        "email", "e_mail", "email_address", "mail",
+        "first_name", "last_name", "full_name", "fullname", "display_name",
+        "phone", "mobile", "telephone",
+        "password", "passwd", "passphrase", "passport", "secret", "credential",
+        "credentials", "ssn", "birthdate", "birth_date", "national_id",
+        "social_security",
     }
 )
+_NON_PERSON_KEYS = frozenset(
+    {
+        "created_by_ref",
+        "x_opencti_created_by_ref",
+        "user_account",
+        "email_addr",
+        "email_message",
+    }
+)
+
+
+def _normalise_key_text(key: Any) -> str:
+    """Fold a mapping key to stable, separator-free lower-case tokens."""
+
+    text = unicodedata.normalize("NFKC", str(key))
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text)
+    chars: list[str] = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category == "Cf":  # zero-width space and other invisible format chars
+            continue
+        if char.isspace() or category.startswith("P"):
+            chars.append("_")
+        else:
+            chars.append(char.lower())
+    return re.sub(r"_+", "_", "".join(chars)).strip("_")
+
+
+def _is_person_key(key: Any) -> bool:
+    """Whether a declared key names a person, account or contact detail."""
+
+    text = _normalise_key_text(key)
+    if not text or text in _NON_PERSON_KEYS:
+        return False
+    tokens = set(text.split("_"))
+    for alias in _PERSON_ALIASES:
+        if "_" not in alias:
+            if alias in tokens:
+                return True
+        elif f"_{alias}_" in f"_{text}_":
+            return True
+    return False
+
+
+# Prefer the shared model's predicate when it is available; the local copy
+# above keeps this module usable before the model is integrated.
+if _model is not None and callable(getattr(_model, "_is_person_key", None)):
+    _is_person_key = _model._is_person_key  # type: ignore[assignment]
+
 
 # Only these fields are read from a STIX object. Everything else is ignored,
 # never guessed. Complex values are scrubbed recursively before being kept.
@@ -360,7 +401,7 @@ def _jsonable(value: Any, depth: int = 0, *, drop_people: bool = True) -> Any:
         result: dict[str, Any] = {}
         for key in sorted(value, key=lambda item: str(item)):
             name = str(key)
-            if drop_people and name.lower() in _PERSON_KEYS:
+            if drop_people and _is_person_key(name):
                 continue
             result[name] = _jsonable(value[key], depth + 1, drop_people=drop_people)
         return result
@@ -374,6 +415,42 @@ def _jsonable(value: Any, depth: int = 0, *, drop_people: bool = True) -> Any:
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return str(value)
+
+
+def _person_key_names(
+    value: Any, depth: int = 0, seen: set[int] | None = None
+) -> set[str]:
+    """Collect person aliases declared inside a complex field value.
+
+    Used only for diagnostics: the values are still withheld by ``_jsonable``.
+    Both depth and the number of reported names are bounded so a hostile
+    nested document cannot inflate the issue/note stream.
+    """
+
+    found: set[str] = set()
+    if depth > MAX_NESTING:
+        return found
+    if seen is None:
+        seen = set()
+    if isinstance(value, (Mapping, list, tuple, set, frozenset)):
+        marker = id(value)
+        if marker in seen:
+            return found
+        seen.add(marker)
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            name = str(key)
+            if _is_person_key(name):
+                found.add(name)
+            found.update(_person_key_names(item, depth + 1, seen))
+            if len(found) >= MAX_LIST_ITEMS:
+                break
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            found.update(_person_key_names(item, depth + 1, seen))
+            if len(found) >= MAX_LIST_ITEMS:
+                break
+    return found
 
 
 def _clip_text(value: str, limit: int = MAX_FIELD_TEXT) -> tuple[str, bool]:
@@ -407,7 +484,7 @@ def _note_person_fields(source: Mapping[str, Any], path: str, diag: _Diagnostics
     present = sorted(
         str(key)
         for key in source
-        if isinstance(key, str) and key.lower() in _PERSON_KEYS
+        if isinstance(key, str) and _is_person_key(key)
     )
     if present:
         diag.note(
@@ -498,6 +575,9 @@ def _copy_field(
         if isinstance(value, bool):
             text = "true" if value else "false"
         elif isinstance(value, (int, float)):
+            if isinstance(value, float) and not math.isfinite(value):
+                diag.issue("FIELD_TYPE_INVALID", child, f"{key} must be finite")
+                return
             text = str(value)
         elif isinstance(value, str):
             text = value
@@ -514,8 +594,12 @@ def _copy_field(
             return
         record[key] = value
     elif kind == "number":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            diag.issue("FIELD_TYPE_INVALID", child, f"{key} must be a number")
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or (isinstance(value, float) and not math.isfinite(value))
+        ):
+            diag.issue("FIELD_TYPE_INVALID", child, f"{key} must be a finite number")
             return
         record[key] = value
     elif kind == "list-text":
@@ -532,6 +616,13 @@ def _copy_field(
             diag.note("FIELD_TEXT_CLIPPED", child, f"{key} list capped")
         record[key] = items
     elif kind == "value":
+        dropped = _person_key_names(value)
+        if dropped:
+            diag.note(
+                "PERSON_FIELD_DROPPED",
+                child,
+                "withheld: " + ", ".join(sorted(dropped)[:MAX_LIST_ITEMS]),
+            )
         if isinstance(value, str):
             text, clipped = _clip_text(value)
             if clipped:
@@ -550,6 +641,13 @@ def _copy_field(
         else:
             record[key] = _jsonable(value)
     elif kind == "any":
+        dropped = _person_key_names(value)
+        if dropped:
+            diag.note(
+                "PERSON_FIELD_DROPPED",
+                child,
+                "withheld: " + ", ".join(sorted(dropped)[:MAX_LIST_ITEMS]),
+            )
         record[key] = _jsonable(value)
     else:  # pragma: no cover - internal programming error
         raise ValueError(f"unsupported field kind: {kind}")
@@ -582,8 +680,22 @@ def _read_path(path: Any) -> tuple[Any, str]:
         _raise_invalid(f"SOURCE_PATH_INVALID: {exc}")
     if size > MAX_BYTES:
         _raise_limit("bytes", size, MAX_BYTES, "source file")
+    # Re-check the opened descriptor: a path validated above can be swapped
+    # for a symlink before it is opened. O_NOFOLLOW plus fstat keeps the read
+    # confined to the original regular file even under that race.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
-        with open(text_path, "rb") as handle:  # read-only, never written
+        fd = os.open(text_path, flags)
+    except OSError as exc:
+        _raise_invalid(f"SOURCE_PATH_INVALID: {exc}")
+    try:
+        with os.fdopen(fd, "rb") as handle:  # read-only, never written
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                _raise_invalid(f"SOURCE_PATH_INVALID: {text_path}")
+            if info.st_size > MAX_BYTES:
+                _raise_limit("bytes", info.st_size, MAX_BYTES, "source file")
             payload = handle.read(MAX_BYTES + 1)
     except OSError as exc:  # pragma: no cover - defensive
         _raise_invalid(f"SOURCE_PATH_INVALID: {exc}")
@@ -610,6 +722,48 @@ def _decode_json(payload: bytes, label: str) -> Any:
         return None
 
 
+def _safe_copy(value: Any, depth: int = 0, seen: set[int] | None = None) -> Any:
+    """Copy caller data without invoking caller-defined ``__deepcopy__`` hooks.
+
+    Only container iteration and scalar construction are used, so an
+    operator-supplied object can never run its own code during the copy.
+    Nesting and reference cycles fail closed like any other source bound.
+    """
+
+    if depth > MAX_NESTING:
+        _raise_limit("nesting", depth, MAX_NESTING, "source document")
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    if seen is None:
+        seen = set()
+    marker = id(value)
+    if marker in seen:
+        _raise_invalid("SOURCE_TYPE_INVALID: circular reference")
+    if isinstance(value, Mapping):
+        seen.add(marker)
+        try:
+            return {
+                key: _safe_copy(item, depth + 1, seen)
+                for key, item in value.items()
+            }
+        finally:
+            seen.discard(marker)
+    if isinstance(value, (list, tuple, set, frozenset)):
+        seen.add(marker)
+        try:
+            items = [_safe_copy(item, depth + 1, seen) for item in value]
+        finally:
+            seen.discard(marker)
+        if isinstance(value, frozenset):
+            return frozenset(items)
+        if isinstance(value, set):
+            return set(items)
+        return items
+    return str(value)
+
+
 def _load_source(source: Any, label: str | None = None) -> tuple[Any, str]:
     """Return a private copy of the parsed document and a short source label."""
 
@@ -618,18 +772,18 @@ def _load_source(source: Any, label: str | None = None) -> tuple[Any, str]:
     ):
         raw = {
             "type": "bundle",
-            "objects": copy.deepcopy(list(source.objects)),
-            "collections": copy.deepcopy(dict(source.collections)),
-            "declared_digests": copy.deepcopy(dict(source.declared_digests)),
+            "objects": _safe_copy(list(source.objects)),
+            "collections": _safe_copy(dict(source.collections)),
+            "declared_digests": _safe_copy(dict(source.declared_digests)),
         }
         return raw, label or str(getattr(source, "source", None) or "bundle")
 
     if isinstance(source, Mapping):
-        raw = copy.deepcopy(dict(source))
+        raw = _safe_copy(source)
         return raw, label or "memory"
 
     if isinstance(source, (list, tuple)):
-        return _wrap_list(copy.deepcopy(list(source))), label or "memory"
+        return _wrap_list(_safe_copy(source)), label or "memory"
 
     if isinstance(source, os.PathLike):
         loaded, detected = _read_path(source)
@@ -665,6 +819,14 @@ def _wrap_list(value: Any) -> Any:
     return {"objects": value} if isinstance(value, (list, tuple)) else value
 
 
+def _is_container(value: Any) -> bool:
+    """Whether a value holds nested containers for bounds accounting."""
+
+    return isinstance(value, (Mapping, Sequence, set, frozenset)) and not isinstance(
+        value, (str, bytes, bytearray, memoryview)
+    )
+
+
 def _depth(value: Any) -> int:
     """Iterative maximum container depth; never recurses into caller data."""
 
@@ -677,13 +839,14 @@ def _depth(value: Any) -> int:
         if level > MAX_NESTING:
             return level
         if isinstance(current, Mapping):
-            for item in current.values():
-                if isinstance(item, (Mapping, Sequence)) and not isinstance(item, (str, bytes, bytearray)):
-                    stack.append((item, level + 1))
-        elif isinstance(current, (list, tuple)):
-            for item in current:
-                if isinstance(item, (Mapping, Sequence)) and not isinstance(item, (str, bytes, bytearray)):
-                    stack.append((item, level + 1))
+            children = current.values()
+        elif isinstance(current, (list, tuple, set, frozenset)):
+            children = current
+        else:
+            children = ()
+        for item in children:
+            if _is_container(item):
+                stack.append((item, level + 1))
     return deepest
 
 
@@ -700,7 +863,7 @@ def _estimated_bytes(value: Any) -> int:
             for key, item in current.items():
                 total += len(str(key).encode("utf-8", "replace")) + 8
                 stack.append(item)
-        elif isinstance(current, (list, tuple)):
+        elif isinstance(current, (list, tuple, set, frozenset)):
             total += 8 * len(current)
             stack.extend(current)
         elif isinstance(current, str):
@@ -1233,6 +1396,7 @@ def _opencti_nodes(raw: Any) -> list[tuple[Mapping[str, Any], str]]:
             container = data[name]
             base = _join("$.data", name)
             if isinstance(container, Mapping):
+                before = len(nodes)
                 for key in ("edges", "nodes"):
                     items = container.get(key)
                     if not isinstance(items, (list, tuple)):
@@ -1245,7 +1409,9 @@ def _opencti_nodes(raw: Any) -> list[tuple[Mapping[str, Any], str]]:
                             if isinstance(edge, Mapping) and "node" in edge:
                                 node_path = _join(node_path, "node")
                             nodes.append((node, node_path))
-                if not nodes and any(key in container for key in _OPENCTI_TYPE_KEYS):
+                if len(nodes) == before and any(
+                    key in container for key in _OPENCTI_TYPE_KEYS
+                ):
                     nodes.append((container, base))
             elif isinstance(container, (list, tuple)):
                 for index, item in enumerate(container[:MAX_OBJECTS]):

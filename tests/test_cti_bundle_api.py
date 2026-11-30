@@ -440,6 +440,93 @@ class CtiBundleApiTests(unittest.TestCase):
         )
         self.assertEqual((status, result["code"]), (400, "VALIDATION_ERROR"))
 
+    # -- regressions: boundary validation cannot be bypassed by shape --------
+
+    def test_people_fields_are_rejected_at_every_nesting_level(self):
+        """Nested objects, aliases and list-shaped bundles cannot smuggle people fields."""
+        bundle = sample_bundle()
+        nested = {
+            "type": "bundle",
+            "objects": [{"type": "indicator", "author": "provenance-fusion"}],
+        }
+        deep = {"type": "bundle", "objects": [{"meta": {"user_name": "x"}}]}
+        aliased = {"type": "bundle", "objects": [{"e-mail": "x@y.z"}]}
+        shaped = [{"type": "indicator", "creator": "x"}]
+        payloads = {
+            "/api/cti-bundle/inventory": {"bundle": nested},
+            "/api/cti-bundle/validate": {"bundle": deep},
+            "/api/cti-bundle/compare": {"before": aliased, "after": bundle},
+            "/api/cti-bundle/integrity": {"bundle": shaped},
+            "/api/cti-bundle/explain": {"bundle": nested},
+            "/api/cti-bundle/export": {"bundle": deep},
+            "/api/cti-bundle/report": {"bundle": aliased},
+            "/api/cti-bundle/index": {"bundle": shaped},
+            "/api/cti-bundle/track": {"snapshots": [bundle, nested]},
+        }
+        for path, payload in payloads.items():
+            with self.subTest(path=path):
+                status, result = self.post(path, payload)
+                self.assertEqual((status, result["code"]), (400, "VALIDATION_ERROR"))
+                self.assertIn("unsupported", result["error"])
+                self.assertNotIn("provenance-fusion", json.dumps(result))
+
+    def test_list_shaped_bundles_respect_object_count_limit(self):
+        """The object cap applies to a bare list as well as to {"objects": ...}."""
+        oversized = [{"type": "indicator"} for _ in range(20_001)]
+        small = sample_bundle()
+        payloads = {
+            "/api/cti-bundle/inventory": {"objects": oversized},
+            "/api/cti-bundle/validate": {"source": oversized},
+            "/api/cti-bundle/compare": {"before": oversized, "after": small},
+            "/api/cti-bundle/integrity": {"bundle": oversized},
+            "/api/cti-bundle/explain": {"bundle": oversized},
+            "/api/cti-bundle/export": {"bundle": oversized},
+            "/api/cti-bundle/report": {"bundle": oversized},
+            "/api/cti-bundle/index": {"bundle": oversized},
+            "/api/cti-bundle/track": {"snapshots": [small, oversized]},
+        }
+        for path, payload in payloads.items():
+            with self.subTest(path=path):
+                status, result = self.post(path, payload)
+                self.assertEqual((status, result["code"]), (413, "PAYLOAD_TOO_LARGE"))
+                self.assertIn("objects limit exceeded", result["error"])
+
+    def test_deeply_nested_json_bundle_uses_standard_error(self):
+        """A deep JSON string fails with 400 instead of dropping the connection."""
+        deep_text = "[" * 2000 + "]" * 2000
+        small = sample_bundle()
+        payloads = {
+            "/api/cti-bundle/inventory": {"bundle": deep_text},
+            "/api/cti-bundle/validate": {"bundle": deep_text},
+            "/api/cti-bundle/compare": {"before": deep_text, "after": small},
+            "/api/cti-bundle/integrity": {"bundle": deep_text},
+            "/api/cti-bundle/explain": {"bundle": deep_text},
+            "/api/cti-bundle/export": {"bundle": deep_text},
+            "/api/cti-bundle/report": {"bundle": deep_text},
+            "/api/cti-bundle/index": {"bundle": deep_text},
+            "/api/cti-bundle/track": {"snapshots": [small, deep_text]},
+        }
+        for path, payload in payloads.items():
+            with self.subTest(path=path):
+                status, result = self.post(path, payload)
+                self.assertEqual((status, result["code"]), (400, "VALIDATION_ERROR"))
+
+    def test_ui_view_has_no_html_injection_sink_or_people_fields(self):
+        source = (
+            Path(__file__).resolve().parent.parent
+            / "web"
+            / "views-cti-bundle.js"
+        ).read_text(encoding="utf-8")
+        for sink in (
+            "eval(", "new Function", "innerHTML", "outerHTML",
+            "insertAdjacentHTML", "document.write",
+        ):
+            self.assertNotIn(sink, source)
+        for field in (
+            "username", "author", "creator", "email_address", "full_name",
+        ):
+            self.assertNotIn(field, source)
+
 
 if __name__ == "__main__":
     unittest.main()

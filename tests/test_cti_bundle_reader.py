@@ -12,10 +12,12 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import os
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from garbage_intel import cti_bundle_reader as reader
 from garbage_intel.cti_bundle_reader import CtiBundle, CtiLimitError
@@ -210,6 +212,35 @@ class StixReaderTests(unittest.TestCase):
             self.assertNotIn(secret, emitted)
         self.assertIn("PERSON_FIELD_DROPPED", codes(result.notes))
 
+    def test_qualified_and_obfuscated_person_keys_are_withheld(self):
+        payload = stix_bundle()
+        item = payload["objects"][0]
+        item["extensions"] = {
+            "author": "alice",
+            "auth\u200bor": "bob",
+            "firstName": "carol",
+            " user name ": "dave",
+            "nested": {"owner": "erin", "e-mail": "frank@example.com"},
+            "keep": "safe",
+        }
+        item["external_references"] = [
+            {"author_name": "grace", "source_name": "capec"}
+        ]
+
+        result = reader.read_stix_bundle(payload)
+        rendered = json.dumps(result.as_dict(), ensure_ascii=False)
+
+        for secret in (
+            "alice", "bob", "carol", "dave", "erin", "frank@example.com",
+            "grace",
+        ):
+            with self.subTest(secret=secret):
+                self.assertNotIn(secret, rendered)
+        self.assertIn("safe", rendered)
+        self.assertIn("capec", rendered)
+        self.assertIn("PERSON_FIELD_DROPPED", codes(result.notes))
+        self.assertTrue(result.valid)
+
     def test_individual_identity_name_is_withheld(self):
         payload = {
             "type": "bundle",
@@ -368,6 +399,35 @@ class OpenCtiReaderTests(unittest.TestCase):
         )
         self.assertIn("Indicator", result.collections)
 
+    def test_bare_entity_is_kept_with_other_graphql_containers(self):
+        payload = {
+            "data": {
+                "aaa": {
+                    "edges": [
+                        {
+                            "node": {
+                                "entity_type": "Indicator",
+                                "standard_id": "indicator--1",
+                            }
+                        }
+                    ]
+                },
+                "zzz": {
+                    "entity_type": "Malware",
+                    "standard_id": "malware--2",
+                },
+            }
+        }
+
+        result = reader.read_opencti_export(payload)
+
+        self.assertEqual(
+            [row.get("id") for row in result.objects],
+            ["indicator--1", "malware--2"],
+        )
+        self.assertIn("Malware", result.collections)
+        self.assertIn("entities[1]", result.provenance)
+
     def test_opencti_stix_bundle_uses_stix_normaliser(self):
         payload = stix_bundle()
         payload["objects"][0]["x_opencti_id"] = "indicator--opencti-1"
@@ -454,6 +514,57 @@ class LimitAndNegativeTests(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertIn("JSON_INVALID", codes(result.issues))
         self.assertEqual(result.objects, [])
+
+    def test_set_values_are_counted_by_source_bounds(self):
+        self.assertEqual(reader._depth({"s": frozenset({frozenset({"x"})})}), 3)
+        self.assertEqual(reader._depth({"s": set(range(50))}), 2)
+        self.assertGreater(
+            reader._estimated_bytes({"s": set(f"v{i:05d}" for i in range(500))}),
+            1_000,
+        )
+
+    def test_caller_copy_hooks_are_never_invoked(self):
+        calls: list[str] = []
+
+        class Hostile:
+            def __deepcopy__(self, memo):
+                calls.append("deepcopy")
+                return "HOOK-RAN"
+
+        payload = stix_bundle()
+        payload["objects"][0]["extensions"] = {"x": Hostile()}
+
+        result = reader.read_stix_bundle(payload)
+
+        self.assertEqual(calls, [])
+        self.assertNotIn("HOOK-RAN", json.dumps(result.as_dict()))
+
+    def test_symlink_swap_during_read_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            outside = os.path.join(folder, "outside.json")
+            with open(outside, "w", encoding="utf-8") as handle:
+                json.dump(stix_bundle(), handle)
+            link = os.path.join(folder, "bundle.json")
+            os.symlink(outside, link)
+
+            with mock.patch.object(reader.os.path, "islink", return_value=False):
+                with self.assertRaises(ValueError) as caught:
+                    reader.read_stix_bundle(link)
+
+        self.assertEqual(
+            str(caught.exception).split(":", 1)[0], "SOURCE_PATH_INVALID"
+        )
+
+    def test_non_finite_numbers_are_field_type_issues(self):
+        payload = {
+            "type": "bundle",
+            "objects": [
+                {"type": "indicator", "id": "indicator--1", "confidence": float("inf")}
+            ],
+        }
+        result = reader.read_stix_bundle(payload)
+        self.assertIn("FIELD_TYPE_INVALID", codes(result.issues))
+        self.assertNotIn("BUNDLE_COERCION_FAILED", codes(result.issues))
 
     def test_no_network_pymisp_or_subprocess_imports(self):
         source = inspect.getsource(reader)

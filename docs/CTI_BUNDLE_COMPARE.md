@@ -145,10 +145,13 @@ Edge kinds and their source fields:
 Every edge records `field` and a `provenance` mapping with the source scope,
 record key, field, CTI format and identity scheme it came from. When the input
 came from a reader, `provenance.reader_fields` also carries the reader's
-per-field JSON paths (for example `$.objects[2].source_ref`). An endpoint not
-present in the supplied export still yields an edge carrying its raw declared
-identifier, but with a `*_MISSING` reason and a matching issue; the edge is
-counted in `totals.dangling` and makes `valid` false.
+per-field JSON paths (for example `$.objects[2].source_ref`). An endpoint that
+*declares an identifier* but is not present in the supplied export still yields
+an edge carrying that raw declared identifier, but with a `*_MISSING` reason and
+a matching issue; the edge is counted in `totals.dangling` and makes `valid`
+false. A value in a reference field that is not a declared identifier (a name,
+an e-mail address or other free text) is `REF_INVALID` instead: no edge is
+emitted and its raw text is never copied into the result.
 
 ### Never people
 
@@ -201,7 +204,7 @@ Limits on reported output are separate from the shared source bounds
 ```text
 $ python3 -m unittest tests.test_cti_bundle_compare -v
 ...
-Ran 34 tests in 0.0xxs
+Ran 35 tests in 0.0xxs
 
 OK
 ```

@@ -346,6 +346,21 @@ class ValidateTests(unittest.TestCase):
             reason_counts(["record[0]: reason=DUPLICATE_ID"]), {"DUPLICATE_ID": 1}
         )
 
+    def test_unresolved_references_are_order_independent(self):
+        first, second = _records()
+        relationship = {
+            "type": "relationship",
+            "id": "relationship--33333333-3333-4333-8333-333333333333",
+            "source_ref": first["id"],
+            "target_ref": second["id"],
+        }
+        forward = validate_cti([relationship, first, second])
+        backward = validate_cti([first, second, relationship])
+        self.assertEqual(forward.totals["unresolved_references"], 0)
+        self.assertEqual(forward.totals["unresolved_references"], backward.totals["unresolved_references"])
+        missing = validate_cti([relationship])
+        self.assertEqual(missing.totals["unresolved_references"], 2)
+
 
 class IntegrityTests(unittest.TestCase):
     def test_seal_has_head_chain_and_notes(self):
@@ -502,6 +517,34 @@ class IntegrityTests(unittest.TestCase):
             cti_digest(_bundle(), algorithm="md5")
         with self.assertRaises(TypeError):
             verify_cti_integrity(_bundle(), 42)
+
+    def test_verify_reports_truncation_once(self):
+        model = sys.modules.get("garbage_intel.cti_bundle_model")
+        limit = int(getattr(model, "MAX_OBJECTS", 20_000))
+        records = [
+            {"type": "indicator", "id": f"indicator--{index:08d}-1111-4111-8111-111111111111"}
+            for index in range(limit + 1)
+        ]
+        report = verify_cti_integrity(records, {"head": "sha256:" + "0" * 64})
+        self.assertEqual(
+            sum(1 for text in report.issues if reason(text) == "RECORDS_TRUNCATED"), 1
+        )
+
+    def test_object_digests_align_by_stable_id_when_counts_differ(self):
+        model = sys.modules.get("garbage_intel.cti_bundle_model")
+        self.assertTrue(callable(getattr(model, "stable_id", None)))
+        records = _records()
+        declared = {}
+        for index, record in enumerate(records):
+            sid = model.stable_id(record)
+            declared[sid] = sid
+        # An extra declared object that is not in the supplied records is a
+        # missing record at position 2, not a mismatch at record 0/1.
+        declared["!extra"] = "sha256:" + "0" * 64
+        report = verify_cti_integrity(records, declared)
+        self.assertFalse(report.valid)
+        self.assertIn("RECORD_MISSING", _codes(report))
+        self.assertEqual(report.first_mismatch, 2)
 
 
 if __name__ == "__main__":

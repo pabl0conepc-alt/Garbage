@@ -527,5 +527,170 @@ class ContractBindingTests(unittest.TestCase):
         self.assertFalse(ci._is_person_key("x_opencti_score"))
 
 
+class AdversarialAuditTests(unittest.TestCase):
+    """Regressions for the D02 audit of inventory/classify/index."""
+
+    def test_person_key_aliases_are_filtered(self):
+        for key in (
+            "e-mail", "e_mail", "user_name", "user-name", "firstName",
+            "lastName", "birth_date", "contact_info", "surname",
+        ):
+            with self.subTest(alias=key):
+                self.assertTrue(ci._is_person_key(key))
+        # The real CTI allowlist must remain readable (no false positives).
+        for key in sorted(ci._FIELD_ALLOWLIST):
+            with self.subTest(allowlisted=key):
+                self.assertFalse(ci._is_person_key(key), key)
+
+    def test_aliased_person_values_are_never_emitted(self):
+        record = {
+            "type": "indicator", "id": "indicator--1",
+            "e-mail": "alias@private.test", "user_name": "alias-user",
+            "firstName": "Alias", "birth_date": "1980-01-01",
+            "pattern": "[domain-name:value = 'safe.test']",
+        }
+        dump = json.dumps(ci.inventory_cti(bundle(record)).as_dict(), ensure_ascii=False)
+        for needle in (
+            "alias@private.test", "alias-user", "Alias", "1980-01-01",
+            "e_mail", "user_name", "firstName", "birth_date",
+        ):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, dump)
+
+    def test_nested_person_fields_are_never_emitted(self):
+        payload = bundle(
+            {
+                "type": "indicator", "id": "indicator--1",
+                "extensions": {
+                    "username": "nested-user", "e-mail": "nested@private.test",
+                    "note": "keep-me",
+                },
+                "external_references": [
+                    {"source_name": "x", "identity": {"full_name": "Nested Person"}},
+                ],
+            },
+            {
+                "type": "indicator", "id": "indicator--2",
+                "description": "declared description",
+                "provenance": {
+                    "description": {"email": "prov@private.test", "system": "sys"},
+                },
+            },
+        )
+        for report in (
+            ci.inventory_cti(payload), ci.classify_cti(payload), ci.index_cti(payload),
+        ):
+            dump = json.dumps(report.as_dict(), ensure_ascii=False)
+            for needle in (
+                "nested-user", "nested@private.test", "Nested Person",
+                "prov@private.test", "username", "full_name",
+            ):
+                with self.subTest(needle=needle, verb=type(report).__name__):
+                    self.assertNotIn(needle, dump)
+        kept = json.dumps(ci.inventory_cti(payload).as_dict(), ensure_ascii=False)
+        self.assertIn("keep-me", kept)
+        self.assertIn("declared.system:sys", kept)
+
+    def test_field_and_value_filters_are_coupled(self):
+        index = ci.index_cti(bundle(
+            {
+                "type": "indicator", "id": "indicator--1", "name": "SHARED",
+                "pattern": "[domain-name:value = 'other.test']",
+            },
+            {"type": "domain-name", "id": "domain-name--1", "value": "SHARED"},
+        ))
+        self.assertEqual(
+            ci.query_cti_index(index, field="pattern", value="SHARED").value, []
+        )
+        self.assertEqual(
+            [row["object_id"] for row in ci.query_cti_index(
+                index, field="name", value="SHARED").value],
+            ["indicator--1"],
+        )
+        self.assertEqual(
+            len(ci.query_cti_index(index, value="SHARED").value), 2
+        )
+
+    def test_symlink_and_directory_targets_are_rejected(self):
+        index = ci.index_cti(bundle(indicator(), domain()))
+        with tempfile.TemporaryDirectory() as directory:
+            target = os.path.join(directory, "index.json")
+            ci.write_cti_index(index, target, directory)
+            link = os.path.join(directory, "link.json")
+            os.symlink(target, link)
+            for verb, action in (
+                ("read", lambda: ci.read_cti_index(link, directory)),
+                ("write", lambda: ci.write_cti_index(index, link, directory)),
+            ):
+                with self.subTest(verb=verb):
+                    with self.assertRaises(ci.ValidationError) as caught:
+                        action()
+                    self.assertIn("INVALID_FILE_TYPE", str(caught.exception))
+            with self.assertRaises(ci.ValidationError):
+                ci.read_cti_index(directory, directory)
+            with self.assertRaises(ci.ValidationError):
+                ci.write_cti_index(index, directory, directory)
+            self.assertTrue(Path(target).is_file())
+
+    def test_declared_id_colliding_with_content_digest_is_disambiguated(self):
+        plain = {"type": "domain-name", "value": "z.test"}
+        digest = ci.inventory_cti(bundle(plain))["catalog"][0]["content_digest"]
+        payload = bundle(plain, dict(plain, id=digest))
+        report = ci.inventory_cti(payload)
+        ids = [row["object_id"] for row in report["catalog"]]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(set(ids)), 2)
+        self.assertEqual(len(report["by_id"]), 2)
+        self.assertIn("OBJECT_ID_COLLISION", codes(report["issues"]))
+        index = ci.index_cti(payload)
+        self.assertEqual(len(index.value["by_id"]), 2)
+        self.assertEqual(
+            ci.query_cti_index(index, object_id=digest).totals["matches"], 1
+        )
+
+    def test_oversized_derived_catalog_raises(self):
+        oversized = {
+            "schema": ci.INVENTORY_SCHEMA,
+            "catalog": [{"object_id": str(i)} for i in range(ci.MAX_OBJECTS + 1)],
+        }
+        with self.assertRaises(ci.CtiLimitError):
+            ci.inventory_cti(oversized)
+
+    def test_sanitized_empty_declared_id_uses_content_digest(self):
+        report = ci.inventory_cti(bundle({
+            "type": "domain-name", "value": "nullid.test", "id": "\x00\x00",
+        }))
+        entry = report["catalog"][0]
+        self.assertNotEqual(entry["object_id"], "")
+        self.assertIsNone(entry["declared_id"])
+        self.assertEqual(entry["object_id"], entry["digest"])
+
+    def test_every_emitted_issue_code_is_declared(self):
+        import re
+        source = inspect.getsource(ci)
+        emitted = set(re.findall(r'issue\(\s*"([A-Z0-9_]+)"', source))
+        self.assertTrue(emitted)
+        self.assertEqual(emitted - set(ci.REASON_CODES), set())
+
+    def test_nested_sets_are_canonical_across_hash_seeds(self):
+        repo = str(Path(__file__).resolve().parents[1])
+        probe = (
+            "import sys;sys.path.insert(0, %r);"
+            "from garbage_intel import cti_bundle_inventory as ci;"
+            "print(ci._canonical_text({'outer': {'a', 'b', 'c'},"
+            "'inner': [frozenset({'z', 'y', 'x'})]}))"
+        ) % repo
+        outputs = []
+        for seed in ("0", "1", "9"):
+            with self.subTest(seed=seed):
+                env = dict(os.environ, PYTHONHASHSEED=seed)
+                outputs.append(
+                    subprocess.check_output(
+                        [sys.executable, "-c", probe], cwd=repo, env=env, text=True
+                    ).strip()
+                )
+        self.assertEqual(len(set(outputs)), 1, outputs)
+
+
 if __name__ == "__main__":
     unittest.main()

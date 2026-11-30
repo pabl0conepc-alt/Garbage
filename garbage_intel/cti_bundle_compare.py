@@ -914,6 +914,12 @@ def _resolve(value: Any, aliases: Mapping[str, str], people: set[str]) -> tuple[
     text = _text(value.strip(), MAX_REF_LENGTH)
     key = aliases.get(value.strip().lower())
     if key is None:
+        # An unresolved value is only a dangling *declared identifier* when it
+        # has a declared identifier's shape. Anything else (for example a name
+        # or an e-mail address placed in a ref field) is malformed data: it is
+        # rejected as REF_INVALID and its raw text is never copied to an edge.
+        if not (_STIX_ID_RE.match(text) or _UUID_RE.match(text)):
+            return None, None, "invalid"
         return None, text, "missing"
     if key in people:
         return None, None, "person"

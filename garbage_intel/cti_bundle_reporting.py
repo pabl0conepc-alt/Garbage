@@ -272,6 +272,12 @@ _PEOPLE_FIELDS = frozenset({
     "author_name", "author_email", "creator_name", "creator_email",
     "committer_name", "committer_email", "tagger_name", "tagger_email",
     "user_email", "contact_name", "contact_email", "person_name",
+    # Additional identity spellings found in enriched/exported bundles. These
+    # identify a person even though they are not literally named "*_name".
+    "authors", "analyst", "analyst_name", "reporter", "reported_by",
+    "reporter_name", "submitter", "submitted_by", "investigator",
+    "investigator_name", "reviewer", "reviewed_by", "assignee",
+    "assigned_to",
 })
 
 
@@ -355,6 +361,26 @@ def _clean_text(value: Any, limit: int = MAX_TEXT_CHARS) -> str:
 def _neutral_causal(value: Any, limit: int = MAX_TEXT_CHARS) -> str:
     """Caller-derived text with attribution vocabulary neutralised."""
     return _CAUSAL_RE.sub(_CAUSAL_NEUTRAL, _clean_text(value, limit))
+
+
+def _neutral_tree(value: Any) -> Any:
+    """Recursively neutralise causal vocabulary in a JSON-like value.
+
+    ``_scrub`` removes people fields and control characters but deliberately
+    preserves data verbatim for export. Explanatory output must additionally
+    neutralise attribution language, including text nested in values and in
+    mapping keys (e.g. a declared total named ``"caused by X"``).
+    """
+    if isinstance(value, Mapping):
+        return {
+            _neutral_causal(str(key)): _neutral_tree(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_neutral_tree(item) for item in value]
+    if isinstance(value, str):
+        return _neutral_causal(value)
+    return value
 
 
 def _scrub(value: Any, depth: int = 0) -> Any:
@@ -620,11 +646,11 @@ def _statement(
         "text": _neutral_causal(text),
         "subject": stable_id(subject),
         "predicate": predicate,
-        "value": _scrub(value),
+        "value": _neutral_tree(_scrub(value)),
         "reason_codes": codes,
         "provenance": {
-            "artifact": _clean_text(provenance.get("artifact", ""), 120),
-            "field": _clean_text(provenance.get("field", ""), 120),
+            "artifact": _neutral_causal(provenance.get("artifact", ""), 120),
+            "field": _neutral_causal(provenance.get("field", ""), 120),
             "stable_id": stable_id(provenance.get("stable_id", subject)),
         },
     }
@@ -857,7 +883,9 @@ def _csv_safe_cell(value: Any) -> str:
     text = _clean_text(value)
     if text[:1] in ("\t", "\r"):
         return "'" + text
-    if text.lstrip(" \t\r\n")[:1] in _FORMULA_PREFIXES:
+    # Spreadsheet apps may ignore any leading whitespace (including NBSP and
+    # Unicode line separators) before interpreting a cell as a formula.
+    if text.lstrip()[:1] in _FORMULA_PREFIXES:
         return "'" + text
     return text
 
@@ -957,20 +985,26 @@ def export_cti(
             })
         else:  # defensive: _record_list normally filters these out
             rows.append({"index": index, "value": _scrub(record)})
-    truncated = len(source_rows) > max_rows
+    row_truncated = len(source_rows) > max_rows
 
     if columns is None:
         seen: set[str] = set()
         for row in rows:
             seen.update(row.keys())
-        columns = sorted(seen)[:max_columns]
+        all_columns = sorted(seen)
+        columns = all_columns[:max_columns]
+        column_truncated = len(all_columns) > max_columns
     else:
         if isinstance(columns, (str, bytes)) or not isinstance(columns, Sequence):
             raise ValidationError("columns must be a sequence of names")
+        requested = [str(name) for name in columns]
+        column_truncated = len(requested) > max_columns
         columns = [
-            str(name) for name in list(columns)[:max_columns]
+            name for name in requested[:max_columns]
             if not _is_people_field(name)
         ]
+    # Dropping columns is a real bound and must be reported just like rows.
+    truncated = row_truncated or column_truncated
     columns = list(dict.fromkeys(columns))
     rows.sort(key=_record_sort_key)
     rows = [{name: row.get(name) for name in columns} for row in rows]
@@ -1067,7 +1101,7 @@ def _issue_rows(value: Any, *, max_items: int) -> list[dict[str, Any]]:
         if isinstance(item, Mapping):
             code = str(item.get("code") or item.get("reason_code") or "MALFORMED_INPUT")
             subject = _clean_text(item.get("subject", ""), 200)
-            detail = _clean_text(item.get("detail", ""), 400)
+            detail = _neutral_causal(item.get("detail", ""), 400)
             # Upstream validators own their stable reason codes; keep a clean
             # declared code verbatim instead of flattening it to a local one.
             resolved = code if _CODE_RE.fullmatch(code) else "MALFORMED_INPUT"
@@ -1085,7 +1119,7 @@ def _issue_rows(value: Any, *, max_items: int) -> list[dict[str, Any]]:
 
 def _note_list(value: Any, *, max_items: int) -> list[str]:
     raw = value if isinstance(value, (list, tuple)) else []
-    return [_clean_text(item, 400) for item in raw[:max_items] if isinstance(item, str)]
+    return [_neutral_causal(item, 400) for item in raw[:max_items] if isinstance(item, str)]
 
 
 def _method_statement(
@@ -1126,8 +1160,6 @@ def cti_report_sections(
     data, records = _split_source(snapshot, source)
     sorted_records = sorted(records, key=_record_sort_key)
 
-    tracker: dict[str, bool] = {}
-
     # inventory -------------------------------------------------------------
     inventory = _invoke("inventory_cti", inventory_cti, sorted_records)
     inventory_map = _as_mapping(inventory)
@@ -1145,8 +1177,6 @@ def cti_report_sections(
         else:
             row = {"object": stable_id(record), "value": _clean_text(record)}
         inventory_rows.append(row)
-    if len(raw_items) > max_items:
-        tracker["truncated"] = True
 
     # classification --------------------------------------------------------
     classification = _invoke("classify_cti", classify_cti, sorted_records)
@@ -1156,9 +1186,9 @@ def cti_report_sections(
         or classification_map.get("label") or "unlabelled"
     )
     class_codes = [
-        str(code) for code in (classification_map.get("reason_codes")
-                               or classification_map.get("reasons") or [])
-        if isinstance(code, str)
+        code for code in (classification_map.get("reason_codes")
+                          or classification_map.get("reasons") or [])
+        if isinstance(code, str) and _CODE_RE.fullmatch(code)
     ]
     if classification is None:
         class_codes = ["CLASSIFICATION_RECORDED"]
@@ -1169,14 +1199,16 @@ def cti_report_sections(
     index = _invoke("index_cti", index_cti, sorted_records)
     index_map = _as_mapping(index)
     raw_index = index_map.get("index", index_map.get("entries", index_map.get("items", {})))
+    if isinstance(raw_index, (Mapping, list, tuple)):
+        idx_truncated = len(raw_index) > max_items
+    else:
+        idx_truncated = len(sorted_records) > max_items
     if isinstance(raw_index, Mapping):
         index_rows = {str(k): _scrub(v) for k, v in sorted(raw_index.items(), key=lambda p: str(p[0]))[:max_items]}
     elif isinstance(raw_index, (list, tuple)):
         index_rows = [_scrub(item) for item in raw_index[:max_items]]
     else:
         index_rows = [_record_sort_key(record) for record in sorted_records[:max_items]]
-    if isinstance(raw_index, (list, tuple)) and len(raw_index) > max_items:
-        tracker["truncated"] = True
 
     # validation ------------------------------------------------------------
     validation = _invoke_flexible("validate_cti", validate_cti, (sorted_records,), (data,), ())
@@ -1184,11 +1216,16 @@ def cti_report_sections(
     raw_issues = validation_map.get("issues", validation_map.get("errors", _issues(data)))
     validation_issues = _issue_rows(raw_issues, max_items=max_items)
     valid = validation_map.get("valid", data.get("valid"))
+    # Reason codes are stable tokens, not free text from an upstream hook.
+    upstream_raw = validation_map.get("reason_codes") or []
+    upstream_codes = upstream_raw if isinstance(upstream_raw, (list, tuple)) else [upstream_raw]
+    valid_upstream = {
+        code for code in upstream_codes
+        if isinstance(code, str) and _CODE_RE.fullmatch(code)
+    }
     validation_codes = sorted({
         issue_row["reason_code"] for issue_row in validation_issues
-    } | {
-        str(code) for code in (validation_map.get("reason_codes") or []) if isinstance(code, str)
-    })
+    } | valid_upstream | ({"MALFORMED_INPUT"} if len(valid_upstream) != len(upstream_codes) else set()))
 
     # integrity -------------------------------------------------------------
     integrity = _invoke_flexible(
@@ -1228,8 +1265,6 @@ def cti_report_sections(
         else:
             correlation_rows.append({"reason_code": "RELATIONSHIP_PRESENT",
                                      "subject": stable_id(link)})
-    if corr_truncated:
-        tracker["truncated"] = True
 
     # explanation -----------------------------------------------------------
     explanation = explain_cti(sorted_records)
@@ -1238,8 +1273,6 @@ def cti_report_sections(
     statements, exp_truncated = _bounded(
         raw_statements if isinstance(raw_statements, (list, tuple)) else [], max_items
     )
-    if exp_truncated:
-        tracker["truncated"] = True
 
     method = _method_statement(data, sorted_records, chosen)
     payloads: dict[str, Any] = {
@@ -1258,7 +1291,7 @@ def cti_report_sections(
             "reason_codes": class_codes,
             "provenance": _scrub(classification_map.get("evidence", classification_map.get("evidence_counts", {}))),
         },
-        "index": {"items": index_rows},
+        "index": {"items": index_rows, "truncated": idx_truncated},
         "validation": {
             "valid": valid if isinstance(valid, bool) else None,
             "issues": validation_issues,
@@ -1306,12 +1339,17 @@ def cti_report_sections(
         },
     }
 
-    truncated = any(bool(payload.get("truncated")) for payload in payloads.values())
+    # Only selected sections are part of the returned report. A cap reached
+    # while composing an unselected section must not mark this report as
+    # truncated or add that section's reason codes.
+    selected = {name: payloads[name] for name in chosen}
+    selected_issues = selected.get("validation", {}).get("issues", [])
+    truncated = any(bool(payload.get("truncated")) for payload in selected.values())
     reason_codes = sorted({
         "METHOD_FROM_SUPPLIED_DATA", "NO_CAUSAL_INFERENCE", "PEOPLE_FIELDS_OMITTED",
         "NO_PEOPLE_CORRELATION",
-        *(code for payload in payloads.values() for code in payload.get("reason_codes", [])),
-        *(issue_row["reason_code"] for issue_row in validation_issues),
+        *(code for payload in selected.values() for code in payload.get("reason_codes", [])),
+        *(issue_row["reason_code"] for issue_row in selected_issues),
         *(["OUTPUT_BOUNDED"] if truncated else []),
     })
     return {
@@ -1320,7 +1358,7 @@ def cti_report_sections(
         "bundle_id": stable_id(sorted_records),
         "section_count": len(chosen),
         "order": list(chosen),
-        "sections": {name: payloads[name] for name in chosen},
+        "sections": {name: _neutral_tree(payloads[name]) for name in chosen},
         "method_statement": method,
         "reason_codes": reason_codes,
         "truncated": truncated,
@@ -1349,16 +1387,32 @@ def report_manifest(report: Any = None, *, format: Any = None, fmt: Any = None) 
         },
         "truncated": bool(data.get("truncated")),
         "reason_codes": sorted({
-            _clean_text(code, 120) for code in (data.get("reason_codes") or [])
+            _neutral_causal(code, 120) for code in (data.get("reason_codes") or [])
             if isinstance(code, str)
         }),
     }
 
 
+def _report_order(payload: Mapping[str, Any], sections: Mapping[str, Any]) -> list[str]:
+    """Return only allowlisted section names that exist in the report.
+
+    A caller-supplied ``report`` is opaque data: its ``order`` must not be able
+    to introduce sections outside :data:`SECTIONS` or duplicate headings.
+    """
+    raw = payload.get("order", [])
+    if not isinstance(raw, (list, tuple)):
+        return []
+    names: list[str] = []
+    for name in raw:
+        if isinstance(name, str) and name in SECTIONS and name in sections and name not in names:
+            names.append(name)
+    return names
+
+
 def _report_rows(report: Mapping[str, Any]) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     sections = _as_mapping(report.get("sections"))
-    order = report.get("order", []) if isinstance(report.get("order"), (list, tuple)) else []
+    order = _report_order(report, sections)
     for name in order:
         section = _as_mapping(sections.get(name))
         for key in sorted(section, key=str):
@@ -1402,19 +1456,27 @@ def render_cti_report(
     written or transmitted.
     """
     fmt = parse_format(format)  # fail fast before composing any section
-    payload = (
+    composed = (
         _as_mapping(report)
         if report is not None
         else cti_report_sections(snapshot, sections, source=source, max_items=max_items)
     )
+    # Even a caller-supplied ``report`` is opaque data: every renderer must
+    # expose only allowlisted sections in canonical order.
+    sections_map = _as_mapping(composed.get("sections"))
+    order = _report_order(composed, sections_map)
+    payload = dict(composed)
+    payload["sections"] = {name: sections_map[name] for name in order}
+    payload["order"] = order
+    payload["section_count"] = len(order)
     if fmt == "json":
         return json.dumps(_canonical(payload), ensure_ascii=True, sort_keys=True,
                           separators=_JSON_SEPARATORS) + "\n"
     if fmt == "jsonl":
         lines = [json.dumps({"section": name, "section_data": _as_mapping(
-            _as_mapping(payload.get("sections")).get(name))},
+            sections_map.get(name))},
             ensure_ascii=True, sort_keys=True, separators=_JSON_SEPARATORS)
-            for name in (payload.get("order", []) if isinstance(payload.get("order"), (list, tuple)) else [])]
+            for name in order]
         return "".join(line + "\n" for line in lines)
     if fmt == "csv":
         buffer = StringIO()
@@ -1423,20 +1485,23 @@ def render_cti_report(
         for row in _report_rows(payload):
             writer.writerow(row)
         return buffer.getvalue()
+    # Newlines are never allowed to become real Markdown lines: a heading or
+    # bullet can only come from the template and the allowlisted section name.
+    def inline(value: Any, limit: int = MAX_TEXT_CHARS) -> str:
+        return _clean_text(value, limit).replace("\r", " ").replace("\n", " ")
+
     lines = ["# CTI bundle report", "",
-             f"bundle_id: `{_clean_text(payload.get('bundle_id', ''), 200)}`", "",
-             f"Method: {_clean_text(payload.get('method_statement', ''))}", ""]
-    sections_map = _as_mapping(payload.get("sections"))
-    for name in (payload.get("order", []) if isinstance(payload.get("order"), (list, tuple)) else []):
-        lines.append(f"## {_clean_text(name, 120)}")
+             f"bundle_id: `{inline(payload.get('bundle_id', ''), 200)}`", "",
+             f"Method: {inline(payload.get('method_statement', ''))}", ""]
+    for name in order:
+        lines.append(f"## {inline(name, 120)}")
         lines.append("")
         section = _as_mapping(sections_map.get(name))
         for key in sorted(section, key=str):
             value = section[key]
             if isinstance(value, (Mapping, list, tuple)):
                 value = json.dumps(_canonical(value), sort_keys=True, default=str)
-            value = _clean_text(value).replace("\r", " ").replace("\n", " ")
-            lines.append(f"- {_clean_text(key, 120)}: {value}".replace("|", "&#124;"))
+            lines.append(f"- {inline(key, 120)}: {inline(value)}".replace("|", "&#124;"))
         lines.append("")
     return "\n".join(lines)
 
@@ -1551,6 +1616,7 @@ def track_cti(
         normalised.append(enriched)
     checks: list[dict[str, Any]] = []
     changes: list[dict[str, Any]] = []
+    any_truncated = False
     for index, (before, after) in enumerate(zip(normalised, normalised[1:])):
         check_changes: list[dict[str, Any]] = []
         check_changes.extend(_diff_pairs(before, after, "objects", index))
@@ -1607,6 +1673,8 @@ def track_cti(
         room = max_changes - len(changes)
         kept, truncated = _bounded(check_changes, max(room, 0))
         changes.extend(kept)
+        if truncated:
+            any_truncated = True
         checks.append({
             "check": index,
             "before": stable_id(before),
@@ -1623,7 +1691,7 @@ def track_cti(
         "check_count": len(checks),
         "checks": checks,
         "changes": changes,
-        "truncated": len(changes) >= max_changes,
+        "truncated": any_truncated,
         "reason_codes": ["CHANGE_OBSERVED"] if changes else [],
         "notes": [
             "Offline comparison of supplied snapshots only; no scheduler, polling or network access.",

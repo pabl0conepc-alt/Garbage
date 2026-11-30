@@ -28,11 +28,15 @@ landed.
 - **Read-only.** No workspace, case or schema mutation; no database access.
 - **No people/attribution.** People/account keys are dropped before anything is
   rendered. Keys are normalised (case, padding, zero-width characters, compound
-  spellings such as `"Author Name"`) before matching, so an enriched export
-  cannot leak a value under a mangled field name. Correlations join only
-  declared object references, never people. Statements are descriptive: no
-  cause, intent or identity is inferred. Caller text carrying causal vocabulary
-  (e.g. `"caused by"`) is neutralised to `"declared alongside"`.
+  spellings such as `"Author Name"` or `"reported_by"`) before matching, so an
+  enriched export cannot leak a value under a mangled field name. Correlations
+  join only declared object references, never people. Statements are
+  descriptive: no cause, intent or identity is inferred. Caller text carrying
+  causal vocabulary (e.g. `"caused by"`) is neutralised to `"declared alongside"`
+  recursively, including nested values, mapping keys, provenance, notes and
+  issue details in both explanations and reports. Upstream reason codes are
+  validated as stable tokens (a malformed token becomes `MALFORMED_INPUT`), so
+  free text cannot masquerade as a reason code.
 - **Bounded.** Every collection is capped (`MAX_STATEMENTS = 200`,
   `MAX_ROWS = 500`, `MAX_COLUMNS = 64`, `MAX_ITEMS = 256`,
   `MAX_SECTION_ITEMS = 100`, `MAX_CHANGES = 500`, nesting depth `MAX_DEPTH = 8`,
@@ -44,8 +48,11 @@ landed.
   locale enters the output. Two runs over logically identical snapshots are
   byte-equal.
 - **Escaped.** CSV cells are guarded against spreadsheet formula injection
-  (including leading spaces/tabs), Markdown escapes table and markup
-  characters, and report values are HTML-escaped before rendering.
+  (including leading spaces, tabs and Unicode whitespace such as NBSP),
+  Markdown escapes table and markup characters, and report values are
+  HTML-escaped before rendering. Newlines in report metadata and keys cannot
+  create new Markdown headings or bullets, and every renderer exposes only
+  allowlisted sections, even when a precomputed report is supplied.
 
 ## Snapshot shape
 
@@ -127,7 +134,9 @@ Supported formats: `json`, `jsonl` (aliases `jsonlines`, `json-lines`), `csv`,
 
 The result object has `format`, `content` (text only), `columns`, `row_count`,
 `truncated` and `reason_codes`. Rows are ordered by stable id, so input order
-does not affect the output. People/account fields are omitted in every format.
+does not affect the output. Dropping columns at `max_columns` sets `truncated`
+and adds `OUTPUT_BOUNDED` just like dropping rows at `max_rows`.
+People/account fields are omitted in every format.
 
 ### `cti_report_sections` / `render_cti_report`
 
@@ -150,7 +159,10 @@ digest is tamper evidence, not a digital signature or a trusted timestamp.
 Report render formats are `json`, `jsonl`, `csv` and `markdown`. The format is
 validated before any section is composed. The JSON renderer uses canonical,
 sorted, escaped values; CSV uses `section,key,value` rows with formula-safe and
-HTML-escaped cells; Markdown blocks cannot be injected from record values.
+HTML-escaped cells; Markdown blocks cannot be injected from record values or
+from report metadata. Each section reports its own `truncated` flag (including
+`index`), and the report-level `truncated` / `OUTPUT_BOUNDED` marker reflects
+only the selected sections.
 
 ### `track_cti`
 
@@ -162,24 +174,29 @@ difference. Issues are reported as `recorded`/`resolved`. Optional upstream
 `compare_cti_bundles` / `detect_cti_changes` verdicts are included as leads with
 their own artifact names. The result has `check_count`, `checks` (with before/
 after stable ids), `changes`, `truncated`, `reason_codes` and `notes`. No
-wall-clock timestamps are produced.
+wall-clock timestamps are produced. `truncated` is set only when a change is
+actually dropped, so reaching `max_changes` exactly does not claim truncation.
 
 ## Invariants tested
 
 - every explanation statement carries a reason code and provenance, and no
   causal language appears in the output;
-- caller causal text is neutralised, people/account fields are omitted, and
-  malformed entries become reason-coded issues;
+- caller causal text is neutralised recursively (nested values, mapping keys,
+  provenance, report notes and issue details), people/account fields and their
+  aliases are omitted, and malformed entries become reason-coded issues;
 - all five export formats produce deterministic, escaped text; STIX ids are
   order-insensitive and patterns are escaped;
-- CSV formulas are guarded, Markdown is escaped, JSON is sorted;
+- CSV formulas are guarded (including Unicode leading whitespace), Markdown
+  headings cannot be injected via metadata/keys, JSON is sorted;
 - section selection is validated and canonically ordered; unknown sections or
   formats raise `ValidationError`; generated method text tracks the supplied
   data;
-- reports are bounded, people-free, deterministic and cannot inject Markdown
-  lines or CSV formulas;
+- reports are bounded, people-free, deterministic, expose only allowlisted
+  sections, flag column/index truncation and cannot inject Markdown lines or
+  CSV formulas;
 - tracking detects added/removed/changed records with stable identities, needs
-  at least two snapshots, and produces no timestamps;
+  at least two snapshots, produces no timestamps, and does not claim truncation
+  at an exactly-filled change budget;
 - input is never mutated and no network/filesystem/thread calls appear in the
   module source;
 - output is byte-identical under different `PYTHONHASHSEED` values.

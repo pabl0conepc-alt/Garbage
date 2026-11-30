@@ -1109,13 +1109,28 @@ def validate_cti(
                             _issue("record", index, FIELD_TYPE_INVALID, field_name)
                         )
                         invalid_indexes.add(index)
-                    elif known_ids and ref not in known_ids:
-                        unresolved += 1
         except Exception as exc:  # one broken record must not abort the report
             collector.issue(
                 _issue("record", index, RECORD_TYPE_INVALID, _clip(exc))
             )
             invalid_indexes.add(index)
+
+    # Reference resolution is order independent: a relationship may precede the
+    # objects it points at. Count unresolved refs against every declared id in
+    # the bundle, not just the ids seen so far.
+    if known_ids:
+        for entry in records:
+            if not isinstance(entry, Mapping):
+                continue
+            for field_name in REF_FIELDS:
+                refs = entry.get(field_name)
+                if isinstance(refs, str):
+                    refs = [refs]
+                if not isinstance(refs, (list, tuple)):
+                    continue
+                for ref in refs:
+                    if isinstance(ref, str) and ref and ref not in known_ids:
+                        unresolved += 1
 
     cycle = None
     try:
@@ -1411,21 +1426,38 @@ def _compare_objects(
     labels = [label for label, _ in declared]
     values = [value for _, value in declared]
     if all(label.isdigit() for label in labels):
+        # Numeric labels are declared record positions.
         ordered = sorted(zip((int(label) for label in labels), values), key=lambda pair: pair[0])
         values = [value for _, value in ordered]
-    elif len(declared) == len(computed):
+    else:
+        # Non-numeric labels are matched to records by their shared stable id,
+        # even when the declared and supplied counts differ. Only fall back to
+        # positional matching when that is not possible.
+        by_label = {label: index for index, label in enumerate(labels)}
         try:
-            order = [labels.index(str(_stable_id(record))) for record in records]
+            record_labels = [str(_stable_id(record)) for record in records]
         except Exception:
-            order = list(range(len(computed)))
-        values = [values[index] for index in order]
-    for index, value in enumerate(values):
+            record_labels = []
+        if record_labels and all(label in by_label for label in record_labels):
+            order = [by_label[label] for label in record_labels]
+            used = set(order)
+            values = [values[index] for index in order] + [
+                values[index] for index in range(len(values)) if index not in used
+            ]
+        elif len(declared) == len(computed):
+            try:
+                order = [labels.index(str(_stable_id(record))) for record in records]
+            except Exception:
+                order = list(range(len(computed)))
+            values = [values[index] for index in order]
+    for index in range(max(len(values), len(computed))):
+        expected = values[index] if index < len(values) else None
         actual = computed[index] if index < len(computed) else None
-        if value == actual:
+        if expected == actual:
             continue
         if actual is None:
             code = RECORD_MISSING
-        elif len(values) > len(computed):
+        elif expected is None:
             code = RECORD_ADDED
         else:
             code = CHAIN_MISMATCH
@@ -1434,7 +1466,7 @@ def _compare_objects(
                 "object",
                 index,
                 code,
-                f"expected={value} actual={actual or '-'}",
+                f"expected={expected or '-'} actual={actual or '-'}",
             )
         )
         return index
@@ -1506,15 +1538,8 @@ def verify_cti_integrity(
     sid = _bundle_id_for(bundle, records)
     first_mismatch: int | None = None
 
-    if truncated:
-        collector.issue(
-            _issue("bundle", "input", RECORDS_TRUNCATED, f"limit={MAX_RECORDS}")
-        )
-    if skipped:
-        collector.issue(
-            _issue("bundle", "input", RECORD_SKIPPED, f"count={skipped}")
-        )
-
+    # ``_records`` already reports skipped and truncated records; do not repeat
+    # those issues here (the seal path reports them exactly once).
     # Declared digests are plain data: a bad ``algorithm`` field is already an
     # issue but must not hide record tampering. Compare independently so the
     # first_mismatch stays meaningful even with a malformed declaration.

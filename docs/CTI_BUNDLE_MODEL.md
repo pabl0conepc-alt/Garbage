@@ -35,6 +35,16 @@ normalizam STIX 2.1, MISP e OpenCTI para estas quatro colunas antes de
 alimentar os módulos seguintes. Os objetos são cópias independentes: alterar o
 bundle devolvido nunca altera a entrada do chamador.
 
+Ao construir o bundle, chaves de pessoa/conta (`author`, `owner`, `username`,
+`e-mail`, `firstName`, variantes com espaços, separadores ou caracteres
+invisíveis como `auth\u200bor`, e aliases aninhados) são removidas
+recursivamente de objetos e coleções. As chaves são normalizadas (compactação
+Unicode, separadores e caixa, camelCase), de modo que variantes disfarçadas
+não atravessem o filtro. Referências declaradas de objetos CTI
+(`created_by_ref`, `x_opencti_created_by_ref`) e tipos observáveis
+(`user-account`, `email-addr`, `email-message`) permanecem — não são campos de
+pessoa. A entrada do chamador nunca é alterada.
+
 ## `coerce_bundle(source)`
 
 Aceita quatro formas e sempre devolve uma **cópia nova e delimitada**:
@@ -74,7 +84,7 @@ Erros de argumento: tipo inesperado → `TypeError`; conteúdo malformado →
 | Constante | Valor | Aplicação |
 | --- | --- | --- |
 | `MAX_OBJECTS` | 20000 | quantidade total de objetos (principais + coleções), coleções e digests |
-| `MAX_BYTES` | 10485760 | soma do tamanho canônico de objetos, coleções, digests e proveniência; também limita JSON de entrada e arquivos lidos |
+| `MAX_BYTES` | 10485760 | soma do tamanho canônico de objetos, nomes de coleções, digests e proveniência; também limita JSON de entrada e arquivos lidos |
 | `MAX_NESTING` | 32 | profundidade máxima durante cópia e canonicalização |
 
 `check_bytes`, `check_counts` e `check_limits` permitem que os outros módulos
@@ -95,7 +105,10 @@ ident = stable_id({"a": {"x": 1, "y": "z"}, "b": [1, 2]})  # igual ao de cima
 `,`/`:` (sem espaços). Bytes são hex-codificados sob a chave
 `__cti_bundle_model_bytes__`, para que bytes e texto nunca colidam; dataclasses
 são expandidas por nome de campo; `set`/`frozenset` são ordenados pela forma
-canônica. A entrada é somente lida (cópia profunda do chamador permanece igual).
+canônica. Chaves de mapeamento que imitam essas tags são escapadas com `~` para
+que bytes e conjuntos não possam ser forjados por um documento fornecido pelo
+analista (o escaping é injetivo: `"~k"` e `"~~k"` produzem textos distintos).
+A entrada é somente lida (cópia profunda do chamador permanece igual).
 Tipos não suportados e chaves não-texto geram `TypeError`; floats não finitos e
 ciclos geram `ValueError`; profundidade acima de `MAX_NESTING` gera
 `CtiLimitError`.

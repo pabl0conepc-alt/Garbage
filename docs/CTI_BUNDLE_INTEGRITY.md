@@ -47,6 +47,9 @@ Each issue is a stable, single-line string::
 Codes are upper snake case and exported in `REASON_CODES`. The result adds
 `reason_counts` (deterministic counts by code), `records` and `bundle_id` to
 the shared four fields; `as_dict()` is JSON-ready. Input is never mutated.
+`unresolved_references` is counted against every declared id in the supplied
+records, so a relationship may appear before the records it references
+without changing the report.
 
 `schema` is optional. By default required fields are `id` and `type`, all
 other fields are tolerated, and declared timestamp fields are parsed. An
@@ -68,7 +71,8 @@ Return a `Result`-shaped seal. `CtiIntegrityResult` adds these fields:
 | `first_mismatch` / `first_mismatch_index` | always `None` for a seal |
 
 `totals` holds `records`, `skipped`, `truncated`, `chain_entries`,
-`bytes_hashed` and `issues`. Skipped or truncated records are issues, so a
+`bytes_hashed` and `issues`. The chain covers the top-level records of the
+supplied bundle. Skipped or truncated records are issues (reported once), so a
 seal made from incomplete input is not `valid`. The input is never mutated.
 
 ### `cti_digest(bundle, *, algorithm="sha256") -> str`
@@ -96,7 +100,9 @@ record as `RECORD_MISSING`; an added record as `RECORD_ADDED`. An invalid
 
 Declared per-object digests are also compared with the shared `stable_id` of
 each record. Numeric labels are treated as record positions; other labels are
-matched to record ids where possible.
+matched to record stable ids even when the declared and supplied record counts
+differ, so an extra or missing record is reported at its own position instead
+of shifting the comparison.
 
 ## Hash construction
 

@@ -110,3 +110,10 @@
 | 002 | A | 03 | T003 | done — P03 CTI inventory/classify/index verbs, 43 tests passing |
 | 002 | A | 10 | T010 | done — P10 CTI docs/status bookkeeping, 33 rows closed (240/321/131/40) |
 | 002 | A | 07 | T007 | done — P07 read-only CTI API, 13 tests passing |
+| 004 | B | D06 | — | done — integration negatives hardened |
+| 004 | B | D10 | — | done — PASS, no regressions |
+| 004 | B | D02 | — | done — 11 inventory/index bugs fixed |
+| 004 | B | D04 | — | done — 10 reporting bugs fixed |
+| 004 | B | D03 | — | done — 4 compare/integrity bugs fixed |
+| 004 | B | D08 | — | done — 289 CTI tests OK |
+| 004 | B | D05 | — | done — 3 API defects fixed |

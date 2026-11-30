@@ -107,7 +107,13 @@ issue = getattr(_model, "issue", None) or _fallback_issue
 reason = getattr(_model, "reason", None) or _fallback_reason
 
 
-def _jsonable(value: Any, depth: int = 0) -> Any:
+def _jsonable(value: Any, depth: int = 0, *, drop_person_keys: bool = False) -> Any:
+    """Return a bounded JSON-ready copy.
+
+    With ``drop_person_keys`` the filter is applied at *every* nesting level:
+    an allowlisted container such as ``extensions`` or ``external_references``
+    must not become a back door for ``username``/``e-mail`` aliases.
+    """
     if depth > MAX_NESTING:
         _raise_limit("depth", depth, MAX_NESTING, "projection")
     if value is None or isinstance(value, (str, bool, int)):
@@ -118,16 +124,17 @@ def _jsonable(value: Any, depth: int = 0) -> Any:
         return {"__bytes__": bytes(value).hex()}
     if isinstance(value, Mapping):
         return {
-            str(key): _jsonable(item, depth + 1)
+            str(key): _jsonable(item, depth + 1, drop_person_keys=drop_person_keys)
             for key, item in sorted(value.items(), key=lambda row: str(row[0]))
+            if not (drop_person_keys and _is_person_key(key))
         }
     if isinstance(value, (set, frozenset)):
         return sorted(
-            (_jsonable(item, depth + 1) for item in value),
+            (_jsonable(item, depth + 1, drop_person_keys=drop_person_keys) for item in value),
             key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str),
         )
     if isinstance(value, (list, tuple)):
-        return [_jsonable(item, depth + 1) for item in value]
+        return [_jsonable(item, depth + 1, drop_person_keys=drop_person_keys) for item in value]
     return str(value)
 
 
@@ -327,6 +334,7 @@ REASON_CODES = (
     "PERSON_OBJECT_SKIPPED",
     "DUPLICATE_OBJECT_ID",
     "DUPLICATE_CONTENT",
+    "OBJECT_ID_COLLISION",
     "ID_CONFLICT",
     "CONTENT_DUPLICATE_IDS",
     "EMPTY_SOURCE",
@@ -368,6 +376,15 @@ REASON_CODES = (
     "UNKNOWN_QUERY_FIELD",
     "INVALID_QUERY_VALUE",
     "INPUT_TRUNCATED",
+    # Coercion and sidecar persistence also emit contract-shaped issue codes;
+    # keep the vocabulary complete so downstream consumers can count them.
+    "INVALID_FILE_TYPE",
+    "INVALID_JSON",
+    "INVALID_SOURCE",
+    "NOT_OBJECT",
+    "PATH_ESCAPE",
+    "UNKNOWN_FIELD",
+    "UNREADABLE_FILE",
 )
 
 INDEX_SCHEMA = "cti-index/v1"
@@ -425,10 +442,10 @@ _FIELD_ALLOWLIST = frozenset(
 )
 
 _PERSON_MARKERS = (
-    "username", "user_id", "user-id", "full_name", "fullname", "first_name",
-    "last_name", "email", "e-mail", "phone", "mobile", "password", "passport",
-    "credential", "ssn", "birthdate", "contact_information", "account_login",
-    "national_id", "social_security",
+    "username", "user_id", "full_name", "first_name", "last_name", "email",
+    "phone", "mobile", "password", "passport", "credential", "ssn",
+    "birthdate", "contact_information", "contact_info", "account_login",
+    "national_id", "social_security", "surname", "given_name", "login",
 )
 _PERSON_KEYS = frozenset(
     {"user", "person", "profile", "owner", "author", "creator", "updater", "account", "individual"}
@@ -500,9 +517,29 @@ def _stable_value(obj: Any, fallback: Any) -> str:
         return _digest(_canonical_text(fallback))
 
 
+_SEPARATOR_RE = re.compile(r"[^a-z0-9]+")
+
+
 def _is_person_key(key: Any) -> bool:
-    text = str(key).lower().replace("-", "_")
-    return text in _PERSON_KEYS or any(marker in text for marker in _PERSON_MARKERS)
+    """Detect person fields, including aliased separators and camelCase.
+
+    ``e-mail``/``e_mail``, ``user_name``, ``firstName`` and ``birth_date`` are
+    all person aliases. Comparing only a hyphen-to-underscore form misses them
+    (``e-mail`` became ``e_mail``, which no marker matches), so both a compact
+    alphanumeric form and the individual tokens are checked.
+    """
+    text = str(key).lower()
+    compact = _SEPARATOR_RE.sub("", text)
+    tokens = tuple(token for token in _SEPARATOR_RE.split(text) if token)
+    candidates = {compact, *tokens}
+    for marker in _PERSON_MARKERS:
+        needle = _SEPARATOR_RE.sub("", marker.lower())
+        if any(needle in candidate for candidate in candidates):
+            return True
+    for person_key in _PERSON_KEYS:
+        if any(person_key in candidate for candidate in candidates):
+            return True
+    return False
 
 
 def _is_person_object(record: Mapping[str, Any]) -> bool:
@@ -858,6 +895,7 @@ def _declared_field_provenance(record: Mapping[str, Any], field_name: str) -> li
             f"declared.{_stable_provenance_text(key)}:{_stable_provenance_text(item)}"
             for key, item in sorted(value.items(), key=lambda row: str(row[0]))
             if isinstance(item, (str, int, float)) and not isinstance(item, bool)
+            and not _is_person_key(key)
         ][:MAX_LABELS]
     return []
 
@@ -883,7 +921,7 @@ def _project_record(
             continue
         if name not in _FIELD_ALLOWLIST and not _OPENCTI_MARKER.match(name):
             continue
-        safe = _jsonable(value)
+        safe = _jsonable(value, drop_person_keys=True)
         if name == "provenance":
             if isinstance(safe, dict):
                 safe = {
@@ -908,9 +946,12 @@ def _project_record(
     digest = _digest(_canonical_text(fields))
     declared_id = _first(record, ("id", "standard_id", "stable_id", "uuid", "x_opencti_id"))
     declared_type = _first(record, ("type", "entity_type", "data_type", "category"))
+    # An id made only of stripped characters (e.g. NUL bytes) must not become
+    # an empty object_id: treat it exactly like an undeclared id.
+    safe_declared_id = _safe_text(declared_id, 240) if declared_id is not None else ""
     return {
-        "object_id": _safe_text(declared_id, 240) if declared_id is not None else digest,
-        "declared_id": _safe_text(declared_id, 240) if declared_id is not None else None,
+        "object_id": safe_declared_id or digest,
+        "declared_id": safe_declared_id or None,
         "stable_id": _stable_value(record, fields),
         "digest": digest,
         "content_digest": content_digest,
@@ -943,6 +984,8 @@ def inventory_cti(source: Any) -> CtiInventory:
     derived = _catalog_entries(source)
     if derived is not None:
         entries = sorted(derived, key=lambda row: str(row.get("object_id", "")))
+        if len(entries) > MAX_OBJECTS:
+            _raise_limit("objects", len(entries), MAX_OBJECTS, "cti inventory")
         issues = _dedupe_sorted([str(item) for item in source.get("issues", [])] if isinstance(source, Mapping) else [])
         notes: list[str] = []
         notes = _dedupe_sorted([
@@ -981,14 +1024,31 @@ def inventory_cti(source: Any) -> CtiInventory:
 
     entries: list[dict[str, Any]] = []
     by_digest: dict[str, set[str]] = defaultdict(set)
+    used_ids: set[str] = set()
     for key in sorted(groups, key=lambda row: (row[0], row[1])):
         members = sorted(
             groups[key],
             key=lambda row: (row["content_digest"], row["digest"], row["stable_id"]),
         )
         representative = members[0]
-        object_id = representative["object_id"]
+        declared_object_id = representative["object_id"]
+        object_id = declared_object_id
+        if object_id in used_ids:
+            # A declared id may equal the content digest of an id-less object.
+            # Without a deterministic tie-break the two groups share one
+            # object_id, silently losing an entry from ``by_id`` and doubling
+            # query hits. Disambiguate with a hash of the *group key*, never
+            # with the input position.
+            discriminator = _digest(_canonical_text({"kind": key[0], "id": key[1]}))[:16]
+            object_id = f"{declared_object_id}#{discriminator}"
+            while object_id in used_ids:
+                discriminator = _digest(discriminator)[:16]
+                object_id = f"{declared_object_id}#{discriminator}"
+        used_ids.add(object_id)
         reason_codes: set[str] = set()
+        if object_id != declared_object_id:
+            reason_codes.add("OBJECT_ID_COLLISION")
+            issues.append(issue("OBJECT_ID_COLLISION", f"{declared_object_id} -> {object_id}"))
         if len(members) > 1:
             if key[0] == "id":
                 reason_codes.add("DUPLICATE_OBJECT_ID")
@@ -1203,7 +1263,7 @@ def classify_one( record: Mapping[str, Any], provenance: list[str] | None = None
         "evidence": _dedupe_sorted(evidence),
         "provenance": _dedupe_sorted(provenance or [])[:MAX_LABELS],
         "fields": {
-            str(name): _jsonable(value)
+            str(name): _jsonable(value, drop_person_keys=True)
             for name, value in sorted(carried.items(), key=lambda pair: str(pair[0]))
             if isinstance(carried, Mapping) and not _is_person_key(name)
         } if isinstance(carried, Mapping) else {},
@@ -1263,7 +1323,7 @@ def _index_entry(row: Mapping[str, Any]) -> dict[str, Any]:
     classification = classify_one(row, row.get("provenance", []))
     raw_fields = row.get("fields", {})
     fields = {
-        str(name): _jsonable(value)
+        str(name): _jsonable(value, drop_person_keys=True)
         for name, value in sorted(raw_fields.items(), key=lambda pair: str(pair[0]))
         if not _is_person_key(name)
     }
@@ -1498,11 +1558,19 @@ def _query_matches(entry: Mapping[str, Any], filters: dict[str, set[str]]) -> bo
     fields = entry.get("fields", {})
     if not isinstance(fields, Mapping):
         return False
-    if "field" in filters and not (set(str(name) for name in fields) & filters["field"]):
+    field_names = filters.get("field")
+    if field_names is not None and not ({str(name) for name in fields} & field_names):
         return False
     if "value" in filters:
-        values = {str(value) for value in fields.values()}
-        values |= {_safe_text(_canonical_text(value), MAX_TEXT_CHARS) for value in fields.values()}
+        # ``field`` narrows *which* cells are compared with ``value``. Without
+        # this coupling, ``field="pattern", value="AAA"`` also matches an
+        # object whose unrelated ``value`` field is ``AAA``.
+        cells = [
+            raw for name, raw in fields.items()
+            if field_names is None or str(name) in field_names
+        ]
+        values = {str(raw) for raw in cells}
+        values |= {_safe_text(_canonical_text(raw), MAX_TEXT_CHARS) for raw in cells}
         if not (values & filters["value"]):
             return False
     return True
@@ -1514,6 +1582,7 @@ def _query_matches(entry: Mapping[str, Any], filters: dict[str, set[str]]) -> bo
 
 
 def _safe_path(directory: Any, path: Any) -> tuple[Path, Path]:
+    supplied = Path(os.fspath(path))
     base = Path(os.path.realpath(os.fspath(directory)))
     target = Path(os.path.realpath(os.fspath(path)))
     try:
@@ -1522,7 +1591,13 @@ def _safe_path(directory: Any, path: Any) -> tuple[Path, Path]:
         inside = False
     if not inside:
         raise ValidationError(issue("PATH_ESCAPE", str(target)))
-    if target.is_symlink():
+    if target == base:
+        raise ValidationError(issue("INVALID_FILE_TYPE", str(target)))
+    # ``target`` is already resolved, so its own ``is_symlink()`` is always
+    # False. Check the path the analyst actually supplied, otherwise the
+    # INVALID_FILE_TYPE rejection is dead code and a symlink is silently
+    # followed (read) or replaced through (write).
+    if supplied.is_symlink() or target.is_symlink():
         raise ValidationError(issue("INVALID_FILE_TYPE", str(target)))
     return base, target
 
@@ -1531,7 +1606,7 @@ def write_cti_index(index: Any, path: Any, directory: Any) -> IndexResult:
     """Atomically write a derived index to an explicit path inside ``directory``."""
     document = _validate_document(index)
     base, target = _safe_path(directory, path)
-    payload = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
+    payload = json.dumps(_jsonable(document), sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
     if len(payload.encode("utf-8")) > MAX_INDEX_BYTES:
         _raise_limit("bytes", len(payload.encode("utf-8")), MAX_INDEX_BYTES, "cti index file")
     base.mkdir(parents=True, exist_ok=True)
@@ -1555,6 +1630,8 @@ def write_cti_index(index: Any, path: Any, directory: Any) -> IndexResult:
 def read_cti_index(path: Any, directory: Any) -> IndexResult:
     """Read back an index written by :func:`write_cti_index` (never infers data)."""
     _, target = _safe_path(directory, path)
+    if not target.is_file():
+        raise ValidationError(issue("INVALID_FILE_TYPE", str(target)))
     try:
         raw = target.read_bytes()
     except OSError as exc:
