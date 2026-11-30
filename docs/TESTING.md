@@ -28,10 +28,11 @@ Measured on **2026-11-29** (consolidated suite) with:
 python3 -m unittest discover -s tests -v
 ```
 
-- **1517 tests run: OK (5 skipped)** — 1512 executed and passed; the remaining
-  skips depend on optional native/platform tooling. A full run takes a few
-  minutes on this host. The added tests cover the offline modules and the new tools and
-  UI views listed in the [README index](../README.md#modules-and-tools-added-in-waves-1-and-2).
+- **3193 tests run: OK (5 skipped)** — 3188 executed and passed; the remaining
+  skips are the PowerShell launcher cases; `pwsh`/`powershell` is not installed
+  on this host. A full run takes a few minutes on this host. The added tests
+  cover the offline modules and the new tools and UI views listed in the
+  [README index](../README.md#modules-and-tools-added-in-waves-1-and-2).
 - An earlier intermittent failure in
   `test_sniper_engine.RuntimeTests.test_cancel_run` was fixed: cancellation is
   now durable even when the background pool is saturated, and
@@ -53,27 +54,19 @@ step is needed to run the suite.
 
 ### Skipped tests (2026-11-29)
 
-All 14 skips are legitimate platform/optional-dependency skips (category a):
-they require the optional C, C++ or Rust shared libraries in `native/build`,
-which are not present on this host. None is an easy, safe fix without adding
-a build step or a dependency, so no skip was converted into an active test.
+All 5 skips are legitimate platform skips (category a): they are the
+`PowerShellLauncherTests` cases, which require `pwsh` or `powershell` on PATH.
+PowerShell is not installed on the host where the suite was measured. None is
+an easy, safe fix without adding a dependency, so no skip was converted into
+an active test. The POSIX launcher equivalents run and pass.
 
 | Test | Reason reported | Requirement |
 | --- | --- | --- |
-| `test_native.NativeEngineTests.test_all_engines_report_their_abi` | native libraries are not built | `native/build` (C, C++, Rust) |
-| `test_native.NativeEngineTests.test_native_entropy_matches_python` | native libraries are not built | `native/build` (C, C++, Rust) |
-| `test_native.NativeEngineTests.test_elf_hardening_matches_python_fallback` | native libraries are not built | `native/build` (C, C++, Rust) |
-| `test_native.NativeEngineTests.test_pe_hardening_matches_python_fallback` | native libraries are not built | `native/build` (C, C++, Rust) |
-| `test_native.NativeEngineTests.test_truncated_binary_is_rejected_by_both_paths` | native libraries are not built | `native/build` (C, C++, Rust) |
-| `test_native.NativeEngineTests.test_file_analysis_exposes_hardening` | native libraries are not built | `native/build` (C, C++, Rust) |
-| `test_native.NativeEngineTests.test_graph_metrics_match_python_fallback` | native libraries are not built | `native/build` (C, C++, Rust) |
-| `test_native.NativeEngineTests.test_rust_distance_and_skeleton_match_python` | native libraries are not built | `native/build` (C, C++, Rust) |
-| `test_native.NativeEngineTests.test_lookalikes_use_rust_and_fall_back_cleanly` | native libraries are not built | `native/build` (C, C++, Rust) |
-| `test_native.GraphAnalyticsParityTests.test_cpp_matches_python_exactly_on_random_graphs` | C++ graph analytics are not built | `libgarbage_cpp.so` with analytics symbols |
-| `test_native.GraphAnalyticsParityTests.test_invalid_indexes_are_rejected` | C++ graph analytics are not built | `libgarbage_cpp.so` with analytics symbols |
-| `test_embedded_scan.NativeParityTests.test_native_matches_reference` | Rust signature engine not built | `libgarbage_rust.so` with signature symbols |
-| `test_fuzzy_hash.NativeParityTests.test_native_matches_python` | C similarity engine not built | `libgarbage_c.so` with TLSH/ssdeep symbols |
-| `test_typosquat.GeneratorTests.test_rust_matches_python` | Rust engine not built | `libgarbage_rust.so` with typosquat symbols |
+| `test_run_scripts.PowerShellLauncherTests.test_spaces_and_unicode_survive` | PowerShell is not available | `pwsh` or `powershell` on PATH |
+| `test_run_scripts.PowerShellLauncherTests.test_database_and_port_from_environment` | PowerShell is not available | `pwsh` or `powershell` on PATH |
+| `test_run_scripts.PowerShellLauncherTests.test_explicit_flags_win_over_environment` | PowerShell is not available | `pwsh` or `powershell` on PATH |
+| `test_run_scripts.PowerShellLauncherTests.test_port_environment_is_scoped_to_serve_and_app` | PowerShell is not available | `pwsh` or `powershell` on PATH |
+| `test_run_scripts.PowerShellLauncherTests.test_missing_python_message` | PowerShell is not available | `pwsh` or `powershell` on PATH |
 
 The symlink guards in `test_document_metadata.py` and `test_forensics.py` are
 conditional platform skips; symbolic links work on this host, so those tests

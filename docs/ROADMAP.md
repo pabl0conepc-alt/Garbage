@@ -22,7 +22,7 @@ marks unimplemented capabilities as `planned` and refuses to enable them.
 | 7 | Automation and plugin SDK | Complete: local plugins in a separate process, transforms, monitors on a schedule; no free-form flow runner by design |
 | 8 | Native C/C++/Rust engines | Optional helpers implemented with tested Python fallbacks; no benchmark |
 | 9 | Workstation UI | Complete for enabled modules; no UI for planned modules |
-| 10 | Testing and hardening | 1517 tests as of 2026-11-29 (5 skips, 1512 executed and passed), including an HTTP end-to-end case run and an interface/API contract check; browser accessibility audit; no automated real-browser suite (295 tests at phase completion) |
+| 10 | Testing and hardening | 3193 tests as of 2026-11-29 (5 skips, 3188 executed and passed), including an HTTP end-to-end case run and an interface/API contract check; browser accessibility audit; no automated real-browser suite (295 tests at phase completion) |
 | 11 | Documentation and release | Docs updated with each step; work lands as stacked pull requests |
 
 ## Phase 1 — audit

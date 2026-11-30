@@ -7,8 +7,9 @@ Sniper cascade search ([docs/SNIPER.md](docs/SNIPER.md)). Schema version 20.
 The feature list is in the [README](README.md); what each test covers is in
 [docs/TESTING.md](docs/TESTING.md).
 
-Test suite (2026-11-29): **1517 tests run, OK (5 skipped)** — 1512 executed
-and passed; the remaining skips depend on optional native/platform tooling.
+Test suite (2026-11-29): **3193 tests run, OK (5 skipped)** — 3188 executed
+and passed; the remaining 5 skips are the PowerShell launcher cases, which need
+`pwsh` or `powershell` on PATH.
 
 ## Implemented and tested
 
