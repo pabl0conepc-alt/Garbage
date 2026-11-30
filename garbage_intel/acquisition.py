@@ -436,7 +436,11 @@ class ClockInfo:
 
 @dataclass(frozen=True)
 class AcquisitionMetadata:
-    """Bundle of the four acquisition records, ready for JSON storage."""
+    """Bundle of the acquisition records, ready for JSON storage.
+
+    Covers G-0003 (source identity), G-0004 (geometry), G-0005 (partition
+    table) and G-0027 (equipment clock).
+    """
 
     source: AcquisitionSource
     partition_table: PartitionTable | None = None
@@ -591,7 +595,7 @@ def _parse_gpt(
 
 
 def parse_partition_table(data: object, *, sector_bytes: int = 512) -> PartitionTable:
-    """Read an MBR or GPT table from in-memory bytes, before any filesystem.
+    """Read an MBR or GPT table from in-memory bytes, before any filesystem (G-0005).
 
     Only the supplied prefix is read; no device, image path or external tool
     is touched. The digest of the exact bytes read is attached to the record.
@@ -651,14 +655,21 @@ _RECORDS = (AcquisitionSource, PartitionEntry, PartitionTable, ClockInfo, Acquis
 
 
 def to_json(value: Any) -> str:
-    """Serialise one acquisition record to deterministic JSON text."""
+    """Serialise an acquisition record (G-0003, G-0004, G-0005, G-0027).
+
+    JSON keys are sorted; no personal profile is added to the payload.
+    """
     if not isinstance(value, _RECORDS):
         raise ValidationError("unsupported acquisition record")
     return json.dumps(value.to_dict(), ensure_ascii=False, sort_keys=True, indent=2)
 
 
 def from_json(text: Any) -> AcquisitionMetadata:
-    """Validate and load a JSON acquisition record bundle."""
+    """Validate and load a JSON acquisition record bundle.
+
+    The bundle carries G-0003, G-0004, G-0005 and G-0027 records; an unknown
+    schema is rejected rather than interpreted silently.
+    """
     if not isinstance(text, str):
         raise ValidationError("acquisition JSON must be a string")
     try:

@@ -181,13 +181,13 @@ def _as_dataclass(value: object, cls: type, field_name: str) -> Any:
 
 
 def to_json(value: Any) -> bytes:
-    """Deterministic UTF-8 JSON for any record defined in this module."""
+    """Deterministic UTF-8 JSON for any record defined here (G-0010)."""
     payload = value.to_dict() if hasattr(value, "to_dict") else value
     return (json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
 
 
 def from_json(payload: object) -> AcquisitionManifest:
-    """Parse a manifest produced by :func:`to_json` (strict schema version)."""
+    """Parse a manifest produced by :func:`to_json` (G-0010, strict schema version)."""
     if isinstance(payload, bytes):
         try:
             payload = payload.decode("utf-8")
@@ -328,7 +328,7 @@ class SourceSnapshot:
 
 
 def preflight_source(source: SourceSnapshot, *, require_write_protection: bool) -> dict[str, Any]:
-    """Refuse a physical/volume acquisition without declared write protection.
+    """Refuse a physical/volume acquisition without declared write protection (G-0002).
 
     The check uses only the caller's declaration; it does not open or query a
     device. A logical copy is exempt because it does not image a block device.
@@ -359,7 +359,12 @@ def validate_image_size(
     bytes_per_sector: int | None = None,
     kind: str = "physical",
 ) -> dict[str, Any]:
-    """Compare an image size with the size declared by its source (G-0014)."""
+    """Compare an image size with the size declared by its source (G-0014).
+
+    ``difference_bytes`` is measured against the reference that produced the
+    status (declared size first, then geometry); a logical-copy difference is
+    informational and never reported as a block-device mismatch.
+    """
     observed = _integer(image_size_bytes, "image_size_bytes", 0, MAX_CAPACITY)
     if kind not in KINDS:
         raise ValidationError("kind must be one of: " + ", ".join(KINDS))
@@ -374,28 +379,34 @@ def validate_image_size(
         if expected > MAX_CAPACITY:
             raise ValidationError("sector_count * bytes_per_sector exceeds the supported capacity")
     reasons: list[str] = []
+    difference: int | None = None
     if declared is not None and observed != declared:
+        difference = observed - declared
         if kind == "logical":
-            reasons.append("logical copy is smaller than the source capacity; this is expected, not a mismatch")
+            direction = "smaller" if difference < 0 else "larger"
+            reasons.append(f"logical copy is {direction} than the source capacity; this is expected, not a mismatch")
             status = "not_applicable"
         else:
-            reasons.append(f"image size differs from the declared source size by {observed - declared} bytes")
+            reasons.append(f"image size differs from the declared source size by {difference} bytes")
             status = "mismatch"
     elif expected is not None and observed != expected:
-        reasons.append(f"image size differs from the declared geometry by {observed - expected} bytes")
+        difference = observed - expected
+        reasons.append(f"image size differs from the declared geometry by {difference} bytes")
         status = "mismatch"
     elif declared is None and expected is None:
         status = "not_assessed"
         reasons.append("no source size or geometry was declared; size cannot be validated")
     else:
         status = "match"
+        reference = declared if declared is not None else expected
+        difference = observed - reference if reference is not None else None
     return {
         "status": status,
         "kind": kind,
         "observed_bytes": observed,
         "declared_bytes": declared,
         "geometry_bytes": expected,
-        "difference_bytes": (observed - declared) if declared is not None else None,
+        "difference_bytes": difference,
         "reasons": reasons,
     }
 
@@ -461,6 +472,8 @@ def acquire_bitwise(
 
 @dataclass(frozen=True)
 class BlockDigest:
+    """Digest of one block collected during the copy (G-0015)."""
+
     index: int
     offset: int
     size_bytes: int
@@ -491,6 +504,8 @@ class BlockDigest:
 
 @dataclass(frozen=True)
 class BlockHashes:
+    """Per-block and total digests of one acquired image (G-0015)."""
+
     block_bytes: int
     blocks: tuple[BlockDigest, ...]
     total_sha256: str
@@ -635,6 +650,8 @@ def hash_stream(reader: BinaryIO, *, chunk_bytes: int = _MAX_CHUNK) -> dict[str,
 
 @dataclass(frozen=True)
 class SegmentDigest:
+    """SHA-256 and SHA-512 measured over one image segment (G-0016)."""
+
     name: str
     size_bytes: int
     sha256: str
@@ -692,7 +709,7 @@ class DigestSet:
 
 
 def hash_segments(segments: Sequence[bytes]) -> dict[str, Any]:
-    """Hash concatenation of in-memory segment bytes without copying them."""
+    """Hash concatenation of in-memory segment bytes without copying them (G-0016)."""
     if isinstance(segments, (str, bytes)) or not isinstance(segments, Sequence):
         raise ValidationError("segments must be a sequence of bytes")
     totals = {algorithm: hashlib.new(algorithm) for algorithm in ALGORITHMS}
@@ -718,7 +735,7 @@ def digest_set_from_segments(
     total_sha256: str,
     total_sha512: str,
 ) -> DigestSet:
-    """Build a digest set; total hashes come from hashing the joined stream."""
+    """Build a digest set; total hashes come from hashing the joined stream (G-0016)."""
     records: list[SegmentDigest] = []
     for item in segments:
         if isinstance(item, SegmentDigest):
@@ -746,6 +763,8 @@ def digest_set_from_segments(
 
 @dataclass(frozen=True)
 class SectorRange:
+    """Sector interval declared unreadable, skipped or not acquired (G-0017)."""
+
     start_sector: int
     sector_count: int
     reason: str
@@ -778,7 +797,7 @@ class SectorRange:
 
 @dataclass(frozen=True)
 class UnreadableSectors:
-    """Sorted, non-overlapping ranges reported by the acquiring operator."""
+    """Sorted, non-overlapping ranges reported by the acquiring operator (G-0017)."""
 
     sector_bytes: int
     total_sectors: int
@@ -870,7 +889,12 @@ def build_unreadable_report(
 
 @dataclass(frozen=True)
 class AcquisitionManifest:
-    """One acquisition procedure, described without profiling any person."""
+    """One acquisition procedure, described without profiling any person (G-0010..G-0013).
+
+    The tool/times are G-0010, ``operator_id`` is the opaque G-0011 token,
+    ``authorization`` is the attached G-0012 record and ``kind`` is the
+    validated G-0013 acquisition type.
+    """
 
     kind: str
     tool: AcquisitionTool
@@ -971,6 +995,8 @@ class AcquisitionManifest:
 
 @dataclass(frozen=True)
 class ImageSegment:
+    """One numbered RAW segment with its measured size and digests (G-0008)."""
+
     index: int
     name: str
     size_bytes: int
@@ -1012,7 +1038,7 @@ def _index_from_name(name: str) -> int:
 
 
 def describe_segment(name: str, data: bytes, *, index: int | None = None) -> ImageSegment:
-    """Describe in-memory segment bytes, deriving the index only from an explicit suffix."""
+    """Describe in-memory segment bytes, deriving the index only from an explicit suffix (G-0008)."""
     if not isinstance(data, (bytes, bytearray)):
         raise ValidationError("segment data must be bytes")
     data = bytes(data)
@@ -1133,6 +1159,8 @@ def rebuild_from_manifest(manifest: object, available: object) -> dict[str, Any]
 
 @dataclass(frozen=True)
 class E01SegmentInfo:
+    """Metadata and digests of one E01/EWF v1 segment (G-0006)."""
+
     number: int
     size_bytes: int
     sections: tuple[str, ...]
@@ -1162,7 +1190,7 @@ class E01SegmentInfo:
 
 @dataclass(frozen=True)
 class E01Metadata:
-    """Acquisition metadata preserved from EWF v1 segment bytes."""
+    """Acquisition metadata preserved from EWF v1 segment bytes (G-0006)."""
 
     segments: tuple[E01SegmentInfo, ...]
     case_number: str
