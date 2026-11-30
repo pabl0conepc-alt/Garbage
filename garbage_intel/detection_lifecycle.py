@@ -2651,22 +2651,22 @@ def import_yara_rules(source: Any, *, evidence: Any = None) -> dict[str, Any]:
                 references.extend(_strings(value))
         evidence_source: dict[str, Any] = {}
         if isinstance(evidence, dict):
-            if name in evidence:
-                evidence_source[name] = evidence[name]
-            else:
-                evidence_source = evidence
+            evidence_source = dict(evidence)
         elif isinstance(evidence, list):
             for item in evidence:
                 ref = _text__w3_18b(_dict(item, "evidence").get("reference"))
                 if ref:
                     evidence_source.setdefault(ref, []).append(item)
         linked: list[dict[str, Any]] = []
-        for ref in sorted(set(references)):
-            for item in _list(evidence_source.get(ref, []), "evidence"):
+        for key in sorted(set(references) | set(tags)):
+            for item in _list(evidence_source.get(key, []), "evidence"):
                 record = _dict(item, "evidence")
                 linked.append(
                     {
-                        "reference": ref,
+                        "reference": key,
+                        "matched_by": (
+                            "tag" if key in tags and key not in references else "reference"
+                        ),
                         "source": _text__w3_18b(record.get("source")),
                         "location": _text__w3_18b(record.get("location")),
                         "sha256": _text__w3_18b(record.get("sha256")),
@@ -2850,10 +2850,13 @@ def sigma_coverage_report(rules: Any, inventory: Any, *, formats_field: str = "f
         exact = entries.get(key) if key else None
         partial = None
         if exact is None and product:
-            for name, entry in entries.items():
-                if entry["product"] == product or name == product:
-                    partial = {"key": name, **entry}
-                    break
+            candidates = [
+                {"key": name, **entry}
+                for name, entry in entries.items()
+                if entry["product"] == product or name == product
+            ]
+            if candidates:
+                partial = min(candidates, key=lambda item: item["key"])
         match = exact or partial
         formats = sorted(set(match["formats"])) if match else []
         is_covered = bool(formats)
@@ -3213,7 +3216,7 @@ def map_sensor_fields(fields: Any = None, *, overrides: Any = None) -> dict[str,
         "schema_version": SCHEMA_VERSION,
         "sensors": result,
         "by_internal": {key: sorted(value, key=_canonical) for key, value in sorted(by_internal.items())},
-        "conflicts": conflicts,
+        "conflicts": sorted(conflicts, key=_canonical),
         "limitations": [
             "O mapa embutido é um exemplo documentado; confirme os nomes com o exportador.",
             LIMITATIONS["declarative"],
@@ -3317,13 +3320,29 @@ def compare_sensor_alerts(alerts: Any, *, window_seconds: Any = None) -> dict[st
     groups: dict[str, list[dict[str, Any]]] = {}
     for index, raw in enumerate(_list(alerts, "alerts")):
         alert = _dict(raw, f"alerts[{index}]")
+        for field in ("sensor", "signature_id", "signature_revision", "timestamp"):
+            value = alert.get(field)
+            if value is not None and not isinstance(
+                value, (str, int, float, bool, os.PathLike)
+            ):
+                raise DetectionLifecycleError(
+                    f"alerts[{index}].{field} deve ser um valor escalar"
+                )
         groups.setdefault(_flow_key(alert), []).append(alert)
     flows: list[dict[str, Any]] = []
     for key in sorted(groups):
         members = groups[key]
-        sensors = sorted({alert.get("sensor", "") for alert in members if alert.get("sensor")})
-        signatures = sorted({alert.get("signature_id", "") for alert in members})
-        revisions = sorted({alert.get("signature_revision", "") for alert in members})
+        sensors = sorted(
+            {
+                _text__w3_18b(alert.get("sensor"))
+                for alert in members
+                if _text__w3_18b(alert.get("sensor"))
+            }
+        )
+        signatures = sorted({_text__w3_18b(alert.get("signature_id")) for alert in members})
+        revisions = sorted(
+            {_text__w3_18b(alert.get("signature_revision")) for alert in members}
+        )
         if len(sensors) < 2:
             agreement = "single_sensor"
         elif len(signatures) == 1:
@@ -3336,10 +3355,10 @@ def compare_sensor_alerts(alerts: Any, *, window_seconds: Any = None) -> dict[st
                 "flow": members[0].get("flow", {}),
                 "alerts": [
                     {
-                        "sensor": alert.get("sensor", ""),
-                        "signature_id": alert.get("signature_id", ""),
-                        "signature_revision": alert.get("signature_revision"),
-                        "timestamp": alert.get("timestamp", ""),
+                        "sensor": _text__w3_18b(alert.get("sensor")),
+                        "signature_id": _text__w3_18b(alert.get("signature_id")),
+                        "signature_revision": _text__w3_18b(alert.get("signature_revision")) or None,
+                        "timestamp": _text__w3_18b(alert.get("timestamp")),
                     }
                     for alert in members
                 ],
@@ -3664,7 +3683,8 @@ def fork_rule(
 def attribution_report(package: Any) -> dict[str, Any]:
     """G-0895: exibe licença e atribuição das regras importadas por pacote."""
     rules = _package_rules(package)
-    manifest = package.get("manifest", {}) if isinstance(package, dict) else {}
+    raw_manifest = package.get("manifest", {}) if isinstance(package, dict) else {}
+    manifest = raw_manifest if isinstance(raw_manifest, dict) else {}
     entries: list[dict[str, Any]] = []
     missing: list[str] = []
     for rule in rules:
