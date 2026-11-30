@@ -66,6 +66,19 @@ _IDENTITY_KEYS = frozenset(
     }
 )
 _POLICY_ORDER = ("MachinePolicy", "UserPolicy", "Process", "CurrentUser", "LocalMachine")
+_SID_RE = re.compile(r"S-\d+(?:-\d+)+", re.IGNORECASE)
+_USER_SETTINGS_RE = re.compile(r"^(.*\\(?:bam|dam)\\State\\UserSettings)(?:\\.*)?$", re.IGNORECASE)
+
+
+def _redact_profile_label(key: Any) -> str | None:
+    """Remove SID/profile parts from a registry label without resolving them."""
+    text = _clean(key, 512)
+    if not text:
+        return None
+    match = _USER_SETTINGS_RE.match(text)
+    if match:
+        return f"{match.group(1)}\\{{opaque-profile}}"
+    return _SID_RE.sub("{opaque-sid}", text)
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +327,15 @@ def _usb_vendor_product(token: str) -> tuple[str | None, str | None]:
     return match.group(1).upper(), match.group(2).upper()
 
 
+def _usb_class_label(token: Any) -> str | None:
+    """Keep the stable USB class/VID-PID label; drop the unique instance suffix."""
+    text = _clean(token, 1024)
+    if not text:
+        return None
+    parts = [part for part in text.split("\\") if part]
+    return "\\".join(parts[:2])[:256] or None
+
+
 # ---------------------------------------------------------------------------
 # G-0118/G-0119/G-0120/G-0126: registry exports
 
@@ -509,7 +531,7 @@ def parse_bam_dam(values: Any, *, source: str | None = None) -> dict[str, Any]:
                 "timestamp": timestamp,
                 "timestamp_filetime": stamp if timestamp else None,
                 "timestamp_offset": offset if timestamp else None,
-                "key": key or None,
+                "key": _redact_profile_label(key),
                 "source": _clean(_get(item, "source", "file"), 256),
             }
         )
@@ -518,6 +540,7 @@ def parse_bam_dam(values: Any, *, source: str | None = None) -> dict[str, Any]:
         by_kind[entry["kind"]] = by_kind.get(entry["kind"], 0) + 1
     _note(notes, "BAM/DAM records are activity hints only; they do not prove execution by a person")
     _note(notes, "timestamps are recorded local FILETIME values and are not converted to UTC")
+    _note(notes, "profile/SID parts of BAM/DAM keys are redacted; they are opaque labels")
     return {
         "artifact": "bam_dam",
         "source": source,
@@ -739,6 +762,22 @@ def compare_task_definitions(
 _MOF_CLASS_RE = re.compile(r"^\s*class\s+([A-Za-z_][\w]*)\s*(?::\s*([A-Za-z_][\w]*))?\s*\{")
 _MOF_INSTANCE_RE = re.compile(r"^\s*instance\s+of\s+([A-Za-z_][\w]*)")
 _MOF_PROPERTY_RE = re.compile(r"^\s*(?:[A-Za-z_][\w]*\s+)?([A-Za-z_][\w]*)\s*=\s*(.+?);\s*$")
+_MOF_DECL_RE = re.compile(
+    r"^\s*(?:\[[^\]]*\]\s*)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?;\s*$"
+)
+
+
+def _mof_declared_kind(type_name: str) -> str:
+    name = type_name.casefold()
+    if name == "boolean":
+        return "bool"
+    if name.startswith(("uint", "sint")):
+        return "int"
+    if "array" in name:
+        return "array"
+    return "str"
+
+
 _MOF_PROPERTY_TYPES = frozenset(
     {"string", "uint8", "uint16", "uint32", "uint64", "sint8", "sint16", "sint32", "sint64",
      "boolean", "datetime", "real32", "real64", "ref", "object", "uint16array", "stringarray"}
@@ -749,6 +788,9 @@ def inspect_wmi_repository(data: Any, *, source: str | None = None) -> dict[str,
     """Describe an exported WMI repository; never execute a WMI query (G-0123)."""
     notes: list[str] = []
     entries: list[dict[str, Any]] = []
+    classes_seen: set[str] = set()
+    namespaces_seen: set[str] = set()
+    declared: dict[str, list[dict[str, str]]] = {}
 
     def property_kind(value: Any) -> str:
         if value is None:
@@ -764,6 +806,10 @@ def inspect_wmi_repository(data: Any, *, source: str | None = None) -> dict[str,
         return "str"
 
     def add(class_name: str | None, namespace: str | None, properties: list[dict[str, str]]) -> None:
+        if class_name:
+            classes_seen.add(class_name)
+        if namespace:
+            namespaces_seen.add(namespace)
         entries.append(
             {
                 "class": class_name,
@@ -776,15 +822,21 @@ def inspect_wmi_repository(data: Any, *, source: str | None = None) -> dict[str,
     if isinstance(data, (str, bytes, bytearray)):
         current_class: str | None = None
         current_instance: str | None = None
+        current_decl_class: str | None = None
         namespace: str | None = None
         properties: list[dict[str, str]] = []
         for line in _lines(_as_text(data), notes):
             match = re.search(r"#pragma\s+namespace\s*\(\s*[\"']([^\"']+)", line, re.IGNORECASE)
             if match:
                 namespace = _clean(match.group(1), 256)
+                if namespace:
+                    namespaces_seen.add(namespace)
             class_match = _MOF_CLASS_RE.match(line)
             if class_match:
                 current_class = class_match.group(1)
+                current_decl_class = current_class
+                classes_seen.add(current_class)
+                declared.setdefault(current_class, [])
                 continue
             instance_match = _MOF_INSTANCE_RE.match(line)
             if instance_match:
@@ -792,6 +844,17 @@ def inspect_wmi_repository(data: Any, *, source: str | None = None) -> dict[str,
                     add(current_class or current_instance, namespace, properties)
                     properties = []
                 current_instance = instance_match.group(1)
+                current_decl_class = None
+                continue
+            decl_match = _MOF_DECL_RE.match(line) if current_decl_class else None
+            if decl_match:
+                name = decl_match.group(2)
+                if name.casefold() not in _IDENTITY_KEYS and all(
+                    item["name"] != name for item in declared[current_decl_class]
+                ):
+                    declared[current_decl_class].append(
+                        {"name": name, "kind": _mof_declared_kind(decl_match.group(1))}
+                    )
                 continue
             prop_match = _MOF_PROPERTY_RE.match(line)
             if prop_match and current_instance:
@@ -823,16 +886,18 @@ def inspect_wmi_repository(data: Any, *, source: str | None = None) -> dict[str,
                 properties,
             )
 
-    classes = sorted({entry["class"] for entry in entries if entry["class"]})
-    namespaces = sorted({entry["namespace"] for entry in entries if entry["namespace"]})
+    classes = sorted(classes_seen)
+    namespaces = sorted(namespaces_seen)
     _note(notes, "no WMI query was executed: this is exported structure only")
     _note(notes, "property values are omitted; missing classes do not prove missing activity")
+    _note(notes, "class declarations are described structurally, without values or a WMI query")
     return {
         "artifact": "wmi_repository",
         "source": source,
         "entries": entries,
         "classes": classes,
         "namespaces": namespaces,
+        "declared_properties": declared,
         "count": len(entries),
         "notes": notes,
     }
@@ -1213,6 +1278,7 @@ def parse_converted_etl(data: Any, *, source: str | None = None) -> dict[str, An
         by_event_id[id_key] = by_event_id.get(id_key, 0) + 1
     _note(notes, "binary ETL is not parsed; a prior conversion by appropriate tooling is required")
     _note(notes, "conversion may drop fields; keywords are hints from converted text, not results")
+    _note(notes, "a converted export can be partial: missing events are not absence of update activity")
     return {
         "artifact": "converted_windows_update_etl",
         "source": source,
@@ -1281,6 +1347,7 @@ def parse_cbs_log(data: Any, *, source: str | None = None) -> dict[str, Any]:
     _note(notes, "CBS timestamps are local system time; no timezone conversion is asserted")
     _note(notes, "operation grouping is heuristic and may split overlapping servicing sessions")
     _note(notes, f"{unmatched_lines} completion line(s) had no matching open operation")
+    _note(notes, "CBS.log can be rotated or truncated; missing operations are not proof that no servicing occurred")
     return {
         "artifact": "cbs_log",
         "source": source,
@@ -1391,7 +1458,7 @@ def _usb_from_values(values: Any, notes: list[str], label: str) -> list[dict[str
         devices.append(
             {
                 "instance_hash": _sha256(token),
-                "device_class": token[:256],
+                "device_class": _usb_class_label(token),
                 "vendor_id": vendor,
                 "product_id": product,
                 "description": description[:256] if description and name and name.casefold() in ("friendlyname", "devicedesc") else None,
@@ -1447,7 +1514,7 @@ def inspect_usb_devices(
                 merge(
                     {
                         "instance_hash": _sha256(normalised),
-                        "device_class": normalised[:256],
+                        "device_class": _usb_class_label(normalised),
                         "vendor_id": vendor,
                         "product_id": product,
                         "description": None,
@@ -1460,7 +1527,8 @@ def inspect_usb_devices(
     for device in devices:
         if device["vendor_id"]:
             by_vendor[device["vendor_id"]] = by_vendor.get(device["vendor_id"], 0) + 1
-    _note(notes, "unique instance suffixes are hashed; no owner is inferred and no serial number is recorded")
+    _note(notes, "unique instance suffixes are hashed; device_class keeps only the stable class/VID-PID label")
+    _note(notes, "no owner is inferred and no serial number is recorded")
     _note(notes, "an absent registry key or log line is not proof that a device was never connected")
     return {
         "artifact": "usb_inventory",
@@ -1515,12 +1583,13 @@ def correlate_usb_drive_letters(
             "drive_letter": letter_match.group(1).upper(),
             "instance_hash": digest,
             "matched": device is not None,
-            "device_class": _clean(_get(device or {}, "device_class"), 256),
+            "device_class": _usb_class_label(_get(device or {}, "device_class")),
             "evidence": "MountedDevices",
         }
         (matches if device is not None else unmatched_mappings).append(entry)
     _note(notes, "drive letters can be reused and MountedDevices entries can be stale")
     _note(notes, "matching uses hashed instance identifiers; no owner or person is inferred")
+    _note(notes, "an unmapped device is not proof it was never connected; no drive letter is not absence of use")
     return {
         "artifact": "usb_drive_letters",
         "source": source,
