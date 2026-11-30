@@ -1,33 +1,29 @@
 ---
-total_tasks: 14
-completed: 14
+total_tasks: "10"
+completed: 0
 failed: 0
+status: pending
 ---
 
 ## Tasks
 | ID  | Title | Repo | Depends On | Status |
 |-----|-------|------|------------|--------|
-| T001 | Series shared primitives | Garbage | — | done |
-| T002 | Series inventory and catalog | Garbage | T001 | done |
-| T003 | Persistent sidecar series index | Garbage | T001, T002 | done |
-| T004 | Series validation | Garbage | T001 | done |
-| T005 | Series integrity seal | Garbage | T001 | done |
-| T006 | Rule-based series classifier | Garbage | T001, T002 | done |
-| T007 | Unified series explanation | Garbage | T001, T002, T006 | done |
-| T008 | Series export serializers | Garbage | T001, T002 | done |
-| T009 | Series report generation | Garbage | T001, T002, T004, T006, T007, T008, T005 | done |
-| T010 | Offline series watch | Garbage | T001, T002, T003, T005 | done |
-| T011 | Read-only series API wiring | Garbage | T002, T003, T004, T005, T006, T007, T008, T009, T010 | done |
-| T012 | Series UI wiring | Garbage | T011 | done |
-| T013 | Series integration and negative matrix | Garbage | T002, T003, T004, T005, T006, T007, T008, T009, T010, T011 | done |
-| T014 | Series docs and status bookkeeping | Garbage | T001, T002, T003, T004, T005, T006, T007, T008, T009, T010, T011, T012, T013 | done |
+| T001 | CTI bundle shared model | Garbage | — | pending |
+| T002 | CTI bundle readers | Garbage | T001 | pending |
+| T003 | CTI inventory, classify and index | Garbage | T001, T002 | pending |
+| T004 | CTI compare, detect changes and correlate | Garbage | T001, T002 | pending |
+| T005 | CTI validation and integrity | Garbage | T001, T002 | pending |
+| T006 | CTI explain, export, report and track | Garbage | T003, T004, T005 | pending |
+| T007 | Read-only CTI API wiring | Garbage | T003, T004, T005, T006 | pending |
+| T008 | CTI UI wiring | Garbage | T007 | pending |
+| T009 | CTI integration and negatives | Garbage | T003, T004, T005, T006, T007 | pending |
+| T010 | CTI docs and status bookkeeping | Garbage | T001, T002, T003, T004, T005, T006, T007, T008, T009 | pending |
 
 ## Waves
 - Wave 1: T001
-- Wave 2: T002, T004, T005
-- Wave 3: T003, T006, T008
-- Wave 4: T007, T010
-- Wave 5: T009
-- Wave 6: T011
-- Wave 7: T012, T013
-- Wave 8: T014
+- Wave 2: T002
+- Wave 3: T003, T004, T005
+- Wave 4: T006
+- Wave 5: T007
+- Wave 6: T008, T009
+- Wave 7: T010

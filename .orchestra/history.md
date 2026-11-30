@@ -120,3 +120,5 @@
 - [11:55] R1 (ETAPA 003 review) — PASS with findings; 323 series tests OK; medium API/watch semantics finding noted.
 - [12:00] R2-01 fixed — series_index provenance filtered recursively; 35 tests OK, HTTP-level probe clean.
 - [12:05] ETAPA 003 Fase C complete — R1 PASS, R2 blocking leak fixed, R3 PASS (43 fixes verified), R4 bookkeeping fixed, R5 plan corrections applied.
+- [11:10] Stage 04 decomposed — 10 tasks across 7 waves.
+- [11:10] ETAPA 004 wave 1 — dispatched 10 CTI bundle agents (33 capabilities).
