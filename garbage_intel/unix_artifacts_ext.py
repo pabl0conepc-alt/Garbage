@@ -346,8 +346,16 @@ def compare_snapshot_items(
 
 def _redact_principals(message: str) -> str:
     """Drop account-like tokens from log messages (no person profiling)."""
-    message = re.sub(r"\b(for|user|USER|ruser|logname|uid)\s+([^\s,]+)", r"\1 <redacted>", message)
-    message = re.sub(r"\b(?:USER|user|LOGNAME|logname)=([^\s,]+)", "user=<redacted>", message)
+    message = re.sub(
+        r"\b(for|user|USER|ruser|RUSER|logname|LOGNAME|uid|UID)\s+([^\s,]+)",
+        r"\1 <redacted>",
+        message,
+    )
+    message = re.sub(
+        r"\b(?:USER|user|RUSER|ruser|LOGNAME|logname|UID|uid)=([^\s,]+)",
+        "user=<redacted>",
+        message,
+    )
     return message
 
 
@@ -436,10 +444,20 @@ def parse_log_rotations(entries: Iterable[Any], *, max_files: int = MAX_ITEMS) -
         add(entry)
 
     for base, files in sorted(series.items()):
-        def order(item: dict[str, Any]) -> tuple[int, float]:
-            if item.get("date_epoch") is not None:
-                return (1, -item["date_epoch"])
-            return (0, float(item["generation"]))
+        def order(item: dict[str, Any]) -> float:
+            # A single comparable key keeps dated and numbered generations in
+            # the same series: mtime wins over the date in the name, then the
+            # date wins over the generation, and with neither the active file
+            # (generation 0) is the newest. Newest first => negate the key.
+            if item.get("epoch") is not None:
+                effective = float(item["epoch"])
+            elif item.get("date_epoch") is not None:
+                effective = float(item["date_epoch"])
+            elif item["generation"] == 0:
+                effective = float("inf")
+            else:
+                effective = -float(item["generation"])
+            return -effective
 
         ordered = sorted(files, key=order)
         for index, item in enumerate(ordered):
@@ -450,6 +468,7 @@ def parse_log_rotations(entries: Iterable[Any], *, max_files: int = MAX_ITEMS) -
             "count": len(ordered),
             "compressed": sorted({item["compression"] for item in ordered if item["compression"]}),
         })
+    _note(report.notes, "rotation order: mtime, then file-name date, then generation (active file is newest)")
     report.summary = {
         "series": len(report.items),
         "files": sum(item["count"] for item in report.items),
@@ -1527,8 +1546,14 @@ def parse_sudoers_text(data: str | bytes, *, source: str | None = None) -> Artif
             aliases.append({"kind": alias_match.group(1), "name": alias_match.group(2), "line": number})
             continue
         if line.startswith("Defaults"):
-            for option in line[len("Defaults"):].replace("=", " ").split():
-                defaults.append(option.strip(":"))
+            # Defaults may be scoped as Defaults@host, Defaults:user,
+            # Defaults!command or Defaults>runas. Those selectors are
+            # principals/commands: count them, but never reproduce them.
+            tail = line[len("Defaults"):].replace("=", " ").split()
+            selectors = [token for token in tail if token.startswith(("@", ":", "!", ">"))]
+            if selectors:
+                _note(report.notes, f"line {number}: Defaults selector redacted; no principal or command retained")
+            defaults.extend(option.strip(":") for option in tail if not option.startswith(("@", ":", "!", ">")))
             continue
         rule_count += 1
     report.items.append({
@@ -1821,10 +1846,18 @@ def parse_selinux_avc(data: str | bytes, *, max_events: int = MAX_ITEMS) -> Arti
         target = re.search(r"\btcontext=([^\s]+)", line)
         klass = re.search(r"\btclass=([^\s]+)", line)
         name_match = re.search(r'\bname="([^"]+)"', line)
-        timestamp, _ = _parse_timestamp(line[:32])
+        # auditd carries an epoch in audit(...); RFC 3164 syslog prefixes have
+        # no year, so keep them verbatim instead of inventing one.
+        audit_match = re.search(r"audit\((\d+)(?:\.(\d+))?:\d+\)", line)
+        syslog_match = re.match(r"^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})", line)
+        timestamp, _ = _parse_timestamp(audit_match.group(1)) if audit_match else (None, None)
+        raw_timestamp = syslog_match.group(1) if syslog_match else None
+        if timestamp is None and raw_timestamp:
+            _note(report.notes, f"line {number}: syslog timestamp has no year; kept verbatim")
         report.items.append({
             "line": number,
             "timestamp": timestamp,
+            "raw_timestamp": raw_timestamp,
             "source_domain": source.group(1) if source else None,
             "target_context": target.group(1) if target else None,
             "target_class": klass.group(1) if klass else None,
@@ -1878,7 +1911,9 @@ def parse_apparmor_logs(
         for line in _text(profiles, "AppArmor profiles").splitlines():
             match = re.match(r"^\s*profile\s+\"?([^\"{\s]+)", line)
             if match:
-                declared.add(match.group(1))
+                safe_profile = _safe_resource(match.group(1))
+                if safe_profile:
+                    declared.add(safe_profile)
     report = ArtifactReport()
     for number, line in _lines(_text(data, "AppArmor log")):
         if "apparmor=" not in line:
@@ -1887,7 +1922,10 @@ def parse_apparmor_logs(
             _note(report.notes, f"event limit of {max_events} reached")
             break
         fields = dict(re.findall(r'([A-Za-z_][A-Za-z0-9_]*)="([^"]*)"', line))
-        profile = fields.get("profile")
+        raw_profile = fields.get("profile")
+        profile = _safe_resource(raw_profile)
+        if profile != raw_profile:
+            _note(report.notes, f"line {number}: profile path in a user directory redacted")
         event = fields.get("apparmor", "unknown")
         report.items.append({
             "line": number,
@@ -1950,6 +1988,7 @@ def build_artifact_checklist(
             expected = artifact["path"].rstrip("/")
             present = any(path == expected or path.endswith(expected) for path in paths)
             report.items.append({**artifact, "family": name, "status": "present" if present else "missing"})
+    _note(report.notes, "labels only; no filesystem existence check is performed")
     report.summary = {
         "families": sorted({item["family"] for item in report.items}),
         "artifacts": len(report.items),
