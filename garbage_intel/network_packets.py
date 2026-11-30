@@ -424,6 +424,7 @@ def tcp_handshake_timing(packets: Iterable[tuple]) -> list[dict]:
                 and syn is not None
                 and segment.direction != syn.direction
                 and segment.timestamp >= syn.timestamp
+                and _seq_delta(segment.ack, syn.seq) == 1 + syn.payload_len
             ):
                 flow["synack"] = segment
         elif (flags & _ACK) and not (flags & (_SYN | _RST | _FIN)):
@@ -435,7 +436,7 @@ def tcp_handshake_timing(packets: Iterable[tuple]) -> list[dict]:
                 and syn is not None
                 and segment.direction == syn.direction
                 and segment.timestamp >= synack.timestamp
-                and _seq_delta(segment.ack, synack.seq) == 1
+                and _seq_delta(segment.ack, synack.seq) == 1 + synack.payload_len
             ):
                 flow["ack"] = segment
 
@@ -710,23 +711,24 @@ def ip_fragmentation(packets: Iterable[tuple]) -> dict[str, dict]:
     result: dict[str, dict] = {}
     for key, group in _fragment_groups(packets).items():
         fragments = group["fragments"]
-        ranges = _merge_ranges(
-            [
-                (item["offset"], item["offset"] + len(item["payload"]))
-                for item in fragments
-                if item["payload"]
-            ]
+        raw_ranges = sorted(
+            (item["offset"], item["offset"] + len(item["payload"]))
+            for item in fragments
+            if item["payload"]
         )
+        ranges = _merge_ranges(raw_ranges)
         gaps: list[list[int]] = []
         cursor = 0
         for start, end in ranges:
             if start > cursor:
                 gaps.append([cursor, start])
             cursor = max(cursor, end)
+        # Compare the raw ranges: the merged ones no longer carry overlaps.
         overlaps: list[list[int]] = []
-        for index in range(1, len(ranges)):
-            if ranges[index][0] < ranges[index - 1][1]:
-                overlaps.append([ranges[index][0], min(ranges[index][1], ranges[index - 1][1])])
+        for previous, current in zip(raw_ranges, raw_ranges[1:]):
+            end = min(previous[1], current[1])
+            if current[0] < end:
+                overlaps.append([current[0], end])
         first = any(item["offset"] == 0 for item in fragments)
         last = any(not item["more"] for item in fragments)
         result[key] = {
@@ -1062,7 +1064,10 @@ def dns_messages(
     """Parse DNS queries and answers from UDP and TCP port-53 traffic."""
     selected = _normalise_ports(ports)
     messages: list[dict] = []
-    for timestamp, _linktype, packet in _checked(packets):
+    # UDP and TCP DNS are two passes over the same input; a generator (e.g.
+    # the output of iter_packets) would be exhausted by the first pass.
+    checked = list(_checked(packets))
+    for timestamp, _linktype, packet in checked:
         parsed = _transport(packet)
         if parsed is None or parsed[0] != 17:
             continue
@@ -1091,7 +1096,7 @@ def dns_messages(
             }
         )
 
-    for stream in _tcp_streams(packets):
+    for stream in _tcp_streams(checked):
         if stream["sport"] not in selected and stream["dport"] not in selected:
             continue
         data = stream["data"]
