@@ -1959,6 +1959,8 @@ def prune_expired_cache(
     ``entries`` maps an opaque cache key to a small mapping containing at least
     ``data_type`` and ``created_at`` and optionally ``purpose``. The function
     never mutates the mapping; the caller decides how to delete the keys.
+    When ``limit`` truncates the returned keys, ``truncated`` is set and
+    ``expired_digest`` still covers every expired entry, not just the subset.
     """
     policy = policy or CacheExpiryPolicy()
     limit = _positive_int(limit, "limit", minimum=1, maximum=100_000)
@@ -1967,7 +1969,6 @@ def prune_expired_cache(
     moment = now or _now()
     kept: list[str] = []
     expired: dict[str, Mapping[str, Any]] = {}
-    truncated = False
     for key, entry in entries.items():
         label = _text__w3_21b(key, "cache key", limit=200)
         if not isinstance(entry, Mapping) or "data_type" not in entry or "created_at" not in entry:
@@ -1975,16 +1976,14 @@ def prune_expired_cache(
         if policy.is_expired(
             entry["created_at"], entry["data_type"], entry.get("purpose"), now=moment
         ):
-            if len(expired) < limit:
-                expired[label] = entry
-            else:
-                truncated = True
+            expired[label] = entry
         else:
             kept.append(label)
+    truncated = len(expired) > limit
     return CachePruneResult(
         evaluated=len(entries),
         kept=tuple(sorted(kept)),
-        expired=tuple(sorted(expired)),
+        expired=tuple(sorted(expired)[:limit]),
         expired_digest=_digest(expired),
         truncated=truncated,
         generated_at=_stamp(moment),
@@ -2207,7 +2206,11 @@ def retention_summary(
     *,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Counts by kind plus overdue/critical totals (G-1023/G-1024)."""
+    """Counts by kind plus overdue/critical totals (G-1023/G-1024).
+
+    The totals cover every record; they are not capped by the ``limit`` of
+    :func:`retention_alerts`, which only bounds the returned alert list.
+    """
     policy = policy or RetentionPolicy()
     moment = now or _now()
     records = list(records)
@@ -2222,11 +2225,13 @@ def retention_summary(
         record = _retention_record(raw)
         result["kinds"][record.kind] += 1
         result["total"] += 1
-        if moment >= policy.deadline_for(record.kind, record.created_at):
-            result["overdue"] += 1
-    result["critical"] = sum(
-        1 for alert in retention_alerts(records, policy, now=moment) if alert.severity == "critical"
-    )
+        deadline = policy.deadline_for(record.kind, record.created_at)
+        if moment < deadline:
+            continue
+        result["overdue"] += 1
+        days = max(0, int((moment - deadline).total_seconds() // 86_400))
+        if days >= max(1, policy.days_for(record.kind)):
+            result["critical"] += 1
     return result
 
 
@@ -2384,7 +2389,7 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str], str | None], ...] = (
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), None),
     (
         "vendor_token",
-        re.compile(r"\b(?:sk|ghp|gho|glpat|xoxb|xoxp)-[A-Za-z0-9_-]{16,}\b"),
+        re.compile(r"\b(?:sk|ghp|gho|glpat|xoxb|xoxp)[-_][A-Za-z0-9_-]{16,}\b"),
         None,
     ),
     (
@@ -2858,7 +2863,11 @@ class LocalKeyVault:
     # -- credential operations ---------------------------------------------
 
     def set_key(self, provider: object, value: object, *, note: object = "") -> CredentialMetadata:
-        """Store or replace a key. The returned metadata never includes it."""
+        """Store or replace a key. The returned metadata never includes it.
+
+        Replacing a value keeps the creation date and the rotation history
+        (G-1033); use :meth:`rotate_key` to record an assisted rotation.
+        """
         target = _provider_id(provider)
         secret = _secret_value(value)
         safe_note = _text__w3_21b(note, "note", limit=240, required=False)
@@ -2875,9 +2884,9 @@ class LocalKeyVault:
                 "created_at": previous.get("created_at", stamp),
                 "updated_at": stamp,
                 "fingerprint": hashlib.sha256(secret.encode("utf-8")).hexdigest()[:16],
-                "rotation_count": 0,
-                "rotated_at": None,
-                "previous_fingerprint": None,
+                "rotation_count": int(previous.get("rotation_count", 0)),
+                "rotated_at": previous.get("rotated_at"),
+                "previous_fingerprint": previous.get("previous_fingerprint"),
                 "note": safe_note,
             }
             self._save(data)
@@ -2991,6 +3000,7 @@ __all__ = [
     'InventoryReport',
     'InventorySection',
     'LocalKeyVault',
+    'RetentionPolicy',
     'RotationResult',
     'SecretFinding',
     'VaultAuthError',
