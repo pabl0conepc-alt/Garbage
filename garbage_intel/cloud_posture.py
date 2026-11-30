@@ -1895,9 +1895,31 @@ def _read_bounded(path: Path) -> str:
     except UnicodeDecodeError as exc:
         raise ValidationError(f"file is not UTF-8: {path}") from exc
 
+def _parse_ndjson(path: Path, text: str) -> list[Any]:
+    """Parse an exported JSON Lines file, one bounded document per line."""
+    rows: list[Any] = []
+    for index, line in enumerate(text.splitlines()):
+        if not line.strip():
+            continue
+        if index >= _MAX_ITEMS__w3_09b:
+            raise ValidationError(f"too many NDJSON records in {path} (limit {_MAX_ITEMS__w3_09b})")
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise ValidationError(f"invalid NDJSON in {path}: {exc}") from exc
+    return rows
+
+
 def _parse_document(path: Path, text: str) -> Any:
-    """Parse one exported file as CSV when named so, otherwise as JSON."""
+    """Parse one exported file as CSV, JSON Lines or JSON."""
     name = path.name.lower()
+    base = name[:-3] if name.endswith(".gz") else name
+    if base.endswith(".ndjson"):
+        # A single pretty-printed JSON object is also valid in such a file.
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return _parse_ndjson(path, text)
     if name.endswith(".csv") or name.endswith(".csv.gz"):
         try:
             reader = csv.DictReader(io.StringIO(text))
@@ -1982,8 +2004,15 @@ def _collect_grouped(docs: Iterable[Any], keys: Iterable[str]) -> dict[str, list
 
     def walk(value: Any, depth: int) -> None:
         nonlocal nodes
-        if depth > _MAX_NEST__w3_09b or nodes >= _MAX_NODES:
+        if not isinstance(value, (Mapping, list, tuple)):
             return
+        # Silent truncation would turn a large export into a false "no
+        # findings" report; the documented contract is a ValidationError.
+        # Scalar leaves are not containers and do not consume the budget.
+        if depth > _MAX_NEST__w3_09b:
+            raise ValidationError(f"export nesting exceeds the review limit ({_MAX_NEST__w3_09b})")
+        if nodes >= _MAX_NODES:
+            raise ValidationError(f"too many nodes in export (limit {_MAX_NODES})")
         if isinstance(value, Mapping):
             if id(value) in visited:
                 return
@@ -2529,25 +2558,29 @@ def interpret_entra_signins(source: Any, *, extra_mask_fields: Iterable[str] = (
             if id(item) in seen:
                 continue
             seen.add(id(item))
-            if not _text__w3_09b(_first(item, "id", "createdDateTime", "appDisplayName")):
+            # The caller may declare more personal fields; masking must
+            # apply to the values emitted in the report, not only to the
+            # list of field names below.
+            safe = mask_sensitive_fields(item, extra_mask_fields)
+            if not _text__w3_09b(_first(safe, "id", "createdDateTime", "appDisplayName")):
                 continue
             for key in item:
                 if str(key).lower() in _SENSITIVE_SIGNIN_FIELDS | extra:
                     masked_keys.add(str(key))
-            status = item.get("status") or {}
+            status = safe.get("status") or {}
             if not isinstance(status, Mapping):
                 status = {}
-            risk = item.get("riskState") or item.get("riskLevelAggregated")
+            risk = safe.get("riskState") or safe.get("riskLevelAggregated")
             events.append({
-                "time": _text__w3_09b(item.get("createdDateTime")),
-                "application": _text__w3_09b(item.get("appDisplayName")),
-                "resource": _text__w3_09b(item.get("resourceDisplayName")),
-                "client": _text__w3_09b(item.get("clientAppUsed")),
+                "time": _text__w3_09b(safe.get("createdDateTime")),
+                "application": _text__w3_09b(safe.get("appDisplayName")),
+                "resource": _text__w3_09b(safe.get("resourceDisplayName")),
+                "client": _text__w3_09b(safe.get("clientAppUsed")),
                 "completion_status": _text__w3_09b(status.get("completionStatus")),
                 "error_code": _text__w3_09b(status.get("errorCode")),
                 "risk_state": _text__w3_09b(risk),
-                "interactive": item.get("isInteractive") if isinstance(item.get("isInteractive"), bool) else None,
-                "conditional_access": _text__w3_09b(item.get("conditionalAccessStatus")),
+                "interactive": safe.get("isInteractive") if isinstance(safe.get("isInteractive"), bool) else None,
+                "conditional_access": _text__w3_09b(safe.get("conditionalAccessStatus")),
             })
     events.sort(key=lambda x: ((x["time"] or ""), x["application"] or "", x["resource"] or ""))
     by_application = dict(Counter(event["application"] or "unknown" for event in events))
@@ -2809,7 +2842,10 @@ def compare_azure_role_assignments(before: Any, after: Any) -> dict[str, Any]:
 
     old = snapshot(before)
     new = snapshot(after)
-    comparable = ("principal_id", "principal_type", "role_definition_id", "scope", "condition")
+    comparable = (
+        "principal_id", "principal_type", "role_definition_id", "scope",
+        "condition", "condition_version",
+    )
     added = [dict(value, id=key) for key, value in new.items() if key not in old]
     removed = [dict(value, id=key) for key, value in old.items() if key not in new]
     changed = []
