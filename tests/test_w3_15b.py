@@ -480,5 +480,83 @@ class OfflineTests(unittest.TestCase):
                 call()
 
 
+class GapRegressionTests(unittest.TestCase):
+    """Regressions for the W10 audit of G-0726..G-0750 (W10_GAP_15B)."""
+
+    def test_g0729_helm_identity_uses_kubernetes_metadata(self):
+        first = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "cfg-a"},
+                 "data": {"x": "1"}}
+        unchanged = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "cfg-b"},
+                     "data": {"x": "1"}}
+        changed = json.loads(json.dumps(first))
+        changed["data"]["x"] = "2"
+        report = mod.compare_helm_releases(
+            {"manifests": [first, unchanged]},
+            {"manifests": [changed, unchanged]},
+        )
+        self.assertEqual(report["summary"], {"added": 0, "removed": 0,
+                                              "changed": 1, "unchanged": 1})
+        self.assertEqual(report["changed"][0]["identity"], "v1/ConfigMap//cfg-a")
+        self.assertEqual(report["unchanged"], ["v1/ConfigMap//cfg-b"])
+
+    def test_g0730_rego_body_assignment_is_not_a_rule(self):
+        report = mod.analyze_rego(
+            'package x\nallow {\n  x = 1\n  input.user == "admin"\n}\n'
+        )
+        self.assertEqual([rule["name"] for rule in report["rules"]], ["allow"])
+        self.assertEqual(report["summary"]["rule_count"], 1)
+
+    def test_g0732_0733_dockerfile_echoes_are_masked(self):
+        dockerfile = "FROM alpine:latest\nENV API_KEY=inventedValue123\n"
+        policies = mod.analyze_dockerfile_policies(dockerfile)
+        privilege = mod.detect_dockerfile_privilege(
+            "FROM alpine\nRUN TOKEN=inventedValue123 chmod 777 /app\n"
+        )
+        for report in (policies, privilege):
+            self.assertNotIn("inventedValue123", json.dumps(report))
+        kinds = {item["kind"] for item in policies["policy_findings"]}
+        self.assertIn("declared_secret", kinds)
+
+    def test_g0733_standard_755_mode_is_not_wide_permission(self):
+        restricted = mod.detect_dockerfile_privilege("FROM alpine\nRUN chmod 755 /app\n")
+        self.assertNotIn("wide_permissions", restricted["summary"]["by_kind"])
+        for mode, expected in (("0777", True), ("666", True), ("4755", True),
+                               ("o+w", True), ("u+w", False)):
+            with self.subTest(mode=mode):
+                report = mod.detect_dockerfile_privilege(f"FROM alpine\nRUN chmod {mode} /app\n")
+                self.assertEqual("wide_permissions" in report["summary"]["by_kind"], expected)
+
+    def test_g0735_long_syntax_numeric_ports_are_reported(self):
+        report = mod.analyze_compose(
+            "services:\n  web:\n    ports:\n"
+            "      - target: 443\n        published: 8443\n        protocol: tcp\n"
+        )
+        port = report["published_ports"][0]
+        self.assertEqual((port["container_port"], port["host_port"]), ("443", "8443"))
+        self.assertTrue(port["public"])
+
+    def test_g0738_generic_token_assignment_is_detected_and_masked(self):
+        report = mod.scan_secrets({"config.py": "TOKEN=inventedValue123\n"})
+        self.assertEqual(report["summary"]["total"], 1)
+        self.assertNotIn("inventedValue123", json.dumps(report))
+
+    def test_g0739_mask_shaped_secret_is_still_redacted(self):
+        self.assertEqual(mod.mask_secret("ab****cd"), mod.REDACTED)
+        self.assertNotIn("ab****cd", mod.redact_text('password = "ab****cd"'))
+        report = mod.scan_secrets({"config.py": 'password = "ab****cd"\n'})
+        self.assertNotIn("ab****cd", json.dumps(report))
+
+    def test_g0742_malformed_url_port_does_not_raise(self):
+        report = mod.detect_external_endpoints(
+            {
+                "app.yaml": "api: https://api.example.test:abc/v1\n"
+                            "other: https://api.example.test:99999/v2\n"
+                            "good: https://api.example.test:8443/v3\n",
+            }
+        )
+        self.assertEqual([row["port"] for row in report["endpoints"]], [None, None, 8443])
+        self.assertEqual(report["external_count"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()
