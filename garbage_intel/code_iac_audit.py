@@ -84,6 +84,14 @@ _SECURITY_RULE_PREFIXES = (
     "@typescript-eslint/no-unsafe-",
     "react/no-danger",
 )
+_SECURITY_RULE_TAILS = (
+    "no-eval",
+    "no-implied-eval",
+    "no-new-func",
+    "no-unsafe-",
+    "no-danger",
+)
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def _obj(value: Any, label: str) -> dict[str, Any]:
@@ -552,6 +560,19 @@ def import_cargo_audit(data: Any) -> dict[str, Any]:
     }
 
 
+def _is_security_rule(rule_id: str) -> bool:
+    """Recognise security rules even under a plugin/scope namespace.
+
+    ESLint rules are commonly reported as ``@typescript-eslint/no-eval`` or
+    ``react/no-danger``; matching only the full identifier drops those.
+    """
+    lowered = rule_id.lower()
+    if any(lowered.startswith(prefix) for prefix in _SECURITY_RULE_PREFIXES):
+        return True
+    tail = lowered.rsplit("/", 1)[-1]
+    return any(tail.startswith(prefix) for prefix in _SECURITY_RULE_TAILS)
+
+
 def import_eslint(data: Any, *, security_only: bool = True) -> dict[str, Any]:
     """Import ESLint JSON results as code findings (G-0709).
 
@@ -570,9 +591,7 @@ def import_eslint(data: Any, *, security_only: bool = True) -> dict[str, Any]:
             if not isinstance(message, dict):
                 continue
             rule_id = _text(message.get("ruleId"))
-            if security_only and not any(
-                rule_id.lower().startswith(prefix) for prefix in _SECURITY_RULE_PREFIXES
-            ):
+            if security_only and not _is_security_rule(rule_id):
                 continue
             findings.append(
                 {
@@ -799,6 +818,8 @@ def create_baseline(
     else:
         generated = _text(generated_on, 10)
         try:
+            if not _ISO_DATE.fullmatch(generated):
+                raise ValueError("not an ISO calendar date")
             date.fromisoformat(generated)
         except ValueError as exc:
             raise ValidationError("generated_on must be an ISO date (YYYY-MM-DD)") from exc
@@ -840,6 +861,8 @@ def _as_of_date(value: Any) -> date:
         return value
     text = _text(value, 10)
     try:
+        if not _ISO_DATE.fullmatch(text):
+            raise ValueError("not an ISO calendar date")
         return date.fromisoformat(text)
     except ValueError as exc:
         raise ValidationError("as_of must be an ISO date (YYYY-MM-DD)") from exc
@@ -879,9 +902,9 @@ def validate_baseline(
         else:
             text = _text(reviewed, 10)
             try:
-                parsed = date.fromisoformat(text)
-                if len(text) != 10:
+                if not _ISO_DATE.fullmatch(text):
                     raise ValueError("not an ISO date")
+                parsed = date.fromisoformat(text)
             except ValueError:
                 reasons.append("invalid_review_date")
             else:
@@ -1211,6 +1234,13 @@ def _tags_of(value: Any) -> dict[str, Any]:
     return {}
 
 
+def _tag_present(value: Any) -> bool:
+    """A null or blank tag does not satisfy a mandatory-tag requirement."""
+    if value is None:
+        return False
+    return bool(str(value).strip())
+
+
 def terraform_inventory(files: Any) -> dict[str, Any]:
     """Inventory declared Terraform resources and blocks (G-0715).
 
@@ -1434,7 +1464,7 @@ def missing_terraform_tags(source: Any, required_tags: Any) -> list[dict[str, An
         missing = [
             tag
             for tag in expected
-            if tag not in tags or not str(tags[tag]).strip()
+            if tag not in tags or not _tag_present(tags[tag])
         ]
         if missing:
             findings.append(
@@ -1804,6 +1834,16 @@ def _parse_yaml(data: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _count_secrets(value: Any, depth: int = 0) -> int:
+    """Count secret markers anywhere inside an inputs/outputs payload."""
+    if depth > MAX_DEPTH or not isinstance(value, dict):
+        return 0
+    count = 1 if value.get("secret") is True or "fn::secret" in value else 0
+    for nested in value.values():
+        count += _count_secrets(nested, depth + 1)
+    return count
+
+
 def import_pulumi_manifest(data: Any) -> dict[str, Any]:
     """Map exported Pulumi stack resources by type (G-0721).
 
@@ -1829,17 +1869,11 @@ def import_pulumi_manifest(data: Any) -> dict[str, Any]:
         for dependency in dependencies[:100]:
             edges.append({"from": urn or name, "to": _text(dependency, MAX_PATH_CHARS)})
         for key, payload in (("inputs", entry.get("inputs")), ("outputs", entry.get("outputs"))):
-            if isinstance(payload, dict):
-                count = sum(
-                    1
-                    for value in payload.values()
-                    if isinstance(value, dict)
-                    and (value.get("secret") is True or "fn::secret" in value)
-                )
-                if key == "inputs":
-                    secret_inputs += count
-                else:
-                    secret_outputs += count
+            count = _count_secrets(payload)
+            if key == "inputs":
+                secret_inputs += count
+            else:
+                secret_outputs += count
         by_type.setdefault(kind, []).append(
             {
                 "urn": urn,
@@ -1909,10 +1943,20 @@ def _walk_cfn(
     if isinstance(value, dict):
         for key, item in value.items():
             if key in ("Ref", "Fn::GetAtt", "Fn::Sub"):
+                # Fn::Sub may carry a local variable map; its keys are not
+                # unresolved template references.
+                local_names: set[str] = set()
+                if (
+                    key == "Fn::Sub"
+                    and isinstance(item, list)
+                    and len(item) > 1
+                    and isinstance(item[1], dict)
+                ):
+                    local_names = {_text(name, 200) for name in item[1]}
                 names = _cfn_reference_names(item, key)
                 for name in names[:50]:
                     clean = _text(name, 200)
-                    if not clean:
+                    if not clean or clean in local_names:
                         continue
                     references.append({"kind": key, "name": clean, "origin": origin})
                     if key == "Fn::GetAtt":
@@ -2039,6 +2083,12 @@ def analyze_cloudformation(data: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _as_template(value: Any) -> dict[str, Any]:
+    """Accept parsed templates or their YAML/JSON text without any I/O."""
+    parsed = _parse_yaml(value) if isinstance(value, (str, bytes)) else value
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def import_cdk_template(data: Any, *, templates: Any = None) -> dict[str, Any]:
     """Summarise a synthesized CDK assembly or template (G-0723).
 
@@ -2071,11 +2121,10 @@ def import_cdk_template(data: Any, *, templates: Any = None) -> dict[str, Any]:
             properties = artifact.get("properties")
             properties = properties if isinstance(properties, dict) else {}
             template_file = _text(properties.get("templateFile"), MAX_PATH_CHARS)
-            template = (
-                properties.get("template")
-                if isinstance(properties.get("template"), dict)
-                else template_map.get(template_file)
-            )
+            raw_template = properties.get("template")
+            if not isinstance(raw_template, (dict, str, bytes)):
+                raw_template = template_map.get(template_file)
+            template = _as_template(raw_template) if raw_template is not None else None
             if "cloudformation" not in artifact_type.lower() and template is None:
                 continue
             stacks.append(
@@ -2182,6 +2231,24 @@ def _named_items(value: Any) -> list[Any]:
     return []
 
 
+def _iter_tasks(value: Any, depth: int = 0) -> Iterator[Any]:
+    """Yield tasks, unfolding ``block``/``rescue``/``always`` groups."""
+    if depth > MAX_DEPTH:
+        return
+    for item in _named_items(value):
+        if not isinstance(item, dict):
+            continue
+        # A pure group wrapper is not a task itself; only its children are.
+        if set(item) - {"name", "block", "rescue", "always", "when", "tags"}:
+            yield item
+        for key in ("block", "rescue", "always"):
+            nested = item.get(key)
+            if isinstance(nested, list):
+                yield from _iter_tasks(nested, depth + 1)
+            elif isinstance(nested, dict):
+                yield from _iter_tasks([nested], depth + 1)
+
+
 def analyze_ansible(files: Any) -> dict[str, Any]:
     """Analyse Ansible YAML for tasks with declared privileges (G-0724).
 
@@ -2211,7 +2278,7 @@ def analyze_ansible(files: Any) -> dict[str, Any]:
             ) or _is_true(play_vars.get("become"))
             plays.append({"path": path, "name": play_name, "declared_become": play_become})
             for section in ("pre_tasks", "tasks", "post_tasks", "handlers"):
-                for item in _named_items(play.get(section)):
+                for item in _iter_tasks(play.get(section)):
                     if not isinstance(item, dict):
                         continue
                     module = ""
@@ -2240,7 +2307,7 @@ def analyze_ansible(files: Any) -> dict[str, Any]:
                         "task": _text(item.get("name"), 300),
                         "module": module,
                         "become_user": user,
-                        "privileged": bool(task_become or user),
+                        "privileged": bool(task_become or (user and not explicit_off)),
                         "inherited": bool(play_become and task_become and not direct),
                         "delegated": bool(_text(item.get("delegate_to"))),
                     }
@@ -2320,10 +2387,12 @@ def inventory_ansible_dependencies(files: Any) -> dict[str, Any]:
                 for key in ("roles", "collections"):
                     groups[key] = _named_items(document.get(key))
             for group, entries in groups.items():
+                bucket = collections if group == "collections" else roles
                 for item in entries:
-                    if not isinstance(item, dict):
-                        continue
-                    add(collections if group == "collections" else roles, path, item)
+                    if isinstance(item, str):
+                        add(bucket, path, {"name": item})
+                    elif isinstance(item, dict):
+                        add(bucket, path, item)
             continue
         if not isinstance(document, dict):
             continue
