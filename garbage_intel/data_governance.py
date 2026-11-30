@@ -759,6 +759,8 @@ class ExportPolicy:
               ) -> tuple[Any, list[dict[str, Any]]]:
         """Return ``(filtered_copy, decisions)``; never mutate ``data``."""
         decisions: list[dict[str, Any]] = []
+        # Internal marker: a whole subtree was denied by a rule on its path.
+        drop = object()
 
         def leaf(value: Any, path: str, name: str, decision: FieldDecision) -> Any:
             entry = decision.as_dict()
@@ -791,31 +793,36 @@ class ExportPolicy:
                 result = mask_device_identifiers(result)
             return result
 
-        def transform(node: Any, path: str) -> Any:
+        def transform(node: Any, path: str, name: str = "") -> Any:
+            # G-1001: a rule may address a container (object or array) by its
+            # exact path or bare field name.  Skipping the decision for
+            # containers let a deny/mask rule be bypassed by wrapping the data
+            # in one more level, so children were emitted unfiltered.
+            decision = self.decision(path) if path else None
+            if decision is not None and decision.action == "deny":
+                leaf(node, path, name, decision)  # audit the refusal
+                return drop
+            if (decision is not None and decision.action != "allow"
+                    and isinstance(node, (Mapping, list, tuple))):
+                return leaf(node, path, name or path, decision)
             if isinstance(node, Mapping):
                 output: dict[str, Any] = {}
                 for key, value in node.items():
-                    name = str(key)
-                    child = f"{path}.{name}" if path else name
-                    if isinstance(value, (Mapping, list, tuple)):
-                        output[key] = transform(value, child)
-                    else:
-                        decision = self.decision(child)
-                        if decision.action == "deny":
-                            decisions.append({**decision.as_dict(), "field": child})
-                            continue
-                        output[key] = leaf(value, child, name, decision)
+                    child_name = str(key)
+                    child = f"{path}.{child_name}" if path else child_name
+                    result = transform(value, child, child_name)
+                    if result is not drop:
+                        output[key] = result
                 return output
             if isinstance(node, (list, tuple)):
                 output_list: list[Any] = []
                 for index, value in enumerate(node):
                     child = f"{path}[{index}]"
-                    if isinstance(value, (Mapping, list, tuple)):
-                        output_list.append(transform(value, child))
-                    else:
-                        output_list.append(leaf(value, child, path, self.decision(child)))
+                    result = transform(value, child, name)
+                    output_list.append(REMOVED_MASK if result is drop else result)
                 return output_list
-            return leaf(node, path or "value", "", self.decision(path or "value"))
+            return leaf(node, path or "value", name,
+                        decision if decision is not None else self.decision(path or "value"))
 
         return transform(data, ""), decisions
 
@@ -1010,12 +1017,26 @@ class ReviewRegistry:
 
     def assert_export_allowed(self, package: Any, *, case_id: object = "",
                               report: Mapping[str, Any] | None = None) -> None:
-        """Raise :class:`ReviewRequiredError` if a sensitive export is unsigned."""
-        review = dict(report) if report is not None else personal_data_report(
-            package, case_id=case_id)
-        if not review.get("review_required", False):
+        """Raise :class:`ReviewRequiredError` if a sensitive export is unsigned.
+
+        G-1007: a caller-supplied report is advisory only.  Its fingerprint
+        must match the package at hand, and neither it nor its
+        ``review_required`` flag may silence a review that the package itself
+        requires.  Otherwise a stale or hand-written report would bypass the
+        approval gate.
+        """
+        computed = personal_data_report(package, case_id=case_id)
+        if report is not None:
+            supplied = str(report.get("fingerprint") or "")
+            if supplied and supplied != computed["fingerprint"]:
+                raise ReviewRequiredError("relatório não corresponde ao pacote apresentado")
+            needs_review = (bool(computed["review_required"])
+                            or bool(report.get("review_required", False)))
+        else:
+            needs_review = bool(computed["review_required"])
+        if not needs_review:
             return
-        fingerprint = str(review.get("fingerprint") or package_fingerprint(package))
+        fingerprint = computed["fingerprint"]
         case = _text(case_id, "case_id", limit=MAX_ID_CHARS, required=False)
         with self._lock:
             allowed = any(record.fingerprint == fingerprint and record.case_id == case
@@ -1165,6 +1186,9 @@ class ConnectorControl:
         self.labels = labels or LabelRegistry(self.classifications)
         self._switches: dict[tuple[str, str], bool] = {}
         self._off: set[str] = set()
+        # G-1014: a connector explicitly re-enabled after disable_all() is an
+        # exception to that wildcard switch.  Per-connector enable wins.
+        self._on: dict[str, set[str]] = {}
         self._lock = threading.RLock()
 
     def disable(self, investigation_id: object, connector_id: object = "*") -> None:
@@ -1172,21 +1196,28 @@ class ConnectorControl:
         connector = _connector_id(connector_id)
         with self._lock:
             self._switches[(case, connector)] = False
+            if connector != "*":
+                self._on.get(case, set()).discard(connector)
 
     def enable(self, investigation_id: object, connector_id: object = "*") -> None:
         case = _identifier(investigation_id, "investigation_id")
         connector = _connector_id(connector_id)
         with self._lock:
             self._switches[(case, connector)] = True
+            if connector != "*" and case in self._off:
+                self._on.setdefault(case, set()).add(connector)
 
     def disable_all(self, investigation_id: object) -> None:
+        case = _identifier(investigation_id, "investigation_id")
         with self._lock:
-            self._off.add(_identifier(investigation_id, "investigation_id"))
+            self._off.add(case)
+            self._on.pop(case, None)
 
     def enable_all(self, investigation_id: object) -> None:
         case = _identifier(investigation_id, "investigation_id")
         with self._lock:
             self._off.discard(case)
+            self._on.pop(case, None)
             for key in [key for key in self._switches if key[0] == case]:
                 del self._switches[key]
 
@@ -1194,7 +1225,7 @@ class ConnectorControl:
         case = _identifier(investigation_id, "investigation_id")
         connector = _connector_id(connector_id)
         with self._lock:
-            if case in self._off:
+            if case in self._off and connector not in self._on.get(case, ()):
                 return False
             if (case, connector) in self._switches:
                 return self._switches[(case, connector)]
@@ -1229,6 +1260,10 @@ class ConnectorControl:
         with self._lock:
             return {
                 "disabled_investigations": sorted(self._off),
+                "re_enabled_connectors": {
+                    case: sorted(connectors) for case, connectors in sorted(self._on.items())
+                    if connectors
+                },
                 "switches": [
                     {"investigation_id": case, "connector_id": connector, "enabled": enabled}
                     for (case, connector), enabled in sorted(self._switches.items())
@@ -2981,7 +3016,61 @@ class LocalKeyVault:
                 digest=_digest(proof),
             )
 
+# The wave-3 merge must keep the G-1001..G-1017 public surface alongside the
+# area-21b symbols below; losing it here breaks ``import *`` consumers even
+# though the ordinary imports in tests/test_w3_21a.py still succeed.
 __all__ = [
+    'ACTIONS',
+    'CATALOGUE_IDS',
+    'CaseTokenizer',
+    'ClassificationCategory',
+    'ClassificationLabel',
+    'ClassificationRegistry',
+    'ConnectorControl',
+    'ConnectorDisabledError',
+    'DEVICE_ID_MASK',
+    'DomainAllowlist',
+    'DomainNotAllowedError',
+    'ExportPolicy',
+    'FieldDecision',
+    'FieldRule',
+    'GovernanceEngine',
+    'GovernanceError',
+    'ImpactAssessment',
+    'ImpactLedger',
+    'INTERNAL_IP_MASK',
+    'LabelRegistry',
+    'PersonalDataFinding',
+    'PreviewField',
+    'PrivacyPolicyLedger',
+    'PrivacyPolicySnapshot',
+    'ProcessingPurpose',
+    'PurposeLedger',
+    'REMOVED_MASK',
+    'RestrictedDataError',
+    'ReviewRecord',
+    'ReviewRegistry',
+    'ReviewRequiredError',
+    'SECRET_MASK',
+    'TOKEN_PREFIX',
+    'VALUE_MASK',
+    'apply_report_classification',
+    'assess_connector_impact',
+    'build_payload_preview',
+    'classify_item',
+    'derive_classification',
+    'detect_category',
+    'is_device_field',
+    'is_secret_field',
+    'mask_device_identifiers',
+    'mask_internal_ips',
+    'mask_internal_ips_in',
+    'mask_sensitive_text',
+    'normalize_host',
+    'package_fingerprint',
+    'personal_data_report',
+    'pseudonymize',
+    'scan_personal_data',
     'CacheExpiryPolicy',
     'CachePruneResult',
     'CleanupReport',
