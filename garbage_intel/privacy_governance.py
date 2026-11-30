@@ -3,9 +3,9 @@
 This module covers the area-21 ideas that are not implemented elsewhere:
 G-1038 (export of the application's own egress log), G-1042 (field-level
 sharing policy for case packages), G-1043 (author-metadata check before a demo
-document is published), G-1044 (fully synthetic demo dataset), G-1046/1047
-(aggregate-only, opt-in local usage metrics and report), G-1048 (plugin privacy
-risk assessment), G-1049 (explicit human review of plugin permissions) and
+document is published), G-1044 (fully synthetic demo dataset), G-1046 and
+G-1047 (aggregate-only, opt-in local usage metrics and report), G-1048 (plugin
+privacy risk assessment), G-1049 (explicit human review of plugin permissions) and
 G-1050 (operator-configured jurisdiction notes, never legal advice).
 
 G-1035/1036/1037 are in :mod:`garbage_intel.offline_guard`, G-1039/1040/1041
@@ -38,7 +38,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from .data_governance import detect_category
 from .errors import ConflictError, PayloadTooLargeError, ValidationError
 from .redaction import sanitize_log
 
@@ -309,19 +308,41 @@ PERSONAL_ENTITY_TYPES = frozenset(
 ) | CONTACT_ENTITY_TYPES
 
 # Categories that must never be copied into a shared package.  Detection is a
-# local shape/field-name heuristic (data_governance.detect_category): no lookup,
-# no resolution and no external service is involved.
+# local shape/field-name heuristic (mirrors data_governance.detect_category
+# without importing that module): no lookup, resolution or external service.
 _PERSONAL_CATEGORIES = frozenset({
     "email", "phone", "document", "account-identifier", "person-name",
 })
+_PERSONAL_KEY_SHAPES = frozenset({
+    "email", "emailaddress", "phone", "telefone", "celular", "cpf", "cnpj",
+    "rg", "passport", "name", "fullname", "nome", "username", "usuario",
+    "birthdate", "datanascimento",
+})
+_LOCAL_PHONE = re.compile(r"(?<!\d)(?:\+?55[\s.-]*)?\(?\d{2}\)?[\s.-]*\d{4,5}[\s.-]*\d{4}(?!\d)")
+_LOCAL_CPF = re.compile(r"(?<!\d)\d{3}\.\d{3}\.\d{3}-\d{2}(?!\d)")
+_LOCAL_CNPJ = re.compile(r"(?<!\d)\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}(?!\d)")
 
 
 def _personal_content(key: str, value: object) -> bool:
     """Whether a leaf looks like a person's contact/identity data (G-1042)."""
     if not isinstance(value, str):
         return False
-    detected = detect_category(key, value)
-    return bool(detected and detected[1] and detected[0] in _PERSONAL_CATEGORIES)
+    shape = re.sub(r"[^a-z0-9]", "", str(key).lower())
+    if shape in _PERSONAL_KEY_SHAPES:
+        return True
+    return bool(
+        _EMAIL.search(value)
+        or _LOCAL_CPF.search(value)
+        or _LOCAL_CNPJ.search(value)
+        or _LOCAL_PHONE.search(value)
+    )
+
+# Fields classified ``none`` by the default policy are never shareable, even
+# if a caller supplies a custom policy: author, contact and classification
+# labels must keep failing closed (G-1042).
+NEVER_SHARE_FIELDS = frozenset(
+    key for key, level in FIELD_AUDIENCES.items() if level == "none"
+)
 
 
 def _audience(value: object) -> str:
@@ -413,13 +434,18 @@ def share_case_fields(
 
     Fields absent from the policy, fields wider than ``audience``, records
     about people and unsupported values are dropped and reported by fixed
-    reason labels. The original object is never modified.
+    reason labels. A custom ``policy`` may add fields or lower their audience,
+    but it cannot widen the ``none`` fields (author, contact, classification).
+    The original object is never modified.
     """
     level = _audience(audience)
     rules = FIELD_AUDIENCES if policy is None else policy
     if not isinstance(rules, Mapping):
         raise ValidationError("policy must be a mapping of field names to audiences")
     cleaned = {_field_key(key): _audience(value) for key, value in rules.items()}
+    for key in cleaned:
+        if key in NEVER_SHARE_FIELDS or _is_author_key(key):
+            cleaned[key] = "none"
     dropped: list[str] = []
     shared = _share(record, level, cleaned, 0, "", dropped)
     return {
@@ -442,6 +468,14 @@ AUTHOR_KEYS = frozenset(
         "address", "endereco", "company", "organization", "organizacao", "copyright",
     }
 )
+# Normalised field names such as ``author_name``, ``contact_email`` or
+# ``created_by_id`` are author/contact metadata too: match the known tokens
+# at a word boundary without catching unrelated names like ``authorization``.
+_AUTHOR_KEY = re.compile(
+    r"(?:^|_)(?:"
+    + "|".join(re.escape(token) for token in sorted(AUTHOR_KEYS, key=len, reverse=True))
+    + r")(?:_|$)"
+)
 _AUTHOR_ASSIGNMENT = re.compile(
     r"(?i)(?<![\w-])(author|authors|creator|created[-_ ]by|last[-_ ]modified[-_ ]by|"
     r"autor|criado[-_ ]por|operator|operador)(?![\w-])\s*[:=]\s*\S"
@@ -453,6 +487,11 @@ _EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 _ZIP_METADATA_MARKERS = ("docprops/core", "docprops/app", "docprops/custom", "meta.xml")
 
 
+def _is_author_key(key: str) -> bool:
+    """True for author/contact keys, including qualified variants (G-1043)."""
+    return bool(_AUTHOR_KEY.search(key))
+
+
 def _strip_author(value: object, depth: int, path: str, removed: list[dict[str, str]]) -> object:
     if depth > MAX_DEPTH:
         return value
@@ -460,7 +499,7 @@ def _strip_author(value: object, depth: int, path: str, removed: list[dict[str, 
         result = {}
         for raw_key in sorted(value, key=str):
             key = _field_key(raw_key)
-            if key in AUTHOR_KEYS:
+            if _is_author_key(key):
                 removed.append({"kind": "author-field", "where": f"{path}{key}"})
                 continue
             result[raw_key] = _strip_author(value[raw_key], depth + 1, f"{path}{key}.", removed)
@@ -777,11 +816,13 @@ class LocalUsage:
             return self._enabled
 
     def record(self, feature: object, outcome: object, *, at: object = None) -> None:
-        name = _choice(feature, TELEMETRY_FEATURES, "feature")
-        result = _choice(outcome, TELEMETRY_OUTCOMES, "outcome")
         with self._lock:
             if not self._enabled:
+                # Disabled by default: a no-op, not a validation oracle for
+                # arbitrary caller data (G-1047).
                 return
+            name = _choice(feature, TELEMETRY_FEATURES, "feature")
+            result = _choice(outcome, TELEMETRY_OUTCOMES, "outcome")
             self._count += 1
             if len(self._events) == MAX_USAGE_EVENTS:
                 self._dropped += 1
@@ -881,6 +922,23 @@ def _declared_hosts(permissions: Mapping[str, Any]) -> list[str]:
     return sorted({_text(host, 253).lower() for host in hosts[:MAX_HOSTS] if _text(host, 253)})
 
 
+def _declared_outputs(manifest: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Return declared outputs, failing closed on a malformed manifest.
+
+    A dict or string here would be iterated as keys/characters by a naive loop
+    and could hide a personal output behind a low score (G-1048).
+    """
+    raw = manifest.get("outputs") or []
+    if not isinstance(raw, (list, tuple)):
+        raise ValidationError("outputs must be a list")
+    result: list[Mapping[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            raise ValidationError("outputs entries must be objects")
+        result.append(item)
+    return result
+
+
 def assess_plugin_privacy(manifest: Mapping[str, Any]) -> dict[str, Any]:
     """Score a plugin manifest's *declared* privacy reach, without running it.
 
@@ -913,8 +971,8 @@ def assess_plugin_privacy(manifest: Mapping[str, Any]) -> dict[str, Any]:
     if any(_field_key(item) in PERSONAL_ENTITY_TYPES for item in accepts):
         reasons.append("personal-inputs")
         score += 3
-    for item in manifest.get("outputs") or []:
-        if isinstance(item, Mapping) and _field_key(item.get("entity_type")) in PERSONAL_ENTITY_TYPES:
+    for item in _declared_outputs(manifest):
+        if _field_key(item.get("entity_type")) in PERSONAL_ENTITY_TYPES:
             reasons.append("personal-outputs")
             score += 3
             break
@@ -945,14 +1003,13 @@ def _scope_digest(manifest: Mapping[str, Any]) -> str:
     """Hash only the fields that determine a plugin's privacy reach."""
     permissions = _permissions(manifest)
     outputs = []
-    for item in manifest.get("outputs") or []:
-        if isinstance(item, Mapping):
-            outputs.append(
-                {
-                    "result_type": _text(item.get("result_type"), 80),
-                    "entity_type": _text(item.get("entity_type"), 80),
-                }
-            )
+    for item in _declared_outputs(manifest):
+        outputs.append(
+            {
+                "result_type": _text(item.get("result_type"), 80),
+                "entity_type": _text(item.get("entity_type"), 80),
+            }
+        )
     scope = {
         "id": _plugin_id(manifest),
         "accepts": sorted(_text(item, 80) for item in (manifest.get("accepts") or [])),
