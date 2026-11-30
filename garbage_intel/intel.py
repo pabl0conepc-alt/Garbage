@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
+from urllib.parse import quote, quote_plus
 
 from .db import (
     _connection,
@@ -645,8 +646,10 @@ def _run_one(
         findings, status, error = [], "error", str(exc)
     except Exception:  # noqa: BLE001 - a connector must never break the run
         findings, status, error = [], "error", "connector failed unexpectedly"
-    if context.api_key and context.api_key in error:
-        error = error.replace(context.api_key, "***")
+    if context.api_key:
+        # The key can appear raw or URL-encoded (it travels in a query string).
+        for form in {context.api_key, quote(context.api_key, safe=""), quote_plus(context.api_key)}:
+            error = error.replace(form, "***")
     return status, findings, error, int((time.monotonic() - started) * 1000)
 
 
@@ -927,16 +930,20 @@ def _execute(
                 pending = set()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-        with _CANCEL_LOCK:
-            _CANCEL_EVENTS.pop(run_id, None)
-        with _connection(database) as connection:
-            # Anything still pending here was cut short by an unexpected failure.
-            connection.execute(
-                """UPDATE intel_results SET status = 'error', error = 'the run was interrupted'
-                   WHERE run_id = ? AND status = 'pending'""",
-                (run_id,),
-            )
-            _finish_run(connection, run_id, kind, value, case_id, cancelled=cancel.is_set())
+        try:
+            with _connection(database) as connection:
+                # Anything still pending here was cut short by an unexpected failure.
+                connection.execute(
+                    """UPDATE intel_results SET status = 'error', error = 'the run was interrupted'
+                       WHERE run_id = ? AND status = 'pending'""",
+                    (run_id,),
+                )
+                _finish_run(connection, run_id, kind, value, case_id, cancelled=cancel.is_set())
+        finally:
+            # Only after the final status is committed: cancel_run waits for
+            # this entry to disappear and then reads the run back.
+            with _CANCEL_LOCK:
+                _CANCEL_EVENTS.pop(run_id, None)
 
 
 def cancel_run(database: str, run_id: str) -> dict[str, Any]:

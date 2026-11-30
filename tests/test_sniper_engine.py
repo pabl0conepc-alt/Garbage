@@ -250,6 +250,19 @@ class RuntimeTests(Base):
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertEqual(cancelled["sources"][0]["status"], "cancelled")
 
+    def test_cancel_run_waits_for_the_final_status(self):
+        original = intel._finish_run
+
+        def slow_finish(*args, **kwargs):
+            time.sleep(0.5)  # widen the window between the cancel and the final write
+            return original(*args, **kwargs)
+
+        with patch.object(intel, "_finish_run", slow_finish):
+            run = intel.run_query(self.database, value="example.com", connector_ids=["t-slow"], wait=False)
+            time.sleep(0.3)
+            cancelled = intel.cancel_run(self.database, run["id"])
+        self.assertEqual(cancelled["status"], "cancelled")
+
     def test_cache_is_used(self):
         calls = []
 
@@ -380,3 +393,95 @@ class SniperApiTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def origin_same(context):
+    return [Finding("origin-asn", "AS64500", {"holder": "TEST"})]
+
+
+def origin_other(context):
+    return [Finding("origin-asn", "AS64501", {"holder": "OTHER"})]
+
+
+def broken(context):
+    return [Finding("dns-a", "192.0.2.10", {})]
+
+
+class ReviewFixTests(Base):
+    def test_origin_asn_is_a_lead_and_an_alias_of_asn(self):
+        from garbage_intel.sniper.extract import leads_from
+
+        self.assertEqual([(lead.indicator_type, lead.value) for lead in leads_from("origin-asn", "AS64500", {})], [("asn", "AS64500")])
+        register_connector(Connector("t-origin", "Origin", "test", ("ipv4",), origin_same))
+        register_connector(Connector("t-origin-x", "Origin X", "test", ("ipv4",), origin_other))
+        self.addCleanup(unregister_connector, "t-origin")
+        self.addCleanup(unregister_connector, "t-origin-x")
+        agree = engine.start_search(self.database, value="192.0.2.10", purpose=PURPOSE,
+                                    options={"connectors": ["t-asn-a", "t-origin"], "max_depth": 1}, wait=True)
+        routing = [item for item in agree["findings"] if item["result_type"] in {"asn", "origin-asn"}]
+        self.assertEqual(len(routing), 2)
+        self.assertTrue(all("corroborado por 2 fontes" in item["confidence_reason"] for item in routing))
+        self.assertNotIn("contradictory", {item["confidence"] for item in routing})
+        self.assertIn("AS64500", {item["value"] for item in agree["nodes"]})
+        differ = engine.start_search(self.database, value="192.0.2.10", purpose=PURPOSE,
+                                     options={"connectors": ["t-asn-a", "t-origin-x"], "max_depth": 0}, wait=True)
+        self.assertEqual({item["confidence"] for item in differ["findings"]}, {"contradictory"})
+
+    def test_policy_redacts_bare_cpf_and_phones(self):
+        from garbage_intel.sniper.policy import REDACTED, classify_value, redact_data
+
+        self.assertFalse(classify_value("52998224725", "example.com")[0])
+        data, reasons = redact_data({
+            "doc": "CPF 52998224725 informado", "number": 52998224725, "other": "12345678900",
+            "phone": "+55 11 99999-8888", "contact": {"telefone": "(11) 3333-4444"},
+            "vcardArray": ["vcard", [["fn", {}, "text", "X"], ["tel", {"type": "voice"}, "uri", "tel:+55.1133334444"]]],
+            "link": "tel:+5511988887777",
+        }, "example.com")
+        text = json.dumps(data)
+        for value in ("52998224725", "99999-8888", "3333-4444", "1133334444", "5511988887777"):
+            self.assertNotIn(value, text)
+        self.assertEqual(data["other"], "12345678900")  # fails the CPF check digits
+        self.assertEqual(data["number"], REDACTED)
+        self.assertEqual(set(reasons), {"CPF omitido dos dados brutos", "telefone omitido dos dados brutos"})
+        kept, none = redact_data({"phone": "+55 11 3333-4444", "doc": "52998224725"}, "+55 11 3333-4444")
+        self.assertEqual(kept["phone"], "+55 11 3333-4444")  # the analyst's own root value
+        self.assertEqual(redact_data({"doc": "52998224725"}, "529.982.247-25"), ({"doc": "52998224725"}, []))
+
+    def test_promote_to_missing_case_creates_nothing(self):
+        search = self.search(max_depth=1)
+        with self.assertRaises(NotFoundError):
+            engine.promote_to_case(self.database, search["id"], "00000000-0000-0000-0000-000000000000")
+        with _connection(self.database) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM entities").fetchone()[0], 0)
+
+    def test_expired_search_is_not_served_and_cache_is_deleted(self):
+        register_connector(Connector("t-cache-dns", "Cached DNS", "test", ("domain",), second_dns, ttl_seconds=600))
+        self.addCleanup(unregister_connector, "t-cache-dns")
+        search = self.search(cascade=False, connectors=["t-cache-dns"])
+        with _connection(self.database) as connection:
+            self.assertGreater(connection.execute("SELECT COUNT(*) FROM intel_cache").fetchone()[0], 0)
+            connection.execute("UPDATE sniper_searches SET retention_until = '2000-01-01T00:00:00Z' WHERE id = ?", (search["id"],))
+        with self.assertRaises(NotFoundError):
+            engine.get_search(self.database, search["id"])
+        with _connection(self.database) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM sniper_searches").fetchone()[0], 0)
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM intel_cache WHERE query_value = 'example.com'").fetchone()[0], 0)
+            connection.execute(
+                """INSERT INTO intel_cache (connector_id, query_type, query_value, payload_json, fetched_at, expires_at)
+                   VALUES ('t-dns', 'domain', 'old.example', '[]', '2000-01-01T00:00:00Z', '2000-01-02T00:00:00Z')""")
+        engine.purge_expired(self.database)
+        with _connection(self.database) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM intel_cache WHERE query_value = 'old.example'").fetchone()[0], 0)
+
+    def test_search_closes_when_the_confidence_pass_fails(self):
+        with patch.object(engine, "_settle_confidence", side_effect=RuntimeError("boom")):
+            search = self.search(cascade=False)
+        self.assertEqual(search["status"], "failed")
+        self.assertIn("boom", search["error"])
+
+    def test_html_note_is_outside_the_select(self):
+        search = self.search(max_depth=2)
+        page = report.to_html(report.build(self.database, search["id"])).decode()
+        self.assertIn("nós fora do escopo", page)
+        self.assertLess(page.index("</select>"), page.index("nós fora do escopo"))

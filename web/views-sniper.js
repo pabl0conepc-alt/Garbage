@@ -287,7 +287,9 @@
         return;
       }
       cell.dataset.open = "1";
-      const full = G.state.sniperRaw?.[search.id] || (G.state.sniperRaw = { [search.id]: await api(`/api/sniper/searches/${search.id}?raw=1`) })[search.id];
+      // Cached per search and finding count: a running search keeps adding findings.
+      const key = `${search.id}:${search.finding_count}:${search.status}`;
+      const full = G.state.sniperRaw?.[key] || (G.state.sniperRaw = { [key]: await api(`/api/sniper/searches/${search.id}?raw=1`) })[key];
       const raw = full.findings.find((row) => row.id === item.id);
       cell.replaceChildren(G.kvList([
         ["Método", item.method], ["Tipo de fonte", item.source_type], ["Motivo da confiança", item.confidence_reason],
