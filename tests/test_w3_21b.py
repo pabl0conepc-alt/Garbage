@@ -209,7 +209,7 @@ class SecureCleanupTests(unittest.TestCase):
 
     def test_candidate_listing_and_selective_cleanup(self):
         with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
-            root = Path(first)
+            root = Path(first).resolve()  # macOS: /var -> /private/var
             target = root / "parse.tmp"
             target.write_bytes(b"conteudo sensivel temporario")
             keep = root / "keep.txt"
@@ -219,7 +219,7 @@ class SecureCleanupTests(unittest.TestCase):
             old = root / "old.part"
             old.write_bytes(b"old")
             os.utime(old, (FIXED.timestamp() - 10_000,) * 2)
-            outside = Path(second) / "outside.tmp"
+            outside = Path(second).resolve() / "outside.tmp"
             outside.write_bytes(b"fora do escopo")
 
             candidates = find_temp_files(root)

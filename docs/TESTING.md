@@ -28,11 +28,9 @@ Measured on **2026-11-29** (consolidated suite) with:
 python3 -m unittest discover -s tests -v
 ```
 
-- **3723 tests run: OK (34 skipped)** — 3689 executed and passed; the remaining
+- **4256 tests run: OK (34 skipped)** — 4222 executed and passed; the remaining
   skips depend on optional native/platform tooling (including the PowerShell
-  launcher cases; `pwsh`/`powershell` is not installed on this host). The run
-  also recorded `TemporaryDirectory` cleanup errors under Python 3.14, which
-  are environment cleanup failures rather than functional defects. A full run
+  launcher cases; `pwsh`/`powershell` is not installed on this host). A full run
   takes a few minutes on this host. The added tests cover the offline modules
   and the new tools and UI views listed in the
   [README index](../README.md#modules-and-tools-added-in-waves-1-and-2).

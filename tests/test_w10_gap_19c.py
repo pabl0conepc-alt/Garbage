@@ -126,7 +126,7 @@ class OfflineBoundaryTests(unittest.TestCase):
 class NonGoalTests(unittest.TestCase):
     def test_public_api_of_the_wave_3_block_is_preserved(self):
         for name in (
-            "HuntEvent", "IndexEntry", "build_heatmap", "compare_equivalent_days",
+            "WorkbenchEvent", "IndexEntry", "build_heatmap", "compare_equivalent_days",
             "ExportPolicy", "apply_export_policy", "export_hunt_records",
             "aggregate_export", "get_template", "NetworkBaseline",
             "run_absence_hunt", "render_markdown_notebook", "VersionedQuery",

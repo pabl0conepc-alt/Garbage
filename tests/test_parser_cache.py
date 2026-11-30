@@ -83,7 +83,8 @@ class ParserCacheBehaviourTests(unittest.TestCase):
         self.assertEqual(metadata["parser_version"], "v1")
         self.assertEqual(metadata["size_bytes"], len(json.dumps({"summary": "ok"}, separators=(",", ":"), sort_keys=True)))
         for field in ("created_at", "last_access"):
-            self.assertIsInstance(datetime.fromisoformat(metadata[field]), datetime)
+            # "Z" is accepted by fromisoformat only from Python 3.11.
+            self.assertIsInstance(datetime.fromisoformat(metadata[field].replace("Z", "+00:00")), datetime)
 
         entry_bytes = (Path(self.directory.name) / "cache" / f"{key.identifier}.cache").read_bytes()
         self.assertNotIn(b"TOPSECRET-INPUT", entry_bytes)

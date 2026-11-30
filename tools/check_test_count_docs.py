@@ -37,12 +37,11 @@ DEFAULT_PATHS = (
     ROOT / "docs" / "TESTING.md",
 )
 
-# Measured with `python3 -m unittest discover -s tests` on 2026-11-29 and
-# confirmed by reviewer 4 in docs/W12_REVIEW_04.md: Ran 3723 tests,
-# FAILED (failures=5, errors=696, skipped=34). The cleanup errors are a
-# Python 3.14 TemporaryDirectory environment issue, not functional defects;
-# 3723 - 34 = 3689 tests executed and passed.
-MEASURED_RUN = 3723
+# Measured with `python3 -m unittest discover -s tests` on 2026-11-30 after
+# integrating orchestration/tudo with main: Ran 4256 tests, OK (skipped=34);
+# 4256 - 34 = 4222 tests executed and passed. The skips depend on
+# optional native/platform tooling (the PowerShell launcher needs pwsh).
+MEASURED_RUN = 4256
 MEASURED_SKIPPED = 34
 
 # Matches "**3723 tests run, OK (34 skipped)**" and
@@ -95,7 +94,7 @@ def check(
             problems.append(
                 f"{label}: claims {run} run / {skipped} skipped; expected "
                 f"{expected_run} run / {expected_skipped} skipped "
-                "(measured 2026-11-29, docs/W12_REVIEW_04.md)"
+                "(measured 2026-11-30)"
             )
         if skipped > run:
             problems.append(f"{label}: skipped ({skipped}) exceeds tests run ({run})")

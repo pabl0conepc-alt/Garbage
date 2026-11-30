@@ -222,7 +222,8 @@ class IdentifierTests(unittest.TestCase):
 class PathTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp_dir.name)
+        # resolve(): on macOS the temp dir is /var -> /private/var.
+        self.root = Path(self.temp_dir.name).resolve()
         self.allowed = self.root / "allowed"
         self.allowed.mkdir()
         self.file = self.allowed / "file.txt"

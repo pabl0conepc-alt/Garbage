@@ -143,6 +143,10 @@ def _parse_datetime(text: str) -> datetime:
     candidate = re.sub(r"(?<=\d),(?=\d)", ".", text.strip())
     if candidate.endswith(("Z", "z")):
         candidate = candidate[:-1] + "+00:00"
+    # Python 3.10 accepts only 3 or 6 fractional digits; nanosecond stamps are
+    # truncated to microseconds, as 3.11+ does (precision is judged elsewhere
+    # from the original text).
+    candidate = re.sub(r"(?<=:\d{2})\.(\d+)", lambda match: "." + match.group(1)[:6].ljust(6, "0"), candidate, count=1)
     try:
         return datetime.fromisoformat(candidate)
     except ValueError:
@@ -1304,13 +1308,12 @@ def compare_session(session: Any, *, evidence: Iterable[Evidence] = ()) -> dict[
     )
 
 
-HuntEvent = TimelineEvent  # compat alias for the pre-disambiguation name
 
 __all__ = [
     "VERSION",
     "PRECISION_SECONDS",
     "CONTEXT_FIELDS",
-    "TimelineEvent", "HuntEvent",
+    "TimelineEvent",
     "TimestampInfo",
     "OffsetLayer",
     "ProcessInstance",

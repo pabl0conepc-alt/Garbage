@@ -285,6 +285,11 @@ class LoaderFallbackTests(unittest.TestCase):
             machine = patch.object(native.platform, "machine", return_value="aarch64")
             machine.start()
             self.addCleanup(machine.stop)
+            # An ELF build on a Mac is the wrong platform before it is the
+            # wrong architecture: pin the host to Linux for this case.
+            system = patch.object(native.sys, "platform", "linux")
+            system.start()
+            self.addCleanup(system.stop)
             native.reload_native()
 
         record = {item["engine"]: item for item in native.native_diagnostics()}["c_file_intelligence"]

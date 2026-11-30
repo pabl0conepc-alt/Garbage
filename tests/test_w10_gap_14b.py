@@ -50,7 +50,7 @@ REQUIRED_IDS = {
     "ShaComparison": ("G-0679",),
     # G-0680..G-0684
     "import_dependency_manifests": ("G-0680",),
-    "Dependency": ("G-0680",),
+    "SbomDependency": ("G-0680",),
     "ManifestFile": ("G-0680",),
     "ManifestImport": ("G-0680",),
     "diff_lockfiles": ("G-0681",),
@@ -200,18 +200,18 @@ class GapClosureNominalTests(unittest.TestCase):
         self.assertEqual((diff.updated[0].before, diff.updated[0].after), ("1.0", "1.1"))
 
     def test_g0682_git_ref(self):
-        dep = sc.Dependency("d", "1", "npm", "", "", "git+https://example.org/d.git#main")
+        dep = sc.SbomDependency("d", "1", "npm", "", "", "git+https://example.org/d.git#main")
         findings = sc.find_git_dependencies_without_immutable_ref([dep])
         self.assertEqual([item.name for item in findings], ["d"])
 
     def test_g0683_registry_inventory(self):
-        dep = sc.Dependency("a", "1", "npm", "", "", "pkg:npm/a@1")
+        dep = sc.SbomDependency("a", "1", "npm", "", "", "pkg:npm/a@1")
         entries = sc.inventory_package_registries([dep]).entries
         self.assertEqual(entries[0].host, "registry.npmjs.org")
         self.assertTrue(entries[0].known)
 
     def test_g0684_private_registry(self):
-        dep = sc.Dependency("p", "1", "npm", "", "", "https://registry.internal.corp/p")
+        dep = sc.SbomDependency("p", "1", "npm", "", "", "https://registry.internal.corp/p")
         self.assertEqual(len(sc.find_undocumented_private_registries([dep])), 1)
         self.assertEqual(sc.find_undocumented_private_registries(
             [dep], ["*.internal.corp"]), ())

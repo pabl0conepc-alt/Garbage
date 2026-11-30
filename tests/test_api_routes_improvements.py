@@ -246,7 +246,10 @@ class ApiRoutesImprovementTests(unittest.TestCase):
             (
                 "POST",
                 "/api/investigations",
-                b"x" * (api.MAX_BODY_BYTES + 1),
+                # Declared, not sent: the server refuses on Content-Length
+                # alone, and sending 1 MiB to a socket it already closed
+                # raised BrokenPipeError at random.
+                (b"", {"Content-Type": "application/json", "Content-Length": str(api.MAX_BODY_BYTES + 1)}),
                 413,
                 "PAYLOAD_TOO_LARGE",
             ),

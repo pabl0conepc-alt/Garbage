@@ -3128,7 +3128,6 @@ __all__ = [
     'InventoryReport',
     'InventorySection',
     'LocalKeyVault',
-    'RetentionPolicy',
     'RotationResult',
     'SecretFinding',
     'VaultAuthError',

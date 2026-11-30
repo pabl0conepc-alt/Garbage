@@ -14,7 +14,7 @@ function Write-RunError {
 # tests, custom installs) and must name a single executable.
 $Override = $env:GARBAGE_PYTHON
 if (-not [string]::IsNullOrWhiteSpace($Override)) {
-    $PythonCommand = Get-Command -Name $Override -CommandType Application -ErrorAction SilentlyContinue
+    $PythonCommand = Get-Command -Name $Override -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -ne $PythonCommand) {
         $Python = $PythonCommand.Source
     } elseif (Test-Path -LiteralPath $Override -PathType Leaf) {
@@ -25,12 +25,12 @@ if (-not [string]::IsNullOrWhiteSpace($Override)) {
     }
     $PythonPrefix = @()
 } else {
-    $PythonCommand = Get-Command -Name py -CommandType Application -ErrorAction SilentlyContinue
+    $PythonCommand = Get-Command -Name py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -ne $PythonCommand) {
         $Python = $PythonCommand.Source
         $PythonPrefix = @('-3')
     } else {
-        $PythonCommand = Get-Command -Name python -CommandType Application -ErrorAction SilentlyContinue
+        $PythonCommand = Get-Command -Name python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($null -eq $PythonCommand) {
             Write-RunError "GARBAGE requires Python $MinimumMajor.$MinimumMinor or newer. No Python interpreter was found on PATH. Install one or set GARBAGE_PYTHON."
             exit 127

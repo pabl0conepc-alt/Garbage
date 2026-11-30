@@ -1529,8 +1529,6 @@ def render_report(dossier: IRDossier) -> str:
     return "\n".join(lines)
 
 
-Dependency = OperationalDependency  # compat alias for the pre-disambiguation name
-Statement = DossierStatement  # compat alias for the pre-disambiguation name
 
 __all__ = [
     "ACTION_OUTCOMES",
@@ -1551,7 +1549,7 @@ __all__ = [
     "AuthorizedAction",
     "ChecklistItem",
     "Decision",
-    "OperationalDependency", "Dependency",
+    "OperationalDependency",
     "EvidenceSource",
     "FailedAttempt",
     "IRDossier",
@@ -1563,7 +1561,7 @@ __all__ = [
     "RestoreEvent",
     "RetentionWindow",
     "ServiceImpact",
-    "DossierStatement", "Statement",
+    "DossierStatement",
     "StatusChange",
     "TaskNode",
     "acquisition_summary",

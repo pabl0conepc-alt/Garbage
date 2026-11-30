@@ -398,7 +398,8 @@ def _check_endpoint(value: str, *, source: str, location: str) -> list[Finding]:
 
 
 def _connect_readonly(path: Path) -> sqlite3.Connection:
-    uri = f"file:{quote(str(path), safe='/\\')}?mode=ro"
+    safe = "/\\"
+    uri = f"file:{quote(str(path), safe=safe)}?mode=ro"
     return sqlite3.connect(uri, uri=True)
 
 
