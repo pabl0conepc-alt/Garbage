@@ -265,6 +265,32 @@ class G441EvidencePackageTests(unittest.TestCase):
         self.assertEqual(written["package_sha256"], manifest["package_sha256"])
         self.assertEqual(written["files"], manifest["files"])
 
+    def test_manifest_name_and_existing_files_are_reserved(self):
+        # W4_AUDIT_04 A1: an export called manifest.json must not be replaced
+        # by the generated manifest, and pre-existing files must not be
+        # silently overwritten.
+        source = self.root / "manifest.json"
+        source.write_bytes(b"EVIDENCIA-ORIGINAL")
+        other = self.root / "pre.json"
+        other.write_bytes(b"PREEXISTENTE")
+        out = self.root / "package"
+        out.mkdir()
+        (out / "manifest.json").write_bytes(b"OLD-MANIFEST")
+        (out / "pre.json").write_bytes(b"OLD-PRE")
+
+        manifest = cp.build_evidence_package([source, other], output_dir=out)
+        stored = {item["source"]: item["stored_as"] for item in manifest["files"]}
+        self.assertEqual(stored[str(source)], "manifest.json-2")
+        self.assertEqual(stored[str(other)], "pre.json-2")
+        self.assertEqual((out / "manifest.json-2").read_bytes(), b"EVIDENCIA-ORIGINAL")
+        self.assertEqual((out / "pre.json-2").read_bytes(), b"PREEXISTENTE")
+        written = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["files"], manifest["files"])
+        for item in manifest["files"]:
+            payload = (out / item["stored_as"]).read_bytes()
+            self.assertEqual(hashlib.sha256(payload).hexdigest(), item["sha256"])
+            self.assertEqual(item["size"], len(payload))
+
     def test_directory_input_collisions_and_symlink_rejection(self):
         source_dir = self.root / "same"
         nested_a = source_dir / "a"
@@ -455,6 +481,19 @@ class G447CompletenessTests(unittest.TestCase):
         self.assertTrue(result["complete"])
         self.assertEqual(result["checks"]["observed_buckets"],
                          ["2026-11-27T09", "2026-11-27T10"])
+
+    def test_offset_boundaries_use_utc_buckets(self):
+        # W4_AUDIT_04 A6: 23:00-05:00 is 04:00Z on the next day. Building UTC
+        # buckets from the local components used to discard a valid event.
+        result = cp.validate_audit_export_completeness(
+            [{"time": "2026-11-28T04:30:00Z", "eventSource": "iam"}],
+            start="2026-11-27T23:00:00-05:00",
+            end="2026-11-28T01:00:00-05:00",
+            expected_services=["iam"],
+        )
+        self.assertTrue(result["complete"], result["problems"])
+        self.assertEqual(result["checks"]["observed_buckets"], ["2026-11-28"])
+        self.assertEqual(result["checks"]["missing_buckets"], [])
 
     def test_bad_granularity_period_and_wide_range(self):
         with self.assertRaises(ValidationError):

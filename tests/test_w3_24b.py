@@ -400,22 +400,37 @@ class IsolatedParserTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def test_result_is_json_and_data_crosses_the_boundary(self):
-        result = rc.isolated_parse(self.module, "summarize", b"hello")
+        result = rc.isolated_parse(self.module, "summarize", b"hello", allow_execution=True)
         self.assertTrue(result["ok"], result["error"])
         self.assertEqual(result["value"], {"length": 5, "head": "6865"})
         self.assertEqual(result["engine"], "isolated-subprocess")
         self.assertFalse(result["timed_out"])
 
     def test_errors_and_network_are_contained(self):
-        failure = rc.isolated_parse(self.module, "explode", b"x")
+        failure = rc.isolated_parse(self.module, "explode", b"x", allow_execution=True)
         self.assertFalse(failure["ok"])
         self.assertIn("controlled failure", failure["error"])
-        blocked = rc.isolated_parse(self.module, "network", b"x")
+        blocked = rc.isolated_parse(self.module, "network", b"x", allow_execution=True)
         self.assertFalse(blocked["ok"])
         self.assertIn("PermissionError", blocked["error"])
-        timeout = rc.isolated_parse(self.module, "slow", b"x", timeout_seconds=1)
+        timeout = rc.isolated_parse(self.module, "slow", b"x", timeout_seconds=1,
+                                    allow_execution=True)
         self.assertFalse(timeout["ok"])
         self.assertTrue(timeout["timed_out"])
+
+    def test_execution_requires_explicit_approval(self):
+        with mock.patch.object(rc.subprocess, "run",
+                               side_effect=AssertionError("subprocess must not start")) as run:
+            refusal = rc.isolated_parse(self.module, "summarize", b"hello")
+        run.assert_not_called()
+        self.assertFalse(refusal["ok"])
+        self.assertIsNone(refusal["value"])
+        self.assertEqual(refusal["engine"], "disabled")
+        self.assertIn("allow_execution=True", refusal["error"])
+        self.assertFalse(refusal["timed_out"])
+        self.assertEqual(refusal["stdout_bytes"], 0)
+        self.assertEqual(refusal["stderr_bytes"], 0)
+        self.assertIsNone(refusal["memory_limit_mb"])
 
     def test_arguments_are_validated(self):
         with self.assertRaises(ValueError):

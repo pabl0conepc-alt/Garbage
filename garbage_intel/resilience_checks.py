@@ -15,7 +15,7 @@ Groups of controls:
 * storage accounting and evidence moves with a verifiable plan
   (G-1174, G-1175);
 * external-volume disconnect handling (G-1176, G-1177);
-* parser timeouts, subprocess isolation and reference-loop detection
+* parser timeouts, opt-in subprocess isolation and reference-loop detection
   (G-1180, G-1181, G-1184).
 
 Every entry point is opt in: importing this module has no side effects and no
@@ -1332,14 +1332,21 @@ def isolated_parse(
     timeout_seconds: float = 5.0,
     max_output_bytes: int = 64 * 1024,
     memory_mb: int = 128,
+    allow_execution: bool = False,
 ) -> dict[str, Any]:
-    """Call an analyst-approved parser module in a fresh child process.
+    """Optionally call an analyst-approved parser module in a child process.
 
-    The child gets a minimal environment, no inherited Python settings, a
-    blocked socket constructor, POSIX address-space/CPU/core limits and a hard
-    wall-clock timeout. Only a JSON-serialisable return value crosses the
-    boundary. The module is selected by the caller, never by input bytes, and
-    must still be reviewed before it is executed.
+    Execution is **off by default**. A subprocess is started only when the
+    caller passes ``allow_execution=True``, which is the explicit statement
+    that ``module_path`` was reviewed and approved. Without that opt-in this
+    function validates its arguments and returns a refusal without spawning
+    any process (``engine="disabled"``).
+
+    When enabled, the child gets a minimal environment, no inherited Python
+    settings, a blocked socket constructor, POSIX address-space/CPU/core limits
+    and a hard wall-clock timeout. Only a JSON-serialisable return value
+    crosses the boundary. The module is selected by the caller, never by input
+    bytes.
     """
 
     module = _as_path(module_path).resolve()
@@ -1358,6 +1365,19 @@ def isolated_parse(
         max_output_bytes, "max_output_bytes", minimum=1024, maximum=8 * 1024 * 1024
     )
     memory_mb = _int(memory_mb, "memory_mb", minimum=32, maximum=1024)
+
+    if allow_execution is not True:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "ok": False,
+            "value": None,
+            "error": "subprocess execution requires explicit allow_execution=True",
+            "timed_out": False,
+            "engine": "disabled",
+            "stdout_bytes": 0,
+            "stderr_bytes": 0,
+            "memory_limit_mb": None,
+        }
 
     env = {
         "PYTHONDONTWRITEBYTECODE": "1",

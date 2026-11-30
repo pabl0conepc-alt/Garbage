@@ -274,6 +274,27 @@ class G0409ConfigBaselineTests(TempDirCase):
         baseline = [{"resource_id": "i-1", "configuration": {"InstanceType": "t3.micro", "Root": True}}]
         self.assertEqual(cp.compare_config_baseline(report, baseline)["findings"], [])
 
+    def test_drift_beyond_500_fields_is_not_silently_dropped(self):
+        # W4_AUDIT_04 A7: _flatten used to stop at 500 paths, hiding a real
+        # difference at k0550 and reporting an empty finding set.
+        baseline_config = {f"k{i:04d}": i for i in range(600)}
+        report_config = dict(baseline_config)
+        report_config["k0550"] = 999
+        report = [{"resource_id": "r1", "configuration": report_config}]
+        result = cp.compare_config_baseline(report, {"r1": baseline_config})
+        self.assertIn("CONFIG_DRIFT", codes(result))
+        self.assertNotIn("BASELINE_TRUNCATED", codes(result))
+        self.assertEqual(len(result["baseline_fields"]["r1"]), 600)
+        drift = [item for item in result["findings"] if item["code"] == "CONFIG_DRIFT"]
+        self.assertEqual(drift[0]["field"], "k0550")
+        self.assertEqual(drift[0]["actual"], 999)
+
+    def test_truncation_is_reported_when_limit_is_reached(self):
+        baseline_config = {f"k{i:05d}": i for i in range(5001)}
+        report = [{"resource_id": "r1", "configuration": baseline_config}]
+        result = cp.compare_config_baseline(report, {"r1": baseline_config})
+        self.assertIn("BASELINE_TRUNCATED", codes(result))
+
 
 class G0410SecurityHubTests(unittest.TestCase):
     def findings(self):

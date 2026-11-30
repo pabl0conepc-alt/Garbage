@@ -446,6 +446,25 @@ class ExportTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             cr.export_flow_metadata(self.flows, format="xlsx")
 
+    def test_destination_never_targets_evidence_store(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            allowed = Path(folder) / "flows.csv"
+            cr.export_flow_metadata(self.flows, destination=allowed)
+            self.assertTrue(allowed.is_file())
+
+            evidence_dir = Path(folder) / "case" / "evidence"
+            evidence_dir.mkdir(parents=True)
+            with self.assertRaises(ValidationError):
+                cr.export_flow_metadata(self.flows, destination=evidence_dir / "flows.csv")
+            self.assertEqual(list(evidence_dir.iterdir()), [])
+
+            link = Path(folder) / "link.csv"
+            link.symlink_to(allowed)
+            with self.assertRaises(ValidationError):
+                cr.export_flow_metadata(self.flows, destination=link)
+
 
 def csv_rows(text: str):
     import csv
