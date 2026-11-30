@@ -307,9 +307,20 @@ def _iter_packets_with_interface(data: bytes) -> Iterator[tuple[float, int, byte
 
 def _iter_packet_inputs(source: object) -> Iterator[tuple[float, int, bytes, str | None]]:
     """Normaliza captura bruta ou tuplas de pacotes para ``(ts, lt, ip, iface)``."""
+    seen = 0
+
+    def _emit(item: tuple[float, int, bytes, str | None]) -> tuple:
+        nonlocal seen
+        seen += 1
+        if seen > MAX_RECORDS:
+            raise ValidationError(f"entrada excede {MAX_RECORDS} pacotes")
+        return item
+
     if isinstance(source, (bytes, bytearray, memoryview)):
+        if len(source) > MAX_INPUT_BYTES:
+            raise ValidationError("captura excede o limite de tamanho")
         for item in _iter_packets_with_interface(bytes(source)):
-            yield item
+            yield _emit(item)
         return
     if isinstance(source, (str, dict)) or not isinstance(source, Iterable):
         raise ValidationError("entrada deve ser captura em bytes ou iterável de pacotes")
@@ -334,7 +345,7 @@ def _iter_packet_inputs(source: object) -> Iterator[tuple[float, int, bytes, str
             if isinstance(item[3], bool) or not isinstance(item[3], (int, str)):
                 raise ValidationError(f"pacote {index} tem interface inválida")
             interface = str(item[3])
-        yield timestamp, linktype, bytes(payload), interface
+        yield _emit((timestamp, linktype, bytes(payload), interface))
 
 
 def _layer4_info(
@@ -446,6 +457,31 @@ def icmp_summary(packets: object) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _igmp_groups(body: bytes) -> tuple[list[str], bool]:
+    """Extrai grupos de consultas/relatórios IGMP (v2 e v3).
+
+    Em relatórios de associação v3 (tipo 0x22) o grupo está no registro que
+    começa no byte 4 (tipo, reservado, contagem de fontes, grupo). Em consultas
+    e relatórios v1/v2 o grupo está diretamente em ``body[4:8]``.
+    """
+    if len(body) < 8:
+        return [], False
+    if body[0] != 0x22:
+        return [str(ipaddress.IPv4Address(body[4:8]))], False
+    groups: list[str] = []
+    offset = 4
+    truncated = False
+    while offset + 8 <= len(body):
+        sources = int.from_bytes(body[offset + 2 : offset + 4], "big")
+        groups.append(str(ipaddress.IPv4Address(body[offset + 4 : offset + 8])))
+        end = offset + 8 + 4 * sources
+        if end > len(body):
+            truncated = True
+            break
+        offset = end
+    return groups, truncated
+
+
 def multicast_summary(packets: object) -> dict:
     """Resume consultas, relatórios e saídas IGMP/MLD observados."""
     result: dict[str, dict] = {
@@ -454,8 +490,10 @@ def multicast_summary(packets: object) -> dict:
         "limitations": [
             "Apenas multicast de camada 3 em claro; sem associação a interfaces.",
             "Grupos vazios (consulta geral) são registrados como 0.0.0.0/::.",
+            "Relatórios v3 podem listar vários grupos; cada registro é contado.",
         ],
     }
+    truncated_v3 = False
     for timestamp, linktype, packet, interface in _iter_packet_inputs(packets):
         info = _layer4_info(timestamp, linktype, packet, interface)
         if info is None:
@@ -464,10 +502,12 @@ def multicast_summary(packets: object) -> dict:
         if version == 4 and protocol == 2 and len(body) >= 8:
             section = result["igmp"]
             kind = body[0]
-            group = str(ipaddress.IPv4Address(body[4:8]))
+            groups, truncated_v3_packet = _igmp_groups(body)
+            truncated_v3 = truncated_v3 or truncated_v3_packet
             section["packets"] += 1
             section["by_type"][f"0x{kind:02x}"] += 1
-            section["groups"][group] += 1
+            for group in groups:
+                section["groups"][group] += 1
         elif version == 6 and protocol == 58 and len(body) >= 24 and body[0] in (130, 131, 132):
             section = result["mld"]
             kind = body[0]
@@ -479,6 +519,8 @@ def multicast_summary(packets: object) -> dict:
         section = result[name]
         section["by_type"] = {key: section["by_type"][key] for key in sorted(section["by_type"])}
         section["groups"] = {key: section["groups"][key] for key in sorted(section["groups"])}
+    if truncated_v3:
+        result["limitations"].append("Registros de relatório IGMPv3 truncados não foram totalmente lidos.")
     return result
 
 
@@ -615,11 +657,17 @@ def import_zeek_logs(
     seen_type: str | None = log_type
     lines = 0
     skipped = 0
+    more_records = False
     for raw_line in text.splitlines():
         lines += 1
         line = raw_line.rstrip("\r")
         if not line:
             continue
+        if len(records) >= max_records:
+            if line.startswith("#") or not fields:
+                continue
+            more_records = True
+            break
         if line.startswith("#"):
             if line.startswith("#fields"):
                 fields = [part.strip() for part in line.split("\t")[1:]]
@@ -630,8 +678,6 @@ def import_zeek_logs(
         if not fields:
             skipped += 1
             continue
-        if len(records) >= max_records:
-            break
         values = line.split("\t")
         entry: dict[str, str] = {}
         for index, field in enumerate(fields):
@@ -671,7 +717,7 @@ def import_zeek_logs(
         "records": records,
         "total_lines": lines,
         "skipped": skipped,
-        "truncated": len(records) >= max_records,
+        "truncated": more_records,
         "limitations": [
             "Corpos de requisição/resposta não são lidos; apenas comprimentos declarados.",
             "Logs sem cabeçalho #fields são ignorados.",
@@ -718,9 +764,17 @@ def import_eve_json(source: object, max_records: int = MAX_RECORDS) -> dict:
     event_types: dict[str, int] = defaultdict(int)
     by_signature: dict[str, dict] = {}
     skipped = 0
+    more_records = False
     for line in text.splitlines():
-        if not line.strip() or len(events) >= max_records:
+        if not line.strip():
             continue
+        if len(events) >= max_records:
+            try:
+                extra = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            more_records = isinstance(extra, dict)
+            break
         try:
             obj = json.loads(line)
         except (ValueError, TypeError):
@@ -748,7 +802,11 @@ def import_eve_json(source: object, max_records: int = MAX_RECORDS) -> dict:
                     "flow_ids": [],
                 }
             group["count"] += 1
-            group["last_seen"] = event["timestamp"]
+            stamp = event["timestamp"]
+            if stamp and (not group["first_seen"] or stamp < group["first_seen"]):
+                group["first_seen"] = stamp
+            if stamp and (not group["last_seen"] or stamp > group["last_seen"]):
+                group["last_seen"] = stamp
             flow_id = event.get("flow_id")
             if flow_id is not None and flow_id not in group["flow_ids"]:
                 group["flow_ids"].append(flow_id)
@@ -759,7 +817,7 @@ def import_eve_json(source: object, max_records: int = MAX_RECORDS) -> dict:
         "alerts_by_signature": {key: by_signature[key] for key in sorted(by_signature)},
         "records": len(events),
         "skipped": skipped,
-        "truncated": len(events) >= max_records,
+        "truncated": more_records,
         "limitations": [
             "Linhas inválidas são contadas em skipped; campos longos são truncados.",
             "Nenhum payload de alerta é preservado.",
@@ -777,6 +835,8 @@ def correlate_eve(events: object) -> dict:
         raise ValidationError("events deve ser um iterável de registros EVE")
     grouped: dict[str, list[dict]] = defaultdict(list)
     for index, event in enumerate(events):
+        if index >= MAX_RECORDS:
+            raise ValidationError(f"eventos excedem {MAX_RECORDS} registros")
         if not isinstance(event, dict):
             raise ValidationError(f"evento {index} não é um objeto")
         flow_id = event.get("flow_id")
@@ -1247,6 +1307,9 @@ def _normalize_flows(flows: object) -> list[dict]:
                 row["protocol"] = "UDP"
         if len(rows) >= MAX_RECORDS:
             break
+        for column in _EXPORT_COLUMNS:
+            if isinstance(row[column], str):
+                row[column] = _clip(row[column])
         rows.append(row)
     return rows
 
@@ -1470,8 +1533,17 @@ def provenance_hashes(capture: object, derived: object = None) -> dict:
             data = bytes(value)
         elif isinstance(value, (str, Path)):
             path = Path(value)
-            if path.is_file() and path.stat().st_size <= MAX_INPUT_BYTES:
-                data = path.read_bytes()
+            try:
+                is_file = path.is_file()
+            except OSError:
+                is_file = False
+            if is_file:
+                if path.stat().st_size > MAX_INPUT_BYTES:
+                    raise ValidationError(f"derivado {name} excede o limite de tamanho")
+                try:
+                    data = path.read_bytes()
+                except OSError as exc:
+                    raise ValidationError(f"derivado {name} não pôde ser lido") from exc
             elif isinstance(value, Path):
                 raise ValidationError(f"arquivo derivado não encontrado: {name}")
             else:
