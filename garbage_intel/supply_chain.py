@@ -1852,6 +1852,7 @@ _LICENSE_FILENAME_RE = re.compile(
     r"^(LICENSE|LICENCE|COPYING|NOTICE|PATENTS|LEGAL|AUTHORS|THIRD[-_ ]?PARTY)", re.I
 )
 
+# G-0683/G-0684: hosts públicos conhecidos; todo o resto é tratado como privado.
 KNOWN_PUBLIC_REGISTRIES = frozenset({
     "registry.npmjs.org", "registry.yarnpkg.com", "npmjs.org", "pypi.org",
     "files.pythonhosted.org", "crates.io", "static.crates.io", "proxy.golang.org",
@@ -2052,6 +2053,7 @@ def _read_text(path: Path, label: str) -> str:
 
 @dataclass(frozen=True)
 class WorkflowFile(_Record__w3_14b):
+    """G-0676: arquivo de workflow catalogado, com digest e contagens."""
     path: str
     sha256: str
     lines: int
@@ -2061,16 +2063,19 @@ class WorkflowFile(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class WorkflowRevision(_Record__w3_14b):
+    """G-0676: revisão de repositório com seus arquivos de workflow."""
     name: str
     workflows: tuple[WorkflowFile, ...]
 
 @dataclass(frozen=True)
 class WorkflowRepo(_Record__w3_14b):
+    """G-0676: repositório agrupado por revisões de workflow."""
     name: str
     revisions: tuple[WorkflowRevision, ...]
 
 @dataclass(frozen=True)
 class WorkflowCatalog(_Record__w3_14b):
+    """G-0676: catálogo determinístico de workflows exportados."""
     repositories: tuple[WorkflowRepo, ...]
 
 def _job_names(text: str) -> tuple[str, ...]:
@@ -2104,6 +2109,7 @@ def _iter_uses(text: str) -> Iterator[tuple[int, str]]:
 
 @dataclass(frozen=True)
 class ActionRef(_Record__w3_14b):
+    """G-0678: referência ``uses:`` classificada como pinned/mutável/local."""
     action: str
     ref: str
     kind: str
@@ -2112,7 +2118,7 @@ class ActionRef(_Record__w3_14b):
     mutable: bool
 
 def list_action_refs(text: Any, path: str = "") -> tuple[ActionRef, ...]:
-    """Lista referências ``uses:`` com classificação local/pinned/mutável."""
+    """G-0678: lista referências ``uses:`` com classificação local/pinned/mutável."""
     body = _as_text(text, "workflow")
     refs: list[ActionRef] = []
     for number, value in _iter_uses(body):
@@ -2140,6 +2146,7 @@ def find_mutable_action_refs(text: Any, path: str = "") -> tuple[ActionRef, ...]
 
 @dataclass(frozen=True)
 class PermissionEntry(_Record__w3_14b):
+    """G-0677: um escopo de ``permissions:`` e seu nível declarado."""
     scope: str
     level: str
     owner: str
@@ -2148,6 +2155,7 @@ class PermissionEntry(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class PermissionReport(_Record__w3_14b):
+    """G-0677: entradas de permissão, escopos com escrita e resumo."""
     entries: tuple[PermissionEntry, ...]
     write_scopes: tuple[str, ...]
     summary: dict[str, int]
@@ -2225,6 +2233,7 @@ def analyze_workflow_permissions(text: Any) -> PermissionReport:
 
 @dataclass(frozen=True)
 class ShaComparison(_Record__w3_14b):
+    """G-0679: resultado da comparação de dois SHAs fornecidos."""
     action: str
     pinned: str
     declared: str
@@ -2326,6 +2335,7 @@ def catalog_ci_workflows(exported: Any) -> WorkflowCatalog:
 
 @dataclass(frozen=True)
 class Dependency(_Record__w3_14b):
+    """G-0680: dependência normalizada de um manifest fornecido."""
     name: str
     version: str
     ecosystem: str
@@ -2605,6 +2615,7 @@ def _detect_manifest(path: str) -> str:
 
 @dataclass(frozen=True)
 class ManifestFile(_Record__w3_14b):
+    """G-0680: manifest lido, com formato detectado pelo nome do arquivo."""
     path: str
     format: str
     dependency_count: int
@@ -2612,6 +2623,7 @@ class ManifestFile(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class ManifestImport(_Record__w3_14b):
+    """G-0680: dependências e arquivos de manifest importados."""
     files: tuple[ManifestFile, ...]
     dependencies: tuple[Dependency, ...]
 
@@ -2655,6 +2667,7 @@ def _lock_versions(text: str, hint: str | None = None) -> dict[tuple[str, str], 
 
 @dataclass(frozen=True)
 class DependencyChange(_Record__w3_14b):
+    """G-0681: mudança de versão de dependência entre lockfiles."""
     name: str
     ecosystem: str
     before: str
@@ -2662,6 +2675,7 @@ class DependencyChange(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class LockfileDiff(_Record__w3_14b):
+    """G-0681: adições, remoções, atualizações e inalteradas."""
     added: tuple[Dependency, ...]
     removed: tuple[Dependency, ...]
     updated: tuple[DependencyChange, ...]
@@ -2714,6 +2728,7 @@ def _dependency_urls(dep: Dependency) -> list[str]:
 
 @dataclass(frozen=True)
 class GitDependencyFinding(_Record__w3_14b):
+    """G-0682: dependência Git sem revisão imutável declarada."""
     name: str
     ecosystem: str
     source: str
@@ -2761,6 +2776,7 @@ def _registry_host(value: str) -> str:
 
 @dataclass(frozen=True)
 class RegistryEntry(_Record__w3_14b):
+    """G-0683: host de registro com pacotes e ecossistemas observados."""
     host: str
     known: bool
     ecosystems: tuple[str, ...]
@@ -2769,6 +2785,7 @@ class RegistryEntry(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class RegistryInventory(_Record__w3_14b):
+    """G-0683: inventário de hosts de registro declarados."""
     entries: tuple[RegistryEntry, ...]
 
 def inventory_package_registries(dependencies: Iterable[Any]) -> RegistryInventory:
@@ -2795,6 +2812,7 @@ def inventory_package_registries(dependencies: Iterable[Any]) -> RegistryInvento
 
 @dataclass(frozen=True)
 class RegistryFinding(_Record__w3_14b):
+    """G-0684: registro privado/desconhecido sem origem documentada."""
     host: str
     reason: str
     components: tuple[str, ...]
@@ -2851,6 +2869,7 @@ def _metadata_value(value: Any) -> Any:
 
 @dataclass(frozen=True)
 class MetadataDifference(_Record__w3_14b):
+    """G-0685: divergência de campo entre metadados fornecidos."""
     field: str
     published: Any
     repository: Any
@@ -2859,6 +2878,7 @@ class MetadataDifference(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class MetadataComparison(_Record__w3_14b):
+    """G-0685: campo a campo, consistência e campos não comparados."""
     differences: tuple[MetadataDifference, ...]
     consistent: bool
     uncompared: tuple[str, ...]
@@ -2893,6 +2913,7 @@ def compare_package_metadata(published: Any, repository: Any) -> MetadataCompari
 
 @dataclass(frozen=True)
 class LicenseNotice(_Record__w3_14b):
+    """G-0686: aviso de licença reconhecido por nome e conteúdo."""
     path: str
     kind: str
     spdx_ids: tuple[str, ...]
@@ -3067,6 +3088,7 @@ def annotate_component_origins(
 
 @dataclass(frozen=True)
 class OriginFinding(_Record__w3_14b):
+    """G-0689: componente sem origem verificável e os motivos."""
     name: str
     version: str
     origin: str
@@ -3074,6 +3096,7 @@ class OriginFinding(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class OriginReport(_Record__w3_14b):
+    """G-0689: resumo de componentes com origem verificável."""
     total: int
     verifiable_count: int
     findings: tuple[OriginFinding, ...]
@@ -3112,6 +3135,7 @@ def report_components_without_verifiable_origin(components: Iterable[Any]) -> Or
 
 @dataclass(frozen=True)
 class BomComponent(_Record__w3_14b):
+    """G-0690/G-0691: componente comum de HBOM e SaaSBOM."""
     kind: str
     name: str
     version: str
@@ -3120,6 +3144,7 @@ class BomComponent(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class BomDocument(_Record__w3_14b):
+    """G-0690/G-0691: HBOM ou SaaSBOM simplificado e local."""
     kind: str
     name: str
     components: tuple[BomComponent, ...]
@@ -3168,6 +3193,7 @@ def import_service_inventory(data: Any) -> BomDocument:
 
 @dataclass(frozen=True)
 class CryptoAsset(_Record__w3_14b):
+    """G-0692: ativo cripto categorizado a partir de CBOM declarado."""
     name: str
     category: str
     algorithm: str
@@ -3217,6 +3243,7 @@ def catalog_crypto_bom(data: Any) -> "CryptoCatalog":
 
 @dataclass(frozen=True)
 class CryptoCatalog(_Record__w3_14b):
+    """G-0692: algoritmos, bibliotecas, protocolos e resumo do CBOM."""
     algorithms: tuple[CryptoAsset, ...]
     libraries: tuple[CryptoAsset, ...]
     protocols: tuple[CryptoAsset, ...]
@@ -3225,6 +3252,7 @@ class CryptoCatalog(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class MlModel(_Record__w3_14b):
+    """G-0693: modelo de ML com metadados de treinamento declarados."""
     name: str
     version: str
     framework: str
@@ -3236,6 +3264,7 @@ class MlModel(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class MlDataset(_Record__w3_14b):
+    """G-0693: dataset de ML declarado no ML-BOM."""
     name: str
     version: str
     source: str
@@ -3243,6 +3272,7 @@ class MlDataset(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class MlBom(_Record__w3_14b):
+    """G-0693: modelos e datasets do ML-BOM fornecido."""
     models: tuple[MlModel, ...]
     datasets: tuple[MlDataset, ...]
     extra: dict[str, Any] = field(default_factory=dict)
@@ -3309,6 +3339,7 @@ def _component_identity(component: Component) -> str:
 
 @dataclass(frozen=True)
 class ComponentChange__w3_14b(_Record__w3_14b):
+    """G-0694: mudança de versão entre BOM de build e de release."""
     name: str
     before_version: str
     after_version: str
@@ -3316,6 +3347,7 @@ class ComponentChange__w3_14b(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class BomComparison(_Record__w3_14b):
+    """G-0694: adicionados, removidos, alterados e comuns entre BOMs."""
     added: tuple[Component, ...]
     removed: tuple[Component, ...]
     changed: tuple[ComponentChange__w3_14b, ...]
@@ -3347,6 +3379,7 @@ def compare_boms(release: Any, build: Any) -> BomComparison:
 
 @dataclass(frozen=True)
 class SignatureCheck(_Record__w3_14b):
+    """G-0695: conformidade declarada de assinatura com a política."""
     name: str
     compliant: bool
     reasons: tuple[str, ...]
@@ -3354,6 +3387,7 @@ class SignatureCheck(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class SignaturePolicyReport(_Record__w3_14b):
+    """G-0695: resultado da política de assinatura por artefato."""
     results: tuple[SignatureCheck, ...]
     compliant: bool
     checked_count: int
@@ -3403,6 +3437,7 @@ def check_signature_policy(artifacts: Any, policy: Any) -> SignaturePolicyReport
     return SignaturePolicyReport(tuple(results),
                                  all(item.compliant for item in results), len(results))
 
+# G-0696: campos de transparência avaliados, sem alegação de segurança.
 TRANSPARENCY_FIELDS = ("builder", "source_uri", "subject_digest", "materials", "parameters")
 
 TRANSPARENCY_CLAIM = (
@@ -3411,6 +3446,7 @@ TRANSPARENCY_CLAIM = (
 
 @dataclass(frozen=True)
 class TransparencyAssessment(_Record__w3_14b):
+    """G-0696: transparência declarada, sem afirmar segurança do build."""
     present: tuple[str, ...]
     missing: tuple[str, ...]
     transparent: bool
@@ -3481,6 +3517,7 @@ def filter_sbom_by_scope(document: Any, scope: str) -> SbomDocument:
 
 @dataclass(frozen=True)
 class IndexEntry(_Record__w3_14b):
+    """G-0698: componente indexado e projetos que o reutilizam."""
     key: str
     name: str
     version: str
@@ -3490,6 +3527,7 @@ class IndexEntry(_Record__w3_14b):
 
 @dataclass(frozen=True)
 class ComponentIndex(_Record__w3_14b):
+    """G-0698: índice local de componentes reutilizados."""
     entries: tuple[IndexEntry, ...]
 
 def build_component_index(projects: Mapping[Any, Any], *,
@@ -3517,6 +3555,7 @@ def build_component_index(projects: Mapping[Any, Any], *,
 
 @dataclass(frozen=True)
 class SbomTextDiff(_Record__w3_14b):
+    """G-0699: diff textual legível entre dois SBOMs."""
     text: str
     summary: dict[str, int]
     comparison: BomComparison
