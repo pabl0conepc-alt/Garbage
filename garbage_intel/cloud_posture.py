@@ -4502,6 +4502,8 @@ def find_orphan_resources(
                    "orphans": len(orphans), "unreferenced": len(unreferenced),
                    "dangling_references": sum(len(item["missing"]) for item in orphans)},
         "problems": problems,
+        "note": "Both lists are review hints from this export only: a missing reference "
+                "may mean an incomplete export and an unreferenced resource is not proven orphaned.",
     }
 
 
@@ -4572,7 +4574,9 @@ def build_evidence_package(
         else:
             problems.append(f"evidence file not found: {text}")
 
-    used: set[str] = set()
+    # The manifest itself is always written to "manifest.json"; reserve that
+    # name so an evidence file with the same name cannot be overwritten by it.
+    used: set[str] = {"manifest.json"}
     manifest_files: list[dict[str, Any]] = []
     for path, origin in files:
         data = path.read_bytes()
@@ -4653,6 +4657,9 @@ def map_cis_controls(findings: Any, *, profile: str = "auto") -> dict[str, Any]:
         candidates = [rule for rule in _CIS_RULES
                       if (profile_key == "auto" or rule["provider"] == profile_key
                           or (profile_key in _CIS_PROFILE_NAMES and rule["provider"] == "generic"))]
+        # Provider-specific benchmarks are the most precise suggestion; list
+        # them before generic CIS Controls, which remain in the result.
+        candidates.sort(key=lambda rule: rule["provider"] == "generic")
         controls: list[dict[str, Any]] = []
         matched_terms: list[str] = []
         for rule in candidates:
@@ -4661,11 +4668,10 @@ def map_cis_controls(findings: Any, *, profile: str = "auto") -> dict[str, Any]:
                 continue
             if rule["provider"] != "generic" and rule["provider"] != provider and provider != _UNKNOWN:
                 continue
-            benchmark = profile_key if profile_key in _CIS_PROFILE_NAMES else provider
-            if benchmark not in _CIS_PROFILE_NAMES:
-                benchmark = "generic"
             controls.append({
-                "benchmark": _CIS_PROFILE_NAMES[benchmark],
+                # The benchmark belongs to the rule's catalogue, not to the
+                # requested profile: generic CIS Controls keep CIS Controls v8.
+                "benchmark": _CIS_PROFILE_NAMES[rule["provider"]],
                 "control": rule["control"], "title": rule["title"],
                 "matched_by": terms,
             })
@@ -4682,7 +4688,8 @@ def map_cis_controls(findings: Any, *, profile: str = "auto") -> dict[str, Any]:
         "counts": {"findings": len(mapped), "mapped": sum(1 for item in mapped if not item["unmapped"]),
                    "unmapped": sum(1 for item in mapped if item["unmapped"])},
         "problems": problems,
-        "note": "Heuristic suggestions only; confirm each control against the benchmark version before use.",
+        "note": "Heuristic suggestions only, not a claim of full coverage and not confirmation "
+                "that a control is violated; confirm each control against the benchmark version before use.",
     }
 
 
@@ -5233,7 +5240,7 @@ def query_audit_trail(
         "start": start_at.isoformat() if start_at else None,
         "end": end_at.isoformat() if end_at else None,
         "operation": op_pattern, "operation_types": sorted(types),
-        "service": service_label, "account": account_label,
+        "service": service_label, "account": account_label, "limit": max_results,
     }
     return {
         "filters": filters, "events": selected, "truncated": truncated,
@@ -5325,6 +5332,7 @@ def run_demo() -> dict[str, Any]:
         "network_used": False,
         "gcp_audit_log_coverage": gcp_audit_log_coverage(data["gcp_iam_policy"],
                                                         expected_services=["iam.googleapis.com"]),
+        "oci_audit_loaded": len(load_oci_audit(events)),
         "oci_audit_groups": summarize_compartments(group_by_compartment(events)),
         "oci_policies": analyze_oci_policy(data["oci_policies"]),
         "region_catalogue": catalog_resources_by_region(inventory),
