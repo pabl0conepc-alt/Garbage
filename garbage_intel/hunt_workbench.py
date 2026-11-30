@@ -371,7 +371,7 @@ def export_hunt_records(
         hidden += count
         if len(cleaned) > MAX_RECORDS:
             raise WorkbenchError(f"too many records (limit {MAX_RECORDS})")
-    return {
+    result = {
         "version": VERSION,
         "title": _text(title, "title", limit=MAX_NAME),
         "records": cleaned,
@@ -380,6 +380,15 @@ def export_hunt_records(
         "note": _text(note, "note"),
         "raw_payload_filtered": True,
     }
+    # The documented 1 MiB cap applies to every serialized result, not only to
+    # parser/replay output. Without this check a single large non-identifier
+    # field produced an export nobody could read back under the same limit.
+    size = len(
+        json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+    if size > MAX_RESULT_BYTES:
+        raise WorkbenchError(f"export exceeds {MAX_RESULT_BYTES} bytes")
+    return result
 
 
 @dataclass(frozen=True)
@@ -451,6 +460,8 @@ def aggregate_export(
         for key, count in sorted(counts.items())
         if count >= min_count
     )
+    if len(rows) > MAX_ROWS:
+        raise WorkbenchError(f"too many aggregate rows (limit {MAX_ROWS})")
     return AggregateExport(keys, rows, total, hidden)
 
 
@@ -845,8 +856,26 @@ class VersionedQuery:
             raise WorkbenchError("invalid query history JSON") from exc
         if not isinstance(payload, dict) or payload.get("version") != VERSION:
             raise WorkbenchError("unsupported query history version")
-        versions = [QueryVersion(**item) for item in payload.get("versions", [])]
-        return cls(payload.get("query_id"), versions)
+        raw_versions = payload.get("versions")
+        if not isinstance(raw_versions, list):
+            raise WorkbenchError("query history versions must be a list")
+        versions: list[QueryVersion] = []
+        for index, item in enumerate(raw_versions, 1):
+            if not isinstance(item, dict):
+                raise WorkbenchError(f"version[{index}] must be an object")
+            if item.get("version") != index:
+                raise WorkbenchError("version history must be contiguous")
+            try:
+                version = QueryVersion(**item)
+            except (TypeError, ValueError) as exc:
+                raise WorkbenchError(f"invalid version[{index}]: {exc}") from exc
+            if version.digest != _digest(version.statement):
+                raise WorkbenchError(f"version[{index}] digest does not match its statement")
+            versions.append(version)
+        try:
+            return cls(payload.get("query_id"), versions)
+        except (TypeError, ValueError) as exc:
+            raise WorkbenchError(f"invalid query history: {exc}") from exc
 
 
 def new_versioned_query(query_id: str) -> VersionedQuery:
@@ -864,7 +893,9 @@ def add_query_version(
     """G-0945: append one immutable version; earlier versions stay readable.
 
     ``fixture_digest`` pins the bytes this version is expected to replay on.
-    When omitted, the first replay adopts the digest it actually saw.
+    When omitted, the first replay adopts the digest it actually saw and
+    writes it back into the stored version, so later replays keep the same
+    expectation.
     """
     if not isinstance(store, VersionedQuery):
         raise TypeError("store must be a VersionedQuery")
@@ -979,6 +1010,16 @@ def replay_on_fixture(
         if expected_digest is not None
         else (recorded.fixture_digest or fixture.sha256)
     )
+    if expected_digest is None and not recorded.fixture_digest:
+        # The version object is immutable, but the store is not: pin the bytes
+        # actually seen on the first replay so a later, different fixture can
+        # never be accepted by recalculating the expectation from itself.
+        pinned = QueryVersion(
+            recorded.query_id, recorded.version, recorded.statement,
+            recorded.digest, recorded.note, recorded.created_at, fixture.sha256,
+        )
+        store.versions[recorded.version - 1] = pinned
+        recorded = pinned
     replay_id = hashlib.sha256(
         f"{recorded.digest}|{fixture.sha256}|{recorded.version}".encode("utf-8")
     ).hexdigest()[:24]
@@ -1232,7 +1273,21 @@ class HuntIndex:
             raise WorkbenchError("invalid hunt index JSON") from exc
         if not isinstance(payload, dict) or payload.get("version") != VERSION:
             raise WorkbenchError("unsupported hunt index version")
-        return cls([IndexEntry(**item) for item in payload.get("entries", [])])
+        raw_entries = payload.get("entries")
+        if not isinstance(raw_entries, list):
+            raise WorkbenchError("hunt index entries must be a list")
+        entries: list[IndexEntry] = []
+        for index, item in enumerate(raw_entries):
+            if not isinstance(item, dict):
+                raise WorkbenchError(f"entry[{index}] must be an object")
+            try:
+                entries.append(IndexEntry(**item))
+            except (TypeError, ValueError) as exc:
+                raise WorkbenchError(f"invalid entry[{index}]: {exc}") from exc
+        try:
+            return cls(entries)
+        except (TypeError, ValueError) as exc:
+            raise WorkbenchError(f"invalid hunt index: {exc}") from exc
 
 
 def add_index_entry(
