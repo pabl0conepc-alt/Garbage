@@ -170,6 +170,8 @@ def parse_smb2(payload: object) -> dict[str, Any] | None:
     numeric ``command_code``/``status_code`` (also exposed as
     ``command_id``/``status_id``).  ``body_size`` only reports how many
     bytes follow the header; their content is never read.
+
+    Catalogue item G-0551 (area 12).
     """
     data = _as_bytes(payload)
     if data is None:
@@ -277,6 +279,8 @@ def group_sessions(messages: object) -> list[dict[str, Any]]:
     Groups are ordered by session and tree ID; messages keep their input
     order.  Packets that are not SMB2 headers are ignored.  Each group has
     ``session_id``, ``tree_id``, ``message_count`` and ``messages``.
+
+    Catalogue item G-0552 (area 12).
     """
     groups: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for parsed in _iter_messages(messages):
@@ -299,6 +303,8 @@ def operation_counts(messages: object) -> dict[str, dict[str, int]]:
     Both keys are symbolic labels (numeric values are accepted on input).
     Command and status keys are sorted for reproducible reports.  Packets
     that are not SMB2 headers are ignored.
+
+    Catalogue item G-0553 (area 12).
     """
     counts: dict[str, dict[str, int]] = {}
     for parsed in _iter_messages(messages):
