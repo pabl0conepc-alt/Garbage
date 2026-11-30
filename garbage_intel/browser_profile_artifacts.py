@@ -212,6 +212,13 @@ _SECRET_KEYS = {
     "cert",
     "ca",
 }
+# The parser normalises separators away, so compare against a pre-canonicalised
+# set. Otherwise underscored entries such as ``auth_user_pass`` can never match
+# a directive written as ``auth-user-pass`` and its value would be published.
+_SECRET_DIRECTIVES = {
+    key.replace("_", "").replace("-", "").replace(" ", "").casefold()
+    for key in _SECRET_KEYS | _SECRET_BLOCKS
+}
 _DIAGNOSTIC_FIELD_RE = re.compile(
     r"(?im)^\s*(version|browser version|application version|build id|build_id|"
     r"revision|os type|os_type|update channel|update_channel)\s*[:=]\s*(.+?)\s*$"
@@ -356,14 +363,30 @@ def _safe_error(error: BaseException) -> str:
 
 
 def _origin(value: Any) -> str:
-    """Reduce a URL to scheme://netloc; path, query and values are discarded."""
+    """Reduce a URL to scheme://host[:port], discarding userinfo and everything else.
+
+    ``netloc`` may carry ``user:password@`` credentials; they must never reach
+    an inventory. Only the scheme, host and explicit port of a well-formed URL
+    are kept.
+    """
     if value is None:
         return ""
-    text = str(value)
-    parts = urlsplit(text)
+    parts = urlsplit(str(value))
     if not parts.scheme or not parts.netloc:
         return ""
-    return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+    try:
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    if ":" in host:  # IPv6 literal
+        host = f"[{host}]"
+    origin = f"{parts.scheme.lower()}://{host.lower()}"
+    if port is not None:
+        origin += f":{port}"
+    return origin
 
 
 def _session_role(name: str) -> str:
@@ -902,7 +925,15 @@ def import_browser_diagnostics(*paths: str | Path) -> list[dict[str, Any]]:
             for match in _DIAGNOSTIC_FIELD_RE.finditer(text):
                 key = _normalise_field(match.group(1))
                 value = _redact(match.group(2))
-                if "@" not in value and len(value) <= 120:
+                # Keep the same whitelist discipline as the JSON branch: a
+                # path, an account or an oversized blob is not a version/build
+                # value and must not be published even under a whitelisted key.
+                if (
+                    "@" not in value
+                    and "/" not in value
+                    and "\\" not in value
+                    and len(value) <= 120
+                ):
                     report["fields"].setdefault(key, value)
         reports.append(report)
     return reports
@@ -1594,7 +1625,7 @@ def vpn_config_profile(path: str | Path) -> dict[str, Any]:
             key = _normalise_field(raw_key)
             value = raw_value.strip().strip('"')
             compact = key.replace(" ", "")
-            if compact in _SECRET_KEYS or key in _SECRET_KEYS:
+            if compact in _SECRET_DIRECTIVES:
                 redact(raw_key)
                 continue
             if kind == "wireguard":
@@ -1628,7 +1659,7 @@ def vpn_config_profile(path: str | Path) -> dict[str, Any]:
         key = _normalise_field(parts[0])
         compact = key.replace(" ", "")
         value = " ".join(parts[1:])
-        if compact in _SECRET_KEYS or key in _SECRET_KEYS:
+        if compact in _SECRET_DIRECTIVES:
             redact(parts[0])
             continue
         if key == "remote" and len(parts) >= 2:
