@@ -1456,7 +1456,7 @@ def classify_access(index: Any, encrypted_paths: Iterable[str] = ()) -> dict[str
     }
 
 
-def coverage_report(results: Any) -> dict[str, Any]:
+def backup_coverage_report(results: Any) -> dict[str, Any]:
     """G-0340: coverage by artifact type and level of access obtained."""
     if isinstance(results, Mapping):
         pairs = [(str(name), value) for name, value in sorted(results.items())]
@@ -1501,6 +1501,7 @@ def coverage_report(results: Any) -> dict[str, Any]:
         "artifact_types": len(rows),
         "read_only": True,
     }
+coverage_report = backup_coverage_report  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 
 # ---------------------------------------------------------------------------

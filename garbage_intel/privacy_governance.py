@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from .data_governance import detect_category
 from .errors import ConflictError, PayloadTooLargeError, ValidationError
 from .redaction import sanitize_log
 
@@ -271,7 +272,56 @@ FIELD_AUDIENCES: dict[str, str] = {
     "classificacao": "none",
     "sensitivity": "none",
 }
-PERSONAL_ENTITY_TYPES = frozenset({"person", "username", "profile"})
+# G-1042: contact/document entities are people too.  Their records fail closed
+# even when the caller labels them with a generic ``type`` and the field names
+# (``value``/``identifier``) are in the public policy.
+#
+# ``_share`` compares entity types after ``_field_key`` normalisation (lower
+# case, separators -> ``_``).  Keep the policy in the same namespace: every
+# alias is normalised here, so ``mobile-phone`` -> ``mobile_phone`` and
+# ``full name`` -> ``full_name`` are covered together with the compact spellings.
+# This is a local lookup only: no data is resolved or sent anywhere.
+_CONTACT_ENTITY_ALIASES = (
+    # e-mail
+    "email", "e-mail", "e mail", "e_mail", "email address", "e-mail address",
+    "email_address", "mail", "correo", "correio",
+    # telefonia
+    "phone", "telephone", "telefone", "celular", "cel", "cell", "cellphone",
+    "mobile", "mobile phone", "mobile-phone", "mobile_phone", "phone number",
+    "phone_number", "numero de telefone", "numero_telefone", "fone",
+    # documentos de identificacao
+    "cpf", "cnpj", "rg", "passport", "passport number", "document",
+    "documento", "document number", "document_number", "id number",
+    "id_number", "ssn", "nis",
+    # contato / identidade pessoal
+    "contact", "contato", "person", "person name", "person_name", "fullname",
+    "full name", "nome completo", "nome_completo", "name", "nome",
+    "first name", "last name", "given name", "family name", "surname",
+    "sobrenome", "username", "usuario", "profile", "perfil", "address",
+    "endereco", "birthdate", "data de nascimento", "data_nascimento",
+)
+CONTACT_ENTITY_TYPES = frozenset(
+    key for key in (_field_key(item) for item in _CONTACT_ENTITY_ALIASES) if key
+)
+_PERSONAL_ENTITY_ALIASES = ("person", "username", "profile")
+PERSONAL_ENTITY_TYPES = frozenset(
+    _field_key(item) for item in _PERSONAL_ENTITY_ALIASES
+) | CONTACT_ENTITY_TYPES
+
+# Categories that must never be copied into a shared package.  Detection is a
+# local shape/field-name heuristic (data_governance.detect_category): no lookup,
+# no resolution and no external service is involved.
+_PERSONAL_CATEGORIES = frozenset({
+    "email", "phone", "document", "account-identifier", "person-name",
+})
+
+
+def _personal_content(key: str, value: object) -> bool:
+    """Whether a leaf looks like a person's contact/identity data (G-1042)."""
+    if not isinstance(value, str):
+        return False
+    detected = detect_category(key, value)
+    return bool(detected and detected[1] and detected[0] in _PERSONAL_CATEGORIES)
 
 
 def _audience(value: object) -> str:
@@ -329,6 +379,9 @@ def _share(
                 continue
             if AUDIENCES.index(audience) > AUDIENCES.index(policy.get(key, "none")):
                 dropped.append(f"{path}{key}:audience")
+                continue
+            if _personal_content(key, value[raw_key]):
+                dropped.append(f"{path}{key}:personal-content")
                 continue
             child = _share(value[raw_key], audience, policy, depth + 1, f"{path}{key}.", dropped)
             if child is not None:

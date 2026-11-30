@@ -52,7 +52,7 @@ MAX_WINDOWS = 1000
 MAX_GROUPS = 1000
 MAX_REPORTS = 1000
 
-Predicate = Callable[["HuntEvent"], bool]
+Predicate = Callable[["TimelineEvent"], bool]
 
 
 def _text(value: Any, label: str, *, limit: int = MAX_TEXT, required: bool = True) -> str:
@@ -155,6 +155,24 @@ def _parse_datetime(text: str) -> datetime:
     raise ValueError(f"unsupported timestamp: {text!r}")
 
 
+def _numeric_precision(value: int | float) -> str:
+    """Precision of a numeric epoch, independent of ``repr`` formatting.
+
+    ``repr(1700000000)`` ends in digits while ``repr(1700000000.0)`` ends in
+    ``.0``; deriving precision from those strings made the float look like a
+    millisecond timestamp.  Only meaningful fractional digits count.
+    """
+    if isinstance(value, int):
+        return "second"
+    text = repr(value)
+    if "." not in text or "e" in text.lower():
+        return "second"
+    fraction = text.split(".", 1)[1].rstrip("0")
+    if not fraction:
+        return "second"
+    return _derive_precision("0." + fraction)
+
+
 def _derive_precision(text: str) -> str:
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
         return "day"
@@ -169,7 +187,7 @@ def _derive_precision(text: str) -> str:
 
 
 @dataclass(frozen=True)
-class HuntEvent:
+class TimelineEvent:
     """One local event. ``timestamp`` is preserved exactly as supplied."""
 
     event_id: str
@@ -209,18 +227,18 @@ def event(
     precision: str = "",
     timezone: str = "",
     **fields: Any,
-) -> HuntEvent:
-    """Build a :class:`HuntEvent`; extra keyword arguments become flat fields."""
-    return HuntEvent(event_id, source, timestamp, precision=precision, timezone=timezone, fields=fields)
+) -> TimelineEvent:
+    """Build a :class:`TimelineEvent`; extra keyword arguments become flat fields."""
+    return TimelineEvent(event_id, source, timestamp, precision=precision, timezone=timezone, fields=fields)
 
 
-def coerce_events(values: Iterable[Any]) -> list[HuntEvent]:
-    """Accept ``HuntEvent`` instances or plain dicts with the same keys."""
+def coerce_events(values: Iterable[Any]) -> list[TimelineEvent]:
+    """Accept ``TimelineEvent`` instances or plain dicts with the same keys."""
     if not isinstance(values, Iterable):
         raise TypeError("events must be an iterable")
-    result: list[HuntEvent] = []
+    result: list[TimelineEvent] = []
     for item in values:
-        if isinstance(item, HuntEvent):
+        if isinstance(item, TimelineEvent):
             result.append(item)
         elif isinstance(item, dict):
             rest = dict(item)
@@ -236,7 +254,7 @@ def coerce_events(values: Iterable[Any]) -> list[HuntEvent]:
                 )
             )
         else:
-            raise TypeError("event entries must be HuntEvent instances or dicts")
+            raise TypeError("event entries must be TimelineEvent instances or dicts")
         if len(result) > MAX_EVENTS:
             raise ValueError(f"dataset exceeds {MAX_EVENTS} events")
     return result
@@ -274,7 +292,7 @@ def parse_timestamp(
         raise TypeError("timestamp must be a string or a number")
     if isinstance(value, (int, float)):
         epoch = float(value)
-        chosen = chosen or _derive_precision(repr(value))
+        chosen = chosen or _numeric_precision(value)
         try:
             moment = datetime.fromtimestamp(epoch, tz=dt_timezone.utc)
         except (OverflowError, OSError, ValueError) as exc:
@@ -309,12 +327,12 @@ def parse_timestamp(
     )
 
 
-def parse_event(item: HuntEvent | dict[str, Any]) -> TimestampInfo:
+def parse_event(item: TimelineEvent | dict[str, Any]) -> TimestampInfo:
     """Parse the timestamp of one event or dict."""
     if isinstance(item, dict):
         item = coerce_events([item])[0]
-    if not isinstance(item, HuntEvent):
-        raise TypeError("expected a HuntEvent or a dict")
+    if not isinstance(item, TimelineEvent):
+        raise TypeError("expected a TimelineEvent or a dict")
     return parse_timestamp(item.timestamp, precision=item.precision, timezone=item.timezone)
 
 
@@ -334,12 +352,12 @@ def _display(moment: datetime, precision: str) -> str:
     return base + (fraction + "000" if precision == "ns" else fraction[:digits]) + "Z"
 
 
-def normalize_utc(item: HuntEvent | dict[str, Any]) -> dict[str, Any]:
+def normalize_utc(item: TimelineEvent | dict[str, Any]) -> dict[str, Any]:
     """G-0908: UTC value alongside the original value and timezone."""
     if isinstance(item, dict):
         item = coerce_events([item])[0]
-    if not isinstance(item, HuntEvent):
-        raise TypeError("expected a HuntEvent or a dict")
+    if not isinstance(item, TimelineEvent):
+        raise TypeError("expected a TimelineEvent or a dict")
     info = parse_timestamp(item.timestamp, precision=item.precision, timezone=item.timezone)
     return {
         "event_id": item.event_id,
@@ -354,12 +372,12 @@ def normalize_utc(item: HuntEvent | dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def uncertainty_interval(item: HuntEvent | dict[str, Any]) -> dict[str, Any]:
+def uncertainty_interval(item: TimelineEvent | dict[str, Any]) -> dict[str, Any]:
     """G-0911: half-open interval implied by the real timestamp precision."""
     if isinstance(item, dict):
         item = coerce_events([item])[0]
-    if not isinstance(item, HuntEvent):
-        raise TypeError("expected a HuntEvent or a dict")
+    if not isinstance(item, TimelineEvent):
+        raise TypeError("expected a TimelineEvent or a dict")
     info = parse_timestamp(item.timestamp, precision=item.precision, timezone=item.timezone)
     width = PRECISION_SECONDS[info.precision]
     end = _iso_epoch(info.epoch + width)
@@ -462,6 +480,17 @@ def render_timeline(events: Iterable[Any], *, layer: OffsetLayer | None = None) 
         info = parse_event(item)
         interval = uncertainty_interval(item)
         display_entry = corrected.get(item.event_id)
+        # The offset layer is display-only, but every display field must agree
+        # with it: showing an unshifted ``display`` next to a shifted
+        # ``display_utc`` made a single entry claim two different times.
+        display = _display(
+            datetime.fromtimestamp(info.epoch, tz=dt_timezone.utc), info.precision
+        )
+        interval_start, interval_end = interval["start"], interval["end"]
+        if display_entry is not None:
+            display = display_entry["display"]
+            interval_start = display_entry["interval_start"]
+            interval_end = display_entry["interval_end"]
         entry = {
             "event_id": item.event_id,
             "source": item.source,
@@ -469,11 +498,11 @@ def render_timeline(events: Iterable[Any], *, layer: OffsetLayer | None = None) 
             "original_timezone": info.original_timezone,
             "timezone_known": info.timezone_known,
             "utc": info.utc,
-            "display": _display(datetime.fromtimestamp(info.epoch, tz=dt_timezone.utc), info.precision),
+            "display": display,
             "precision": info.precision,
             "interval": {
-                "start": interval["start"],
-                "end": interval["end"],
+                "start": interval_start,
+                "end": interval_end,
                 "width_seconds": interval["width_seconds"],
             },
             "offset_applied": display_entry is not None,
@@ -575,7 +604,7 @@ def detect_clock_skew(
 ) -> dict[str, Any]:
     """G-0909: estimate relative clock offsets from operator-correlated pairs."""
     items = coerce_events(events)
-    by_id: dict[str, HuntEvent] = {}
+    by_id: dict[str, TimelineEvent] = {}
     for item in items:
         by_id.setdefault(item.event_id, item)
     limit = _int(min_pairs, "min_pairs", minimum=2)
@@ -677,10 +706,10 @@ def _field_value(fields: dict[str, Any], key: str) -> str | None:
 
 
 def _process_groups(
-    items: Sequence[HuntEvent],
+    items: Sequence[TimelineEvent],
     pid_key: str,
-) -> list[tuple[tuple[str, str, str, str], list[tuple[float, HuntEvent]]]]:
-    groups: dict[tuple[str, str, str, str], list[tuple[float, HuntEvent]]] = {}
+) -> list[tuple[tuple[str, str, str, str], list[tuple[float, TimelineEvent]]]]:
+    groups: dict[tuple[str, str, str, str], list[tuple[float, TimelineEvent]]] = {}
     for item in items:
         pid = _field_value(item.fields, pid_key)
         if pid is None:
@@ -704,7 +733,7 @@ def _instance_id(source: str, pid: str, index: int) -> str:
 def _instance_from_rows(
     source: str,
     pid: str,
-    rows: list[tuple[float, HuntEvent]],
+    rows: list[tuple[float, TimelineEvent]],
     index: int,
     parent_key: str = "parent_pid",
     reasons: tuple[str, ...] = (),
@@ -757,7 +786,7 @@ def split_process_instances(
     result: list[ProcessInstance] = []
     index = 0
     for (source, pid, _boot, _session), rows in _process_groups(items, pid_key):
-        chunks: list[tuple[list[tuple[float, HuntEvent]], list[str]]] = []
+        chunks: list[tuple[list[tuple[float, TimelineEvent]], list[str]]] = []
         for row in rows:
             item = row[1]
             parent_value = _field_value(item.fields, parent_key)
@@ -793,7 +822,7 @@ def split_process_instances(
     return result
 
 
-def _kind_of(item: HuntEvent) -> str | None:
+def _kind_of(item: TimelineEvent) -> str | None:
     kind = str(item.fields.get("kind") or item.fields.get("event_type") or "").strip().lower()
     if kind in ("network", "net", "connection", "flow"):
         return "network"
@@ -806,7 +835,7 @@ def _kind_of(item: HuntEvent) -> str | None:
     return None
 
 
-def _match_keys(item: HuntEvent) -> list[str]:
+def _match_keys(item: TimelineEvent) -> list[str]:
     fields = item.fields
     host = str(fields.get("host") or fields.get("hostname") or "")
     keys: list[str] = []
@@ -827,7 +856,7 @@ def correlate_network_process(
     tolerance = _number(tolerance_seconds, "tolerance_seconds", positive=True)
     limit = _int(max_groups, "max_groups", minimum=1)
     items = coerce_events(events)
-    by_id: dict[str, HuntEvent] = {}
+    by_id: dict[str, TimelineEvent] = {}
     epochs: dict[str, float] = {}
     kinds: dict[str, str] = {}
     for item in items:
@@ -959,7 +988,7 @@ def _window_epochs(window: Sequence[Any]) -> tuple[float, float]:
 
 
 def _classify_window(
-    events: Sequence[HuntEvent],
+    events: Sequence[TimelineEvent],
     coverage: SourceCoverage,
     window: Sequence[Any],
     predicate: Predicate,
@@ -1107,7 +1136,7 @@ def sliding_window_counts(
     if start_epoch > end_epoch:
         raise ValueError("start must not be after end")
 
-    queue: deque[tuple[float, HuntEvent]] = deque()
+    queue: deque[tuple[float, TimelineEvent]] = deque()
     per_source: Counter[str] = Counter()
     per_key: Counter[str] = Counter()
     right = 0
@@ -1252,7 +1281,7 @@ __all__ = [
     "VERSION",
     "PRECISION_SECONDS",
     "CONTEXT_FIELDS",
-    "HuntEvent",
+    "TimelineEvent",
     "TimestampInfo",
     "OffsetLayer",
     "ProcessInstance",

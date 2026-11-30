@@ -11,10 +11,10 @@ from garbage_intel import hunt_workbench as hw
 class HeatmapTests(unittest.TestCase):
     def events(self):
         return [
-            hw.HuntEvent("e1", "2026-01-05T09:30:00+00:00", "UTC"),
-            hw.HuntEvent("e2", "2026-01-05T11:30:00+00:00", "+02:00"),
-            hw.HuntEvent("e3", "2026-01-06T23:30:00+00:00", "-05:00"),
-            hw.HuntEvent("e4", "2026-01-06T23:45:00+00:00", "America/Sao_Paulo"),
+            hw.WorkbenchEvent("e1", "2026-01-05T09:30:00+00:00", "UTC"),
+            hw.WorkbenchEvent("e2", "2026-01-05T11:30:00+00:00", "+02:00"),
+            hw.WorkbenchEvent("e3", "2026-01-06T23:30:00+00:00", "-05:00"),
+            hw.WorkbenchEvent("e4", "2026-01-06T23:45:00+00:00", "America/Sao_Paulo"),
         ]
 
     def test_g0935_heatmap_uses_declared_local_time_and_keeps_zone_provenance(self):
@@ -34,17 +34,17 @@ class HeatmapTests(unittest.TestCase):
 
     def test_g0935_heatmap_rejects_naive_timestamps_and_unknown_zones(self):
         with self.assertRaises(hw.WorkbenchError):
-            hw.HuntEvent("e", "2026-01-05T09:30:00", "UTC")
+            hw.WorkbenchEvent("e", "2026-01-05T09:30:00", "UTC")
         with self.assertRaises(hw.WorkbenchError):
-            hw.HuntEvent("e", "2026-01-05T09:30:00Z", "Mars/Olympus")
+            hw.WorkbenchEvent("e", "2026-01-05T09:30:00Z", "Mars/Olympus")
         with self.assertRaises(hw.WorkbenchError):
             hw.build_heatmap([{"event_id": "e", "timestamp": "not-a-date", "timezone": "UTC"}])
 
     def test_g0936_compares_equivalent_weekday_hour_slices(self):
-        reference = [hw.HuntEvent("r1", "2026-01-05T09:10:00Z", "UTC")]
+        reference = [hw.WorkbenchEvent("r1", "2026-01-05T09:10:00Z", "UTC")]
         candidate = [
-            hw.HuntEvent("c1", "2026-01-12T09:10:00Z", "UTC"),
-            hw.HuntEvent("c2", "2026-01-12T09:40:00Z", "UTC"),
+            hw.WorkbenchEvent("c1", "2026-01-12T09:10:00Z", "UTC"),
+            hw.WorkbenchEvent("c2", "2026-01-12T09:40:00Z", "UTC"),
         ]
         report = hw.compare_equivalent_days(reference, candidate)
         self.assertEqual((report.reference_total, report.candidate_total), (1, 2))

@@ -1276,7 +1276,7 @@ def corrupt_copy(
     return target
 
 
-def sqlite_integrity(path: str | Path) -> dict[str, Any]:
+def check_sqlite_integrity(path: str | Path) -> dict[str, Any]:
     """Run SQLite's integrity check on a read-only connection.
 
     A damaged or unreadable file returns ``ok=False`` and a short reason; it
@@ -1298,6 +1298,7 @@ def sqlite_integrity(path: str | Path) -> dict[str, Any]:
         return {"ok": ok, "result": result[:10] if not ok else ["ok"]}
     except (sqlite3.Error, OSError, ValueError) as error:
         return {"ok": False, "result": [_clean_error(str(error)) or "unreadable"]}
+sqlite_integrity = check_sqlite_integrity  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 
 def zip_integrity(path: str | Path) -> dict[str, Any]:
@@ -1323,7 +1324,7 @@ def package_integrity(path: str | Path, *, kind: str = "sqlite") -> dict[str, An
     """Dispatch to the SQLite or ZIP probe depending on ``kind``."""
 
     if kind == "sqlite":
-        return sqlite_integrity(path)
+        return check_sqlite_integrity(path)
     if kind == "zip":
         return zip_integrity(path)
     raise ReliabilityError("kind must be 'sqlite' or 'zip'")
@@ -1351,7 +1352,7 @@ __all__ = [
     "FdLeakDetector",
     "stress_read",
     "corrupt_copy",
-    "sqlite_integrity",
+    "check_sqlite_integrity", "sqlite_integrity",
     "zip_integrity",
     "package_integrity",
 ]

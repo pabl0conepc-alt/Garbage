@@ -141,10 +141,10 @@ class TestW314B(unittest.TestCase):
     # G-0682
     def test_g0682_git_dependencies_without_immutable_ref(self):
         dependencies = [
-            sc.Dependency("mutable", "1", "npm", "", "", "git+https://github.com/a/b.git#main"),
-            sc.Dependency("branch", "1", "npm", "", "", "github:a/b#dev"),
-            sc.Dependency("pinned", "1", "npm", "", "", "git+https://github.com/a/c.git@abcdef123456"),
-            sc.Dependency("registry", "1", "npm", "", "", "pkg:npm/d@1"),
+            sc.SbomDependency("mutable", "1", "npm", "", "", "git+https://github.com/a/b.git#main"),
+            sc.SbomDependency("branch", "1", "npm", "", "", "github:a/b#dev"),
+            sc.SbomDependency("pinned", "1", "npm", "", "", "git+https://github.com/a/c.git@abcdef123456"),
+            sc.SbomDependency("registry", "1", "npm", "", "", "pkg:npm/d@1"),
         ]
         findings = sc.find_git_dependencies_without_immutable_ref(dependencies)
         self.assertEqual([item.name for item in findings], ["mutable", "branch"])
@@ -153,9 +153,9 @@ class TestW314B(unittest.TestCase):
     # G-0683
     def test_g0683_inventory_package_registries(self):
         dependencies = [
-            sc.Dependency("a", "1", "npm", "", "", "pkg:npm/a@1"),
-            sc.Dependency("b", "1", "pypi", "", "", "https://pypi.org/package/b"),
-            sc.Dependency("c", "1", "go", "", "", "git+https://github.com/o/c.git@abcdef1"),
+            sc.SbomDependency("a", "1", "npm", "", "", "pkg:npm/a@1"),
+            sc.SbomDependency("b", "1", "pypi", "", "", "https://pypi.org/package/b"),
+            sc.SbomDependency("c", "1", "go", "", "", "git+https://github.com/o/c.git@abcdef1"),
         ]
         entries = {item.host: item for item in sc.inventory_package_registries(dependencies).entries}
         self.assertEqual(set(entries), {"registry.npmjs.org", "pypi.org", "github.com"})
@@ -164,7 +164,7 @@ class TestW314B(unittest.TestCase):
 
     # G-0684
     def test_g0684_undocumented_private_registries(self):
-        dependency = sc.Dependency("p", "1", "npm", "", "", "https://registry.internal.corp/p")
+        dependency = sc.SbomDependency("p", "1", "npm", "", "", "https://registry.internal.corp/p")
         findings = sc.find_undocumented_private_registries([dependency])
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].host, "registry.internal.corp")

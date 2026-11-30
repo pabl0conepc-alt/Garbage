@@ -21,7 +21,13 @@ from datetime import date, datetime
 from typing import Any
 
 from .errors import ValidationError
-from .validation import bounded_list, choice, clean_text, reject_unknown_fields
+from .validation import (
+    JsonRecordMixin,
+    bounded_list,
+    choice,
+    clean_text,
+    reject_unknown_fields,
+)
 
 FORMAT = "garbage-ir-dossier"
 VERSION = 1
@@ -403,7 +409,7 @@ class RetentionWindow(Record):
 
 
 @dataclass
-class Dependency(Record):
+class OperationalDependency(Record):
     """An operational dependency declared by the administrator."""
 
     id: str
@@ -493,7 +499,7 @@ class TaskNode(Record):
 
 
 @dataclass
-class Statement(Record):
+class DossierStatement(Record):
     """A fact, hypothesis, risk or decision kept in its own report section."""
 
     id: str
@@ -597,10 +603,10 @@ _LIST_FIELDS: dict[str, type] = {
     "failed_attempts": FailedAttempt,
     "acquisition_order": AcquisitionStep,
     "log_sources": LogSource,
-    "dependencies": Dependency,
+    "dependencies": OperationalDependency,
     "service_impacts": ServiceImpact,
     "tasks": TaskNode,
-    "statements": Statement,
+    "statements": DossierStatement,
     "impact_assessments": ImpactAssessment,
     "isolations": Isolation,
     "restore_events": RestoreEvent,
@@ -608,7 +614,7 @@ _LIST_FIELDS: dict[str, type] = {
 
 
 @dataclass
-class IRDossier(Record):
+class IRDossier(Record, JsonRecordMixin):
     """All declared response material for one incident, serialisable offline."""
 
     incident_id: str
@@ -626,10 +632,10 @@ class IRDossier(Record):
     collection_checklist: dict[str, list[ChecklistItem]] = field(default_factory=dict)
     log_sources: list[LogSource] = field(default_factory=list)
     retention: RetentionWindow = field(default_factory=RetentionWindow)
-    dependencies: list[Dependency] = field(default_factory=list)
+    dependencies: list[OperationalDependency] = field(default_factory=list)
     service_impacts: list[ServiceImpact] = field(default_factory=list)
     tasks: list[TaskNode] = field(default_factory=list)
-    statements: list[Statement] = field(default_factory=list)
+    statements: list[DossierStatement] = field(default_factory=list)
     impact_assessments: list[ImpactAssessment] = field(default_factory=list)
     isolations: list[Isolation] = field(default_factory=list)
     restore_events: list[RestoreEvent] = field(default_factory=list)
@@ -667,9 +673,7 @@ class IRDossier(Record):
         return cls(**kwargs)
 
     def to_json(self) -> str:
-        return json.dumps(
-            self.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
+        return JsonRecordMixin.to_json(self)
 
     @classmethod
     def from_json(cls, raw: str | bytes | dict[str, Any]) -> "IRDossier":
@@ -777,6 +781,12 @@ def preservation_gate(
     """
     system = _text(system, "system", limit=500, required=True)
     planned_action = _text(planned_action, "planned_action", limit=2000, required=True)
+    # These are operator declarations, not truthy strings: "no" used to be
+    # treated as evidence being present and downgraded the recommendation.
+    if not isinstance(evidence_present, bool):
+        raise ValidationError("evidence_present must be a boolean")
+    if not isinstance(volatile_at_risk, bool):
+        raise ValidationError("volatile_at_risk must be a boolean")
     authorization_ref = _text(
         authorization_ref, "authorization_ref", limit=2000
     )
@@ -1069,6 +1079,22 @@ def log_preservation_checklist(
     return result
 
 
+def _retention_snapshot(window: RetentionWindow) -> dict[str, Any]:
+    """Snapshot the current declaration without its own ``history``.
+
+    ``RetentionWindow.to_dict()`` uses ``asdict`` and therefore embeds the whole
+    history.  Appending that dict to the history made every snapshot contain all
+    previous ones (2^n growth).  Only the four declared fields belong in a
+    history entry.
+    """
+    return {
+        "start": window.start,
+        "end": window.end,
+        "reason": window.reason,
+        "declared_at": window.declared_at,
+    }
+
+
 def set_retention_window(
     dossier: IRDossier,
     *,
@@ -1087,8 +1113,11 @@ def set_retention_window(
         declared_at=declared_at,
         history=dossier.retention.history,
     )
-    if dossier.retention.to_dict() != RetentionWindow().to_dict():
-        window.history = [*dossier.retention.history, dossier.retention.to_dict()]
+    if _retention_snapshot(dossier.retention) != _retention_snapshot(RetentionWindow()):
+        window.history = [
+            *dossier.retention.history,
+            _retention_snapshot(dossier.retention),
+        ]
     if len(window.history) > 100:
         raise ValidationError("retention history exceeds the 100-change limit")
     dossier.retention = window
@@ -1112,9 +1141,9 @@ def add_dependency(
     declared_by_role: str,
     required_by: object = None,
     note: str = "",
-) -> Dependency:
+) -> OperationalDependency:
     """G-0960: inventory of operational dependencies declared by an admin."""
-    record = Dependency(
+    record = OperationalDependency(
         id=id,
         name=name,
         kind=kind,
@@ -1310,9 +1339,9 @@ def add_statement(
     text: str,
     at: str,
     evidence_refs: object = None,
-) -> Statement:
+) -> DossierStatement:
     """G-0972: add a fact, hypothesis, risk or decision to its own section."""
-    record = Statement(
+    record = DossierStatement(
         id=id,
         kind=kind,
         text=text,
@@ -1512,7 +1541,7 @@ __all__ = [
     "AuthorizedAction",
     "ChecklistItem",
     "Decision",
-    "Dependency",
+    "OperationalDependency",
     "EvidenceSource",
     "FailedAttempt",
     "IRDossier",
@@ -1524,7 +1553,7 @@ __all__ = [
     "RestoreEvent",
     "RetentionWindow",
     "ServiceImpact",
-    "Statement",
+    "DossierStatement",
     "StatusChange",
     "TaskNode",
     "acquisition_summary",

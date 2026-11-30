@@ -776,7 +776,11 @@ class ExportPolicy:
                 # G-1005: unknown identifier-shaped values are pseudonymised
                 # only when the caller supplied a case and no explicit rule.
                 category, _ = detect_category(name, value) or (None, False)
-                if category in ("email", "phone", "document", "account-identifier"):
+                # G-1005: names are identity data too.  detect_category marks
+                # ``name``/``fullname`` as sensitive person-name by field name,
+                # so they must be tokenised like the identifier shapes above.
+                if category in ("email", "phone", "document", "account-identifier",
+                                "person-name"):
                     return tokenizer.token(case_id, value, domain=name or path) if tokenizer else VALUE_MASK
             if decision.pattern:
                 return value
@@ -2100,7 +2104,7 @@ def build_case_inventory(
 RETENTION_KINDS: tuple[str, ...] = ("logs", "evidence", "derived")
 
 @dataclass(frozen=True)
-class RetentionPolicy:
+class DataRetentionPolicy:
     """Distinct retention deadlines for logs, evidence and derived data."""
 
     logs_days: int = 90
@@ -2127,6 +2131,7 @@ class RetentionPolicy:
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+RetentionPolicy = DataRetentionPolicy  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 @dataclass(frozen=True)
 class RetentionRecord:
@@ -2171,13 +2176,13 @@ class RetentionAlert:
 
 def retention_alerts(
     records: Iterable[object],
-    policy: RetentionPolicy | None = None,
+    policy: DataRetentionPolicy | None = None,
     *,
     now: datetime | None = None,
     limit: int = 500,
 ) -> list[RetentionAlert]:
     """G-1024: report records whose retention deadline has already passed."""
-    policy = policy or RetentionPolicy()
+    policy = policy or DataRetentionPolicy()
     limit = _positive_int(limit, "limit", minimum=1, maximum=10_000)
     moment = now or _now()
     alerts: list[RetentionAlert] = []
@@ -2203,12 +2208,12 @@ def retention_alerts(
 
 def retention_summary(
     records: Iterable[object],
-    policy: RetentionPolicy | None = None,
+    policy: DataRetentionPolicy | None = None,
     *,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Counts by kind plus overdue/critical totals (G-1023/G-1024)."""
-    policy = policy or RetentionPolicy()
+    policy = policy or DataRetentionPolicy()
     moment = now or _now()
     records = list(records)
     result: dict[str, Any] = {
@@ -2392,7 +2397,10 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str], str | None], ...] = (
         re.compile(
             r"(?<![\w-])(?P<label>api[_-]?key|apikey|token|secret|password|passwd|senha|"
             r"chave|auth[_-]?key|access[_-]?key|client[_-]?secret)\b[\"']?\s*[:=]\s*"
-            r"[\"']?(?P<value>[^\s\"'#,;}\]]+)",
+            # ``&`` separates URL parameters: a bare ``password=x&y=z`` must not
+            # fold the following parameter into the secret value. ``=`` is kept
+            # because base64 padding legitimately ends in ``==``.
+            r"[\"']?(?P<value>[^\s\"'#,;}&]+)",
             re.IGNORECASE,
         ),
         "value",
@@ -2431,9 +2439,21 @@ def _looks_like_secret(value: str) -> bool:
     needed = 1.7 if len(value) >= 16 else 2.4
     return _entropy(value) >= needed and (classes >= 2 or len(value) >= 24)
 
-@dataclass(frozen=True)
-class SecretFinding:
-    """Position/type of a possible token; the raw value is not printable."""
+class _SecretValueHolder:
+    """Private slot holding the raw value, outside the dataclass field set."""
+
+    __slots__ = ("_value",)
+
+
+@dataclass(frozen=True, slots=True)
+class SecretFinding(_SecretValueHolder):
+    """Position/type of a possible token; the raw value is not printable.
+
+    G-1029: the value lives in a private slot of a non-dataclass base. Generic
+    ``dataclasses.asdict()`` only sees the declared fields and ``vars()`` has no
+    ``__dict__`` to read, so neither can disclose it. Only the explicit
+    ``as_dict(authorized=True)`` reveals the value on purpose.
+    """
 
     kind: str
     label: str
@@ -2443,7 +2463,27 @@ class SecretFinding:
     column: int
     fingerprint: str
     truncated: bool
-    value: str = field(repr=False, compare=False)
+
+    def __init__(self, kind: str, label: str, offset: int, length: int, line: int,
+                 column: int, fingerprint: str, truncated: bool, value: str) -> None:
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "label", label)
+        object.__setattr__(self, "offset", offset)
+        object.__setattr__(self, "length", length)
+        object.__setattr__(self, "line", line)
+        object.__setattr__(self, "column", column)
+        object.__setattr__(self, "fingerprint", fingerprint)
+        object.__setattr__(self, "truncated", truncated)
+        object.__setattr__(self, "_value", value)
+
+    @property
+    def value(self) -> str:
+        """Only available to callers that deliberately ask for the finding.
+
+        A generic copy/pickle of a slots dataclass drops the private base slot;
+        fail closed to the masked label instead of raising or inventing data.
+        """
+        return getattr(self, "_value", self.masked())
 
     def __repr__(self) -> str:
         return (
@@ -2981,7 +3021,7 @@ class LocalKeyVault:
                 digest=_digest(proof),
             )
 
-__all__ = [
+__all__ = ["DataRetentionPolicy", "RetentionPolicy",
     'CacheExpiryPolicy',
     'CachePruneResult',
     'CleanupReport',

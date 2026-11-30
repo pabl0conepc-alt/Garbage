@@ -31,6 +31,7 @@ from urllib.parse import urlparse
 
 from .errors import ValidationError
 from .validation import (
+    JsonRecordMixin,
     bounded_int,
     choice,
     clean_text,
@@ -420,7 +421,7 @@ class Communication:
 
 
 @dataclass
-class Statement:
+class ApprovedStatement:
     """An approved institutional text; recipient data is deliberately absent."""
 
     id: str
@@ -479,7 +480,7 @@ def attach_statement(
     *,
     evidence_refs: object = None,
     payload: object = None,
-) -> Statement:
+) -> ApprovedStatement:
     """G-0979: attach an already-approved text, without recipient discovery.
 
     Passing ``payload`` allows strict validation of the original mapping so an
@@ -495,7 +496,7 @@ def attach_statement(
             raise ValidationError(
                 "statements must not carry recipient data: " + ", ".join(forbidden)
             )
-    record = Statement(
+    record = ApprovedStatement(
         id=id,
         title=title,
         body=body,
@@ -513,7 +514,7 @@ def attach_statement(
 
 
 @dataclass
-class Dependency:
+class ServiceDependency:
     service: str
     depends_on: list[str] = field(default_factory=list)
     criticality: int = 3
@@ -536,10 +537,10 @@ class Dependency:
         return asdict(self)
 
 
-def set_dependency_matrix(ops: "IncidentOperations", entries: object) -> list[Dependency]:
+def set_dependency_matrix(ops: "IncidentOperations", entries: object) -> list[ServiceDependency]:
     """G-0980: replace the declared service dependency matrix."""
-    matrix = _loads(Dependency, entries, "entries")
-    services: dict[str, Dependency] = {}
+    matrix = _loads(ServiceDependency, entries, "entries")
+    services: dict[str, ServiceDependency] = {}
     for entry in matrix:
         if entry.service in services:
             existing = services[entry.service]
@@ -557,10 +558,13 @@ def build_recovery_order(entries: object) -> dict[str, Any]:
     Pure computation on declared entries.  Services that remain blocked (a
     cycle or a dependency that was not declared) are reported, never acted on.
     """
-    matrix = _loads(Dependency, entries, "entries")
+    matrix = _loads(ServiceDependency, entries, "entries")
     services = {entry.service: entry for entry in matrix}
+    # Count every declared dependency, including ones with no declared service:
+    # an undeclared dependency can never be satisfied, so its dependent must
+    # stay in ``blocked`` instead of entering the recovery order.
     indegree = {
-        name: len([dep for dep in entry.depends_on if dep in services])
+        name: len(entry.depends_on)
         for name, entry in services.items()
     }
     dependents: dict[str, list[str]] = {name: [] for name in services}
@@ -809,12 +813,19 @@ def confirm_root_cause(
     evidence_ref = _ref(evidence_ref, "evidence_ref")
     if not evidence_ref:
         raise ValidationError("a confirmed root cause requires an evidence reference")
-    for hypothesis in ops.hypotheses:
-        if hypothesis.description == description and hypothesis.status == "unvalidated":
-            raise ValidationError(
-                f"hypothesis {hypothesis.id} is not validated; it cannot be a "
-                "confirmed root cause"
-            )
+    matching = [
+        item for item in ops.hypotheses if item.description == description
+    ]
+    if not matching:
+        raise ValidationError(
+            "a confirmed root cause requires a matching validated hypothesis"
+        )
+    unvalidated = [item for item in matching if item.status != "validated"]
+    if unvalidated:
+        raise ValidationError(
+            f"hypothesis {unvalidated[0].id} is not validated; it cannot be a "
+            "confirmed root cause"
+        )
     ops.confirmed_root_cause = description
     ops.root_cause_evidence_ref = evidence_ref
     return description
@@ -1682,9 +1693,7 @@ class ClosureReport:
         return asdict(self)
 
     def to_json(self) -> str:
-        return json.dumps(
-            self.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
+        return JsonRecordMixin.to_json(self)
 
 
 def build_closure_report(ops: "IncidentOperations") -> ClosureReport:
@@ -1754,8 +1763,8 @@ class IncidentOperations:
     closed_at: str = ""
     backup_records: list[BackupRecord] = field(default_factory=list)
     communications: list[Communication] = field(default_factory=list)
-    statements: list[Statement] = field(default_factory=list)
-    dependency_matrix: list[Dependency] = field(default_factory=list)
+    statements: list[ApprovedStatement] = field(default_factory=list)
+    dependency_matrix: list[ServiceDependency] = field(default_factory=list)
     closure_criteria: list[ClosureCriterion] = field(default_factory=list)
     post_incident_review: PostIncidentReview | None = None
     retrospective: Retrospective | None = None
@@ -1784,9 +1793,9 @@ class IncidentOperations:
         self.communications = _loads(
             Communication, self.communications, "communications"
         )
-        self.statements = _loads(Statement, self.statements, "statements")
+        self.statements = _loads(ApprovedStatement, self.statements, "statements")
         self.dependency_matrix = _loads(
-            Dependency, self.dependency_matrix, "dependency_matrix"
+            ServiceDependency, self.dependency_matrix, "dependency_matrix"
         )
         self.closure_criteria = _loads(
             ClosureCriterion, self.closure_criteria, "closure_criteria"
@@ -1834,9 +1843,7 @@ class IncidentOperations:
         return payload
 
     def to_json(self) -> str:
-        return json.dumps(
-            self.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
+        return JsonRecordMixin.to_json(self)
 
     @classmethod
     def from_json(cls, raw: str | bytes | dict[str, Any]) -> "IncidentOperations":
@@ -1875,8 +1882,8 @@ __all__ = [
     "IncidentOperations",
     "BackupRecord",
     "Communication",
-    "Statement",
-    "Dependency",
+    "ApprovedStatement",
+    "ServiceDependency",
     "ClosureCriterion",
     "PostIncidentReview",
     "Retrospective",

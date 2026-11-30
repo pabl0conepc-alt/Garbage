@@ -473,13 +473,14 @@ def record_fix_evidence(
 
 
 @dataclass(frozen=True)
-class DependencyNode(_Record):
+class VulnDependencyNode(_Record):
     """A node of the asset/component/CVE/advisory/fix map (G-0620)."""
 
     kind: str
     key: str
     label: str
     attributes: dict[str, Any] = field(default_factory=dict)
+DependencyNode = VulnDependencyNode  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 @dataclass(frozen=True)
 class DependencyEdge(_Record):
@@ -493,10 +494,10 @@ class DependencyEdge(_Record):
 class DependencyMap(_Record):
     """Graph of dependency nodes and edges (G-0620)."""
 
-    nodes: tuple[DependencyNode, ...]
+    nodes: tuple[VulnDependencyNode, ...]
     edges: tuple[DependencyEdge, ...]
 
-    def node_index(self) -> dict[tuple[str, str], DependencyNode]:
+    def node_index(self) -> dict[tuple[str, str], VulnDependencyNode]:
         return {(node.kind, node.key): node for node in self.nodes}
 
     def neighbors(self, node: tuple[str, str]) -> tuple[tuple[str, str], ...]:
@@ -546,7 +547,7 @@ def build_dependency_map(
     field names; see :func:`_field`. Embedded ``components`` on an asset and
     ``cves``/``advisories`` on a component are followed as well.
     """
-    nodes: dict[tuple[str, str], DependencyNode] = {}
+    nodes: dict[tuple[str, str], VulnDependencyNode] = {}
     edge_keys: set[tuple[tuple[str, str], tuple[str, str], str]] = set()
 
     def add_node(node_kind: str, value: Any, label: Any = "", **attributes: Any) -> tuple[str, str] | None:
@@ -555,7 +556,7 @@ def build_dependency_map(
             return None
         node = (node_kind, key_text)
         if node not in nodes:
-            nodes[node] = DependencyNode(
+            nodes[node] = VulnDependencyNode(
                 kind=node_kind, key=key_text, label=_text(label or value),
                 attributes=copy.deepcopy(dict(attributes)),
             )
@@ -564,7 +565,7 @@ def build_dependency_map(
             for name, item in attributes.items():
                 if item and not merged.get(name):
                     merged[name] = item
-            nodes[node] = DependencyNode(
+            nodes[node] = VulnDependencyNode(
                 kind=node_kind, key=key_text, label=nodes[node].label,
                 attributes=copy.deepcopy(merged),
             )
@@ -1641,7 +1642,7 @@ def _asset_variants(value: Any) -> set[str]:
     variants.add(re.sub(r":\d+$", "", unqualified.rstrip("/")))
     return {item for item in variants if item}
 
-def coverage_report(
+def vuln_coverage_report(
     inventory: Any,
     *,
     scanned: Any,
@@ -1692,10 +1693,11 @@ def coverage_report(
         "ratio": round(covered / total, 4) if total else 0.0,
         "gaps": tuple(gaps),
     }
+coverage_report = vuln_coverage_report  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 def coverage_gaps(inventory: Any, **kwargs: Any) -> tuple[CoverageGap, ...]:
     """Only the assets without scanner coverage (and optionally stale ones) (G-0632)."""
-    return coverage_report(inventory, **kwargs)["gaps"]
+    return vuln_coverage_report(inventory, **kwargs)["gaps"]
 
 
 
@@ -1723,10 +1725,14 @@ def _sanitize_config(value: Any, depth: int = 0) -> Any:
         result: dict[str, Any] = {}
         for name, item in list(value.items())[:MAX_CONFIG_KEYS]:
             key = _text(name, 100)
+            # Union: canonical separators (-, _, space) plus every other
+            # separator, and composite names containing a sensitive part
+            # (G-0633, W4-05-12).
             canonical = _canonical_config_key(key)
-            if not key or canonical in _SENSITIVE_CONFIG_CANONICAL or any(
-                part in canonical for part in _SENSITIVE_CONFIG_PARTS
-            ):
+            normalized = re.sub(r"[^a-z0-9]", "", _norm(key))
+            if (not key or canonical in _SENSITIVE_CONFIG_CANONICAL
+                    or normalized in _SENSITIVE_CONFIG_KEYS
+                    or any(part in canonical for part in _SENSITIVE_CONFIG_PARTS)):
                 continue
             result[key] = _sanitize_config(item, depth + 1)
         return result
@@ -2457,7 +2463,7 @@ class AffectedPackage:
         }
 
 @dataclass(frozen=True)
-class Advisory:
+class NormalizedAdvisory:
     """A normalised advisory with its *native* identifier always preserved."""
 
     source: str
@@ -2496,7 +2502,7 @@ def _aliases(data: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]
                 cves.append(canonical)
     return tuple(aliases), tuple(cves)
 
-def parse_ghsa(raw: Any) -> Advisory:
+def parse_ghsa(raw: Any) -> NormalizedAdvisory:
     """Interpret a GHSA advisory and link any CVEs supplied in ``aliases``.
 
     Accepts a mapping with ``ghsa_id``/``id``, optional ``aliases`` (CVEs are
@@ -2521,7 +2527,7 @@ def parse_ghsa(raw: Any) -> Advisory:
         AffectedPackage(**validate_affected_range(item))
         for item in _sequence(data.get("affected", []), "affected")
     )
-    return Advisory(
+    return NormalizedAdvisory(
         source="ghsa",
         source_id=ghsa_id.upper(),
         cves=cves,
@@ -2530,7 +2536,7 @@ def parse_ghsa(raw: Any) -> Advisory:
         affected=affected,
     )
 
-def import_osv(raw: Any) -> Advisory:
+def import_osv(raw: Any) -> NormalizedAdvisory:
     """Import an OSV record, validating package identifiers and ranges.
 
     OSV's own ``id`` (``GHSA-*``, ``PYSEC-*``, ``RUSTSEC-*``, ...) is kept as
@@ -2546,7 +2552,7 @@ def import_osv(raw: Any) -> Advisory:
         AffectedPackage(**validate_affected_range(item))
         for item in _sequence(data.get("affected", []), "affected")
     )
-    return Advisory(
+    return NormalizedAdvisory(
         source="osv",
         source_id=osv_id,
         cves=cves,
@@ -2555,12 +2561,12 @@ def import_osv(raw: Any) -> Advisory:
         affected=affected,
     )
 
-def native_identifier(advisory: Advisory | Mapping[str, Any]) -> str:
+def native_identifier(advisory: NormalizedAdvisory | Mapping[str, Any]) -> str:
     """Return the CVE if informed, else the source's own identifier (G-0637).
 
-    Accepts an :class:`Advisory` or a plain mapping; never fabricates an ID.
+    Accepts an :class:`NormalizedAdvisory` or a plain mapping; never fabricates an ID.
     """
-    if isinstance(advisory, Advisory):
+    if isinstance(advisory, NormalizedAdvisory):
         return advisory.cves[0] if advisory.cves else advisory.source_id
     data = _mapping(advisory, "advisory")
     cves = data.get("cves") or []
@@ -2878,38 +2884,40 @@ def compare_patch_baseline(
     missing package or a status other than the expected one is drift.
     """
     expected = dict(_mapping(baseline, "baseline"))
-    statuses: dict[str, str] = {}
-    oses_by_pkg: dict[str, list[str]] = {}
+    # Keep one status per (package, OS) instead of collapsing every OS into a
+    # single package key: the latter made the verdict depend on input order
+    # (W4-05-09).  A package-level baseline applies to every observed OS.
+    observed: dict[str, dict[str, str]] = {}
     for raw in current:
         item = raw.to_dict() if isinstance(raw, PatchStatus) else dict(_mapping(raw, "patch"))
-        package, os_name = str(item.get("package")), str(item.get("os"))
-        statuses[f"{package}|{os_name}"] = str(item.get("status"))
-        statuses[package] = str(item.get("status"))
-        known = oses_by_pkg.setdefault(package, [])
-        if os_name not in known:
-            known.append(os_name)
+        package = str(item.get("package"))
+        observed.setdefault(package, {})[str(item.get("os"))] = str(item.get("status"))
     reports: list[BaselineReport] = []
     for group, packages in _mapping(groups, "groups").items():
         compliant: list[str] = []
         drifted: list[str] = []
         for package in _sequence(list(packages), f"groups.{group}"):
             name = _text__w3_13c(package, "package")
-            want = expected.get(name)
-            lookup = name
-            if want is None:
-                # Baseline keys may be qualified as "package|os" (G-0645);
-                # compare against that OS's status, not a different one.
-                for os_name in oses_by_pkg.get(name, []):
-                    key = f"{name}|{os_name}"
-                    if key in expected:
-                        want, lookup = expected[key], key
-                        break
-            if want is None and f"{name}|any" in expected:
-                want, lookup = expected[f"{name}|any"], name
-            if want is None:
+            # Baseline keys may be qualified as "package|os" (G-0645); check
+            # every declared OS instead of only the first one (W4-05-09).
+            generic = expected[name] if name in expected else expected.get(f"{name}|any")
+            specific = {
+                key.split("|", 1)[1]: want
+                for key, want in expected.items()
+                if "|" in key and key.split("|", 1)[0] == name
+                and key.split("|", 1)[1] != "any"
+            }
+            if generic is None and not specific:
                 continue
-            got = statuses.get(lookup)
-            if got == want:
+            records = observed.get(name, {})
+            if generic is not None:
+                checks = {os_name: generic for os_name in records}
+                checks.update(specific)  # OS-specific baseline overrides
+            else:
+                checks = dict(specific)
+            if not checks:
+                checks = {"any": generic}
+            if records and all(records.get(os_name) == want for os_name, want in checks.items()):
                 compliant.append(name)
             else:
                 drifted.append(name)
@@ -3328,7 +3336,7 @@ __all__ = [
     'classify_fix',
     'detect_backports',
     'record_fix_evidence',
-    'DependencyNode',
+    'VulnDependencyNode', 'DependencyNode',
     'DependencyEdge',
     'DependencyMap',
     'build_dependency_map',
@@ -3365,7 +3373,7 @@ __all__ = [
     'ScanComparison',
     'compare_scans',
     'CoverageGap',
-    'coverage_report',
+    'vuln_coverage_report', 'coverage_report',
     'coverage_gaps',
     'ScannerRun',
     'ImportLedger',
@@ -3395,7 +3403,7 @@ __all__ = [
     'is_affected_version',
     'version_status',
     'AffectedPackage',
-    'Advisory',
+    'NormalizedAdvisory',
     'parse_ghsa',
     'import_osv',
     'validate_affected_range',

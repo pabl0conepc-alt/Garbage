@@ -902,7 +902,7 @@ def validate_baseline(
         else:
             text = _text(reviewed, 10)
             try:
-                if not _ISO_DATE.fullmatch(text):
+                if not _ISO_DATE.fullmatch(text) or len(text) != 10:
                     raise ValueError("not an ISO date")
                 parsed = date.fromisoformat(text)
             except ValueError:
@@ -1130,6 +1130,40 @@ def _split_top_level(text: str, separator: str = ",") -> list[str]:
     return parts
 
 
+def _split_hcl_entries(text: str) -> list[str]:
+    """Split an HCL literal body on top-level commas *or* line breaks.
+
+    Terraform maps and lists are idiomatically written one entry per line
+    without trailing commas; ``_split_top_level`` only recognised commas and
+    therefore collapsed those literals into a single entry.
+    """
+    parts: list[str] = []
+    depth = 0
+    quote = ""
+    start = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char in ('"', "'"):
+            quote = char
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth = max(0, depth - 1)
+        elif depth == 0 and (char == "," or char in "\r\n"):
+            parts.append(text[start:index])
+            start = index + 1
+        index += 1
+    parts.append(text[start:])
+    return parts
+
+
 def _balanced_end(text: str, start: int) -> int:
     depth = 0
     quote = ""
@@ -1161,7 +1195,7 @@ def _hcl_value(raw: str) -> Any:
     if text[0] == "{":
         return _hcl_map(text)
     if text[0] == "[":
-        values = [_hcl_value(part) for part in _split_top_level(text[1:-1])]
+        values = [_hcl_value(part) for part in _split_hcl_entries(text[1:-1])]
         return [value for value in values if value != ""][:50]
     if text[0] in ('"', "'"):
         value, _ = _quoted(text, 0)
@@ -1172,7 +1206,7 @@ def _hcl_value(raw: str) -> Any:
 def _hcl_map(raw: str) -> dict[str, Any]:
     inner = raw[1:-1] if raw.startswith("{") and raw.endswith("}") else raw
     result: dict[str, Any] = {}
-    for part in _split_top_level(inner)[:100]:
+    for part in _split_hcl_entries(inner)[:100]:
         match = re.match(r'\s*(?:"([^"]*)"|([A-Za-z_][\w.-]*))\s*=\s*(.*)$', part, re.S)
         if not match:
             continue
@@ -1196,8 +1230,19 @@ def _attributes(
                 if position < len(body):
                     body[position] = " "
     text = "".join(body)
+    pattern = r"(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*=[ \t]*"
+    # A literal ``{ ... }``/``[ ... ]`` is one attribute of this block. Its
+    # inner ``key = value`` lines are map/list entries, not attributes of the
+    # enclosing block, and must not leak into the report.
+    literal_ranges: list[tuple[int, int]] = []
+    for opening in re.finditer(pattern, text):
+        cursor = opening.end()
+        if cursor < len(text) and text[cursor] in "{[":
+            literal_ranges.append((cursor, _balanced_end(text, cursor)))
     attributes: dict[str, Any] = {}
-    for match in re.finditer(r"(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*=[ \t]*", text):
+    for match in re.finditer(pattern, text):
+        if any(begin <= match.start() < end for begin, end in literal_ranges):
+            continue
         key = match.group(1)
         start = match.end()
         if start >= len(text):
@@ -1943,16 +1988,15 @@ def _walk_cfn(
     if isinstance(value, dict):
         for key, item in value.items():
             if key in ("Ref", "Fn::GetAtt", "Fn::Sub"):
-                # Fn::Sub may carry a local variable map; its keys are not
-                # unresolved template references.
+                # Fn::Sub locals: both the full map keys and their first
+                # dotted segment resolve locally (G-0736, W8-FIX-04).
                 local_names: set[str] = set()
-                if (
-                    key == "Fn::Sub"
-                    and isinstance(item, list)
-                    and len(item) > 1
-                    and isinstance(item[1], dict)
-                ):
+                if (key == "Fn::Sub" and isinstance(item, list)
+                        and len(item) > 1 and isinstance(item[1], dict)):
                     local_names = {_text(name, 200) for name in item[1]}
+                    local_names.update(
+                        str(name).split(".")[0] for name in item[1]
+                        if isinstance(name, str))
                 names = _cfn_reference_names(item, key)
                 for name in names[:50]:
                     clean = _text(name, 200)
@@ -1962,7 +2006,8 @@ def _walk_cfn(
                     if key == "Fn::GetAtt":
                         valid = clean in resources
                     else:
-                        valid = clean in declared or clean in _PSEUDO_PARAMETERS
+                        valid = (clean in local_names or clean in declared
+                                 or clean in _PSEUDO_PARAMETERS)
                     if not valid:
                         problems.append(
                             {"kind": key, "name": clean, "origin": origin, "reason": "unresolved"}

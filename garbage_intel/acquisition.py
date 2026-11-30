@@ -23,6 +23,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .errors import ValidationError
+from .validation import json_records
 from .validation import choice, clean_text
 
 SCHEMA_VERSION = 1
@@ -654,14 +655,15 @@ def parse_partition_table(data: object, *, sector_bytes: int = 512) -> Partition
 _RECORDS = (AcquisitionSource, PartitionEntry, PartitionTable, ClockInfo, AcquisitionMetadata)
 
 
-def to_json(value: Any) -> str:
+def acquisition_to_json(value: Any) -> str:
     """Serialise an acquisition record (G-0003, G-0004, G-0005, G-0027).
 
     JSON keys are sorted; no personal profile is added to the payload.
     """
-    if not isinstance(value, _RECORDS):
-        raise ValidationError("unsupported acquisition record")
-    return json.dumps(value.to_dict(), ensure_ascii=False, sort_keys=True, indent=2)
+    return json_records(value, _RECORDS, "acquisition record")
+
+
+to_json = acquisition_to_json  # W8-FIX-01: compat alias for the shared name
 
 
 def from_json(text: Any) -> AcquisitionMetadata:

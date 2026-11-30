@@ -896,22 +896,23 @@ def _hpack_string(data: bytes, offset: int) -> tuple[bytes | None, int, bool] | 
 def _hpack_entry(index: int, dynamic: list[tuple[str, str]]) -> tuple[str, str] | None:
     """Resolve an HPACK index against the static/dynamic tables.
 
-    A malformed block may reference a dynamic-table slot that does not exist;
-    return ``None`` so the caller counts the block as undecodable instead of
-    raising ``IndexError`` (G-0522).
+    A malformed block/frame may reference a dynamic-table slot that does not
+    exist; return ``None`` so the caller counts the block as undecodable instead
+    of raising ``IndexError`` (G-0522, W4-05-05).
     """
+    table = _HPACK_STATIC_TABLE
     if index <= 0:
         return None
-    if index <= len(_HPACK_STATIC_TABLE):
-        return _HPACK_STATIC_TABLE[index - 1]
-    position = index - len(_HPACK_STATIC_TABLE) - 1
+    if index <= len(table):
+        return table[index - 1]
+    position = index - len(table) - 1
     if position >= len(dynamic):
         return None
     return dynamic[position]
 
 
 def _hpack_decode_ex(block: bytes) -> tuple[list[dict], bool, bool]:
-    """Decode HPACK and report whether an invalid index was seen.
+    """Decode HPACK and report whether an invalid table index was seen.
 
     Huffman-coded literal strings are reported as ``None`` values with
     ``huffman=True``: the tool deliberately does not ship a large code table,
@@ -1046,7 +1047,8 @@ def _http2_stream(raw: bytes) -> dict | None:
                 try:
                     headers, huffman, invalid = _hpack_decode_ex(bytes(block))
                 except (IndexError, ValueError):
-                    # Defensive: malformed blocks must never abort the capture.
+                    # Defensive: malformed blocks must never abort parsing of
+                    # the whole capture (G-0522, W4-05-05).
                     headers, huffman, invalid = [], False, True
                 if invalid:
                     result["undecodable_blocks"] += 1
@@ -1666,7 +1668,7 @@ def dhcp_transactions(packets: Iterable[tuple]) -> list[dict]:
             continue
         key = (message["xid"], message["client_mac"])
         if key not in groups and len(groups) >= MAX_DHCP_TRANSACTIONS:
-            break  # never create an empty (MAX+1)-th transaction
+            break  # stop before creating an empty (MAX+1)-th group (G-0522, W4-05-11)
         transaction = groups.setdefault(
             key,
             {

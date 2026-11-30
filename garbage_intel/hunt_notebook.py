@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
+from .validation import json_payload
+
 VERSION = 1
 MAX_TITLE = 200
 MAX_HYPOTHESIS = 8000
@@ -126,7 +128,7 @@ class HuntSession:
     def to_json(self) -> str:
         payload = asdict(self)
         payload["version"] = VERSION
-        return json.dumps(payload, sort_keys=True, ensure_ascii=False, indent=2)
+        return json_payload(payload)
 
     @classmethod
     def from_json(cls, raw: str | bytes) -> "HuntSession":

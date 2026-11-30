@@ -42,7 +42,7 @@ ID_TAGS = {
     "is_version_affected": "G-0611", "link_cve_to_versions": "G-0611",
     "VersionEvidence": "G-0612", "build_version_evidence": "G-0612",
     "reconcile_versions": "G-0612",
-    "Advisory": "G-0613", "record_advisory": "G-0613",
+    "ProductAdvisory": "G-0613", "record_advisory": "G-0613",
     "resolve_fix_status": "G-0613",
     "AdvisoryConflict": "G-0614", "detect_advisory_conflicts": "G-0614",
     "EOLRecord": "G-0615", "parse_eol_catalog": "G-0615",

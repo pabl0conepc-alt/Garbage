@@ -13,6 +13,7 @@ them is additive and stdlib-only.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import uuid
@@ -488,6 +489,49 @@ def existing_file(
     return path
 
 
+# ---------------------------------------------------------------------------
+# Deterministic serialisation (W8-FIX-01 / W5-09 R1-R2)
+# ---------------------------------------------------------------------------
+
+
+def json_records(
+    value: object,
+    records: tuple[type, ...],
+    label: str,
+    *,
+    indent: int | None = 2,
+) -> str:
+    """Serialise one record from an explicit allowlist to deterministic JSON.
+
+    The record type check stays in the caller's wrapper through ``records`` and
+    ``label``; the serialisation itself is shared so the acquisition, workflow
+    and incident families cannot drift apart.
+    """
+    if not isinstance(value, records):
+        raise ValidationError(f"unsupported {label}")
+    return json.dumps(
+        value.to_dict(), ensure_ascii=False, sort_keys=True, indent=indent
+    )
+
+
+class JsonRecordMixin:
+    """Deterministic compact ``to_json`` for records exposing ``to_dict``."""
+
+    def to_json(self) -> str:
+        return json_payload(self.to_dict(), indent=None)
+
+
+def json_payload(payload: object, *, indent: int | None = 2) -> str:
+    """Serialise a JSON-ready mapping with stable key and text ordering.
+
+    ``indent=None`` selects the compact form used by incident records; the
+    default keeps the indented form used by notebook/workbench exports.
+    """
+    if not isinstance(payload, Mapping):
+        raise ValidationError("JSON payload must be a mapping")
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=indent)
+
+
 __all__ = [
     "MAX_IDENTIFIER_LENGTH",
     "MAX_LIST_ITEMS",
@@ -506,6 +550,9 @@ __all__ = [
     "clean_text",
     "existing_file",
     "identifier",
+    "JsonRecordMixin",
+    "json_payload",
+    "json_records",
     "optional_choice",
     "parse_integer",
     "reject_unknown_fields",

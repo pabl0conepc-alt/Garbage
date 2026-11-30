@@ -107,6 +107,10 @@ _MAX_DEPTH = 6
 
 _MAX_PATHS = 500
 
+# Baseline comparison must not silently truncate a real drift behind the
+# generic _MAX_PATHS bound used for required_fields (see W4_AUDIT_04 A7).
+_BASELINE_MAX_PATHS = 5_000
+
 _MAX_RULE_ITEMS = 100
 
 _MAX_REQUIRED_TAGS = 50
@@ -436,31 +440,57 @@ def _policy_from(value: Any, label: str) -> dict[str, Any]:
                 continue
     raise ValidationError(f"{label}: IAM policy needs a Statement object or list")
 
-def _flatten(value: Any, prefix: str = "", depth: int = 0) -> dict[str, Any]:
-    """Flatten an exported configuration into bounded, dotted field paths."""
+def _flatten_bounded(
+    value: Any, prefix: str = "", depth: int = 0, *, max_paths: int = _MAX_PATHS
+) -> tuple[dict[str, Any], bool]:
+    """Flatten a configuration and report whether ``max_paths`` was reached.
+
+    The boolean lets callers surface truncation instead of reporting "no
+    divergence" for a difference hidden beyond the bound.
+    """
     result: dict[str, Any] = {}
+    truncated = False
     if isinstance(value, dict):
         for key in sorted(value):
+            if len(result) >= max_paths:
+                truncated = True
+                break
             path = f"{prefix}.{key}" if prefix else _text(key)
             child = value[key]
             if isinstance(child, (dict, list)) and depth + 1 < _MAX_DEPTH:
-                result.update(_flatten(child, path, depth + 1))
+                child_flat, child_truncated = _flatten_bounded(
+                    child, path, depth + 1, max_paths=max_paths
+                )
+                result.update(child_flat)
+                if child_truncated or len(result) >= max_paths:
+                    truncated = True
+                    break
             else:
                 result[path] = child
-            if len(result) >= _MAX_PATHS:
-                break
     elif isinstance(value, list):
         for index, child in enumerate(value):
+            if len(result) >= max_paths:
+                truncated = True
+                break
             path = f"{prefix}[{index}]"
             if isinstance(child, (dict, list)) and depth + 1 < _MAX_DEPTH:
-                result.update(_flatten(child, path, depth + 1))
+                child_flat, child_truncated = _flatten_bounded(
+                    child, path, depth + 1, max_paths=max_paths
+                )
+                result.update(child_flat)
+                if child_truncated or len(result) >= max_paths:
+                    truncated = True
+                    break
             else:
                 result[path] = child
-            if len(result) >= _MAX_PATHS:
-                break
     elif prefix:
         result[prefix] = value
-    return result
+    return result, truncated
+
+
+def _flatten(value: Any, prefix: str = "", depth: int = 0) -> dict[str, Any]:
+    """Flatten an exported configuration into bounded, dotted field paths."""
+    return _flatten_bounded(value, prefix, depth)[0]
 
 
 
@@ -1021,8 +1051,20 @@ def compare_config_baseline(
                 expected=baseline_type, actual=record["resource_type"],
                 detail=f"resource {resource_id} changed type",
             ))
-        wanted_config = _flatten(expected[resource_id]["configuration"])
-        actual_config = _flatten(record.get("configuration") or {})
+        wanted_config, wanted_truncated = _flatten_bounded(
+            expected[resource_id]["configuration"], max_paths=_BASELINE_MAX_PATHS
+        )
+        actual_config, actual_truncated = _flatten_bounded(
+            record.get("configuration") or {}, max_paths=_BASELINE_MAX_PATHS
+        )
+        if wanted_truncated or actual_truncated:
+            findings.append(_finding(
+                "BASELINE_TRUNCATED", "MEDIUM", resource=resource_id,
+                limit=_BASELINE_MAX_PATHS,
+                baseline_truncated=wanted_truncated, report_truncated=actual_truncated,
+                detail=f"resource {resource_id}: comparison is incomplete because a "
+                       f"configuration exceeded {_BASELINE_MAX_PATHS} paths",
+            ))
         for path in sorted(wanted_config):
             if path not in actual_config:
                 findings.append(_finding("MISSING_FIELD", "HIGH", resource=resource_id, field=path,
@@ -1054,7 +1096,11 @@ def compare_config_baseline(
         "findings": _sorted_findings(findings, "resource", "code", "field"),
         "counts": _counts(findings),
         "resources": {"expected": len(expected), "actual": len(actual), "matched": len(set(expected) & set(actual))},
-        "baseline_fields": {key: sorted(_flatten(item["configuration"])) for key, item in sorted(expected.items())},
+        "baseline_fields": {
+            key: sorted(_flatten_bounded(item["configuration"],
+                                         max_paths=_BASELINE_MAX_PATHS)[0])
+            for key, item in sorted(expected.items())
+        },
     }
 
 
@@ -4574,9 +4620,14 @@ def build_evidence_package(
         else:
             problems.append(f"evidence file not found: {text}")
 
-    # The manifest itself is always written to "manifest.json"; reserve that
-    # name so an evidence file with the same name cannot be overwritten by it.
-    used: set[str] = {"manifest.json"}
+    # Reserve the manifest name and every pre-existing filename so that no
+    # input can overwrite the manifest (or an unrelated file already present)
+    # in output_dir (W4_AUDIT_04 A1).  The manifest itself is always written
+    # to "manifest.json" (G-0443).
+    manifest_name = "manifest.json"
+    used: set[str] = {manifest_name}
+    for existing in out.iterdir():
+        used.add(existing.name)
     manifest_files: list[dict[str, Any]] = []
     for path, origin in files:
         data = path.read_bytes()
@@ -5049,11 +5100,27 @@ def _bucket_key(moment: datetime, granularity: str) -> str:
         return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H")
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%d")
 
+def _bucket_utc(moment: datetime) -> datetime:
+    """Normalise a boundary to UTC without reinterpreting naive timestamps.
+
+    Naive boundaries are already understood as UTC by the rest of this
+    module, so they are tagged directly instead of going through the host's
+    local timezone.
+    """
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
 def _bucket_range(start: datetime, end: datetime, granularity: str) -> list[str]:
     step = timedelta(hours=1) if granularity == "hour" else timedelta(days=1)
-    first = datetime(start.year, start.month, start.day, start.hour if granularity == "hour" else 0,
+    start_utc = _bucket_utc(start)
+    end_utc = _bucket_utc(end)
+    first = datetime(start_utc.year, start_utc.month, start_utc.day,
+                     start_utc.hour if granularity == "hour" else 0,
                      tzinfo=timezone.utc)
-    last = datetime(end.year, end.month, end.day, end.hour if granularity == "hour" else 0,
+    last = datetime(end_utc.year, end_utc.month, end_utc.day,
+                    end_utc.hour if granularity == "hour" else 0,
                     tzinfo=timezone.utc)
     if first > last:
         raise ValidationError("start must not be later than end")
