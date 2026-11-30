@@ -930,16 +930,20 @@ def _execute(
                 pending = set()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-        with _CANCEL_LOCK:
-            _CANCEL_EVENTS.pop(run_id, None)
-        with _connection(database) as connection:
-            # Anything still pending here was cut short by an unexpected failure.
-            connection.execute(
-                """UPDATE intel_results SET status = 'error', error = 'the run was interrupted'
-                   WHERE run_id = ? AND status = 'pending'""",
-                (run_id,),
-            )
-            _finish_run(connection, run_id, kind, value, case_id, cancelled=cancel.is_set())
+        try:
+            with _connection(database) as connection:
+                # Anything still pending here was cut short by an unexpected failure.
+                connection.execute(
+                    """UPDATE intel_results SET status = 'error', error = 'the run was interrupted'
+                       WHERE run_id = ? AND status = 'pending'""",
+                    (run_id,),
+                )
+                _finish_run(connection, run_id, kind, value, case_id, cancelled=cancel.is_set())
+        finally:
+            # Only after the final status is committed: cancel_run waits for
+            # this entry to disappear and then reads the run back.
+            with _CANCEL_LOCK:
+                _CANCEL_EVENTS.pop(run_id, None)
 
 
 def cancel_run(database: str, run_id: str) -> dict[str, Any]:

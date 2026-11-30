@@ -250,6 +250,19 @@ class RuntimeTests(Base):
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertEqual(cancelled["sources"][0]["status"], "cancelled")
 
+    def test_cancel_run_waits_for_the_final_status(self):
+        original = intel._finish_run
+
+        def slow_finish(*args, **kwargs):
+            time.sleep(0.5)  # widen the window between the cancel and the final write
+            return original(*args, **kwargs)
+
+        with patch.object(intel, "_finish_run", slow_finish):
+            run = intel.run_query(self.database, value="example.com", connector_ids=["t-slow"], wait=False)
+            time.sleep(0.3)
+            cancelled = intel.cancel_run(self.database, run["id"])
+        self.assertEqual(cancelled["status"], "cancelled")
+
     def test_cache_is_used(self):
         calls = []
 
