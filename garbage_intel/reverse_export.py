@@ -341,7 +341,7 @@ def _sections_from(artifact: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def export_for_ghidra(artifacts: Any, *, as_bytes: bool = False) -> dict[str, Any] | bytes:
-    """Build a JSON-serializable manifest for an external Ghidra session.
+    """G-0751 — build a JSON-serializable manifest for an external Ghidra session.
 
     ``artifacts`` may be a single artifact mapping, an iterable of mappings,
     or raw bytes (hashes are then computed locally). Each exported artifact
@@ -455,7 +455,7 @@ def _find_functions(value: Any, depth: int = 0) -> list[Any]:
 
 
 def import_ghidra_json(data: Any) -> list[dict[str, Any]]:
-    """Normalize functions from a Ghidra JSON export or an already parsed object.
+    """G-0752 — normalize functions from a Ghidra JSON export or a parsed object.
 
     ``data`` may be JSON text, UTF-8 JSON bytes, a dictionary or a list. The
     result is a list of ``{name, address, size, section}`` with integer
@@ -488,7 +488,7 @@ def _csv_role(slug: str) -> str | None:
 
 
 def import_ghidra_csv(text: Any) -> list[dict[str, Any]]:
-    """Normalize functions from a Ghidra CSV export (text or UTF-8 bytes).
+    """G-0752 — normalize functions from a Ghidra CSV export (text or UTF-8 bytes).
 
     Both headed and headless tables are accepted; commas, semicolons and tabs
     are recognized. Rows without a name or an address are skipped.
@@ -533,7 +533,7 @@ def import_ghidra_csv(text: Any) -> list[dict[str, Any]]:
 
 
 def map_functions_to_offsets(functions: Any, sections: Any) -> list[dict[str, Any]]:
-    """Associate normalized functions with file offsets in the original binary.
+    """G-0753 — associate normalized functions with file offsets in the original binary.
 
     ``sections`` is the section table of the artifact (Ghidra memory blocks or
     the ``virtual_address``/``raw_pointer`` table produced by file analysis).
