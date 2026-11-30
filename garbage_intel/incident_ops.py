@@ -420,7 +420,7 @@ class Communication:
 
 
 @dataclass
-class Statement:
+class ApprovedStatement:
     """An approved institutional text; recipient data is deliberately absent."""
 
     id: str
@@ -479,7 +479,7 @@ def attach_statement(
     *,
     evidence_refs: object = None,
     payload: object = None,
-) -> Statement:
+) -> ApprovedStatement:
     """G-0979: attach an already-approved text, without recipient discovery.
 
     Passing ``payload`` allows strict validation of the original mapping so an
@@ -495,7 +495,7 @@ def attach_statement(
             raise ValidationError(
                 "statements must not carry recipient data: " + ", ".join(forbidden)
             )
-    record = Statement(
+    record = ApprovedStatement(
         id=id,
         title=title,
         body=body,
@@ -513,7 +513,7 @@ def attach_statement(
 
 
 @dataclass
-class Dependency:
+class ServiceDependency:
     service: str
     depends_on: list[str] = field(default_factory=list)
     criticality: int = 3
@@ -536,10 +536,10 @@ class Dependency:
         return asdict(self)
 
 
-def set_dependency_matrix(ops: "IncidentOperations", entries: object) -> list[Dependency]:
+def set_dependency_matrix(ops: "IncidentOperations", entries: object) -> list[ServiceDependency]:
     """G-0980: replace the declared service dependency matrix."""
-    matrix = _loads(Dependency, entries, "entries")
-    services: dict[str, Dependency] = {}
+    matrix = _loads(ServiceDependency, entries, "entries")
+    services: dict[str, ServiceDependency] = {}
     for entry in matrix:
         if entry.service in services:
             existing = services[entry.service]
@@ -557,7 +557,7 @@ def build_recovery_order(entries: object) -> dict[str, Any]:
     Pure computation on declared entries.  Services that remain blocked (a
     cycle or a dependency that was not declared) are reported, never acted on.
     """
-    matrix = _loads(Dependency, entries, "entries")
+    matrix = _loads(ServiceDependency, entries, "entries")
     services = {entry.service: entry for entry in matrix}
     # Count every declared dependency, including ones with no declared service:
     # an undeclared dependency can never be satisfied, so its dependent must
@@ -1757,8 +1757,8 @@ class IncidentOperations:
     closed_at: str = ""
     backup_records: list[BackupRecord] = field(default_factory=list)
     communications: list[Communication] = field(default_factory=list)
-    statements: list[Statement] = field(default_factory=list)
-    dependency_matrix: list[Dependency] = field(default_factory=list)
+    statements: list[ApprovedStatement] = field(default_factory=list)
+    dependency_matrix: list[ServiceDependency] = field(default_factory=list)
     closure_criteria: list[ClosureCriterion] = field(default_factory=list)
     post_incident_review: PostIncidentReview | None = None
     retrospective: Retrospective | None = None
@@ -1787,9 +1787,9 @@ class IncidentOperations:
         self.communications = _loads(
             Communication, self.communications, "communications"
         )
-        self.statements = _loads(Statement, self.statements, "statements")
+        self.statements = _loads(ApprovedStatement, self.statements, "statements")
         self.dependency_matrix = _loads(
-            Dependency, self.dependency_matrix, "dependency_matrix"
+            ServiceDependency, self.dependency_matrix, "dependency_matrix"
         )
         self.closure_criteria = _loads(
             ClosureCriterion, self.closure_criteria, "closure_criteria"
@@ -1878,8 +1878,8 @@ __all__ = [
     "IncidentOperations",
     "BackupRecord",
     "Communication",
-    "Statement",
-    "Dependency",
+    "ApprovedStatement",
+    "ServiceDependency",
     "ClosureCriterion",
     "PostIncidentReview",
     "Retrospective",

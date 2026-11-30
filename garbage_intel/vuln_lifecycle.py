@@ -2370,7 +2370,7 @@ class AffectedPackage:
         }
 
 @dataclass(frozen=True)
-class Advisory:
+class NormalizedAdvisory:
     """A normalised advisory with its *native* identifier always preserved."""
 
     source: str
@@ -2409,7 +2409,7 @@ def _aliases(data: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]
                 cves.append(canonical)
     return tuple(aliases), tuple(cves)
 
-def parse_ghsa(raw: Any) -> Advisory:
+def parse_ghsa(raw: Any) -> NormalizedAdvisory:
     """Interpret a GHSA advisory and link any CVEs supplied in ``aliases``.
 
     Accepts a mapping with ``ghsa_id``/``id``, optional ``aliases`` (CVEs are
@@ -2434,7 +2434,7 @@ def parse_ghsa(raw: Any) -> Advisory:
         AffectedPackage(**validate_affected_range(item))
         for item in _sequence(data.get("affected", []), "affected")
     )
-    return Advisory(
+    return NormalizedAdvisory(
         source="ghsa",
         source_id=ghsa_id.upper(),
         cves=cves,
@@ -2443,7 +2443,7 @@ def parse_ghsa(raw: Any) -> Advisory:
         affected=affected,
     )
 
-def import_osv(raw: Any) -> Advisory:
+def import_osv(raw: Any) -> NormalizedAdvisory:
     """Import an OSV record, validating package identifiers and ranges.
 
     OSV's own ``id`` (``GHSA-*``, ``PYSEC-*``, ``RUSTSEC-*``, ...) is kept as
@@ -2458,7 +2458,7 @@ def import_osv(raw: Any) -> Advisory:
         AffectedPackage(**validate_affected_range(item))
         for item in _sequence(data.get("affected", []), "affected")
     )
-    return Advisory(
+    return NormalizedAdvisory(
         source="osv",
         source_id=osv_id,
         cves=cves,
@@ -2467,12 +2467,12 @@ def import_osv(raw: Any) -> Advisory:
         affected=affected,
     )
 
-def native_identifier(advisory: Advisory | Mapping[str, Any]) -> str:
+def native_identifier(advisory: NormalizedAdvisory | Mapping[str, Any]) -> str:
     """Return the CVE if informed, else the source's own identifier (G-0637).
 
-    Accepts an :class:`Advisory` or a plain mapping; never fabricates an ID.
+    Accepts an :class:`NormalizedAdvisory` or a plain mapping; never fabricates an ID.
     """
-    if isinstance(advisory, Advisory):
+    if isinstance(advisory, NormalizedAdvisory):
         return advisory.cves[0] if advisory.cves else advisory.source_id
     data = _mapping(advisory, "advisory")
     cves = data.get("cves") or []
@@ -3282,7 +3282,7 @@ __all__ = [
     'is_affected_version',
     'version_status',
     'AffectedPackage',
-    'Advisory',
+    'NormalizedAdvisory',
     'parse_ghsa',
     'import_osv',
     'validate_affected_range',

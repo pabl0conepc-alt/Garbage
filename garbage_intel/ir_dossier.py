@@ -403,7 +403,7 @@ class RetentionWindow(Record):
 
 
 @dataclass
-class Dependency(Record):
+class OperationalDependency(Record):
     """An operational dependency declared by the administrator."""
 
     id: str
@@ -493,7 +493,7 @@ class TaskNode(Record):
 
 
 @dataclass
-class Statement(Record):
+class DossierStatement(Record):
     """A fact, hypothesis, risk or decision kept in its own report section."""
 
     id: str
@@ -597,10 +597,10 @@ _LIST_FIELDS: dict[str, type] = {
     "failed_attempts": FailedAttempt,
     "acquisition_order": AcquisitionStep,
     "log_sources": LogSource,
-    "dependencies": Dependency,
+    "dependencies": OperationalDependency,
     "service_impacts": ServiceImpact,
     "tasks": TaskNode,
-    "statements": Statement,
+    "statements": DossierStatement,
     "impact_assessments": ImpactAssessment,
     "isolations": Isolation,
     "restore_events": RestoreEvent,
@@ -626,10 +626,10 @@ class IRDossier(Record):
     collection_checklist: dict[str, list[ChecklistItem]] = field(default_factory=dict)
     log_sources: list[LogSource] = field(default_factory=list)
     retention: RetentionWindow = field(default_factory=RetentionWindow)
-    dependencies: list[Dependency] = field(default_factory=list)
+    dependencies: list[OperationalDependency] = field(default_factory=list)
     service_impacts: list[ServiceImpact] = field(default_factory=list)
     tasks: list[TaskNode] = field(default_factory=list)
-    statements: list[Statement] = field(default_factory=list)
+    statements: list[DossierStatement] = field(default_factory=list)
     impact_assessments: list[ImpactAssessment] = field(default_factory=list)
     isolations: list[Isolation] = field(default_factory=list)
     restore_events: list[RestoreEvent] = field(default_factory=list)
@@ -1131,9 +1131,9 @@ def add_dependency(
     declared_by_role: str,
     required_by: object = None,
     note: str = "",
-) -> Dependency:
+) -> OperationalDependency:
     """G-0960: inventory of operational dependencies declared by an admin."""
-    record = Dependency(
+    record = OperationalDependency(
         id=id,
         name=name,
         kind=kind,
@@ -1329,9 +1329,9 @@ def add_statement(
     text: str,
     at: str,
     evidence_refs: object = None,
-) -> Statement:
+) -> DossierStatement:
     """G-0972: add a fact, hypothesis, risk or decision to its own section."""
-    record = Statement(
+    record = DossierStatement(
         id=id,
         kind=kind,
         text=text,
@@ -1531,7 +1531,7 @@ __all__ = [
     "AuthorizedAction",
     "ChecklistItem",
     "Decision",
-    "Dependency",
+    "OperationalDependency",
     "EvidenceSource",
     "FailedAttempt",
     "IRDossier",
@@ -1543,7 +1543,7 @@ __all__ = [
     "RestoreEvent",
     "RetentionWindow",
     "ServiceImpact",
-    "Statement",
+    "DossierStatement",
     "StatusChange",
     "TaskNode",
     "acquisition_summary",

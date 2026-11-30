@@ -150,7 +150,7 @@ def _parse_timestamp(value: str) -> datetime:
 
 
 @dataclass(frozen=True)
-class HuntEvent:
+class WorkbenchEvent:
     """One technical event with an explicit timestamp and a declared zone."""
 
     event_id: str
@@ -199,23 +199,23 @@ class Heatmap:
         }
 
 
-def _coerce_events(events: Iterable[Any]) -> list[HuntEvent]:
+def _coerce_events(events: Iterable[Any]) -> list[WorkbenchEvent]:
     if isinstance(events, (str, bytes, Mapping)):
-        raise TypeError("events must be an iterable of HuntEvent or dict")
-    result: list[HuntEvent] = []
+        raise TypeError("events must be an iterable of WorkbenchEvent or dict")
+    result: list[WorkbenchEvent] = []
     for item in events:
-        if isinstance(item, HuntEvent):
+        if isinstance(item, WorkbenchEvent):
             result.append(item)
         elif isinstance(item, Mapping):
             result.append(
-                HuntEvent(
+                WorkbenchEvent(
                     event_id=item.get("event_id", item.get("id")),
                     timestamp=item.get("timestamp"),
                     timezone=item.get("timezone", "UTC"),
                 )
             )
         else:
-            raise TypeError("events must be HuntEvent instances or mappings")
+            raise TypeError("events must be WorkbenchEvent instances or mappings")
         if len(result) > MAX_RECORDS:
             raise WorkbenchError(f"too many events (limit {MAX_RECORDS})")
     return result
@@ -1300,7 +1300,7 @@ def index_from_templates() -> HuntIndex:
 
 __all__ = [
     "VERSION", "WEEKDAYS", "HOURS", "DEFAULT_HIDDEN_FIELDS", "WorkbenchError",
-    "HuntEvent", "HeatCell", "Heatmap", "build_heatmap",
+    "WorkbenchEvent", "HeatCell", "Heatmap", "build_heatmap",
     "DayComparison", "DayComparisonReport", "compare_equivalent_days",
     "ExportPolicy", "apply_export_policy", "export_hunt_records",
     "AggregateRow", "AggregateExport", "aggregate_export",
