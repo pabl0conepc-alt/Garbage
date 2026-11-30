@@ -5,12 +5,16 @@ Scope (read-only): `garbage_intel/series_*.py` (10 modules), `tests/test_series*
 `/api/series/*` surface of `garbage_intel/api.py`, and `web/views-series.js`
 (with the additive `web/index.html` / `web/app.js` wiring). No source file was
 modified and no `git add` / `git commit` was run; this report is the only file
-written.
+written. Other Fase C agents edited `series_index.py`, its docs and tests
+concurrently; the findings below were re-checked against the tree after those
+edits (the mandated commands were run twice: 323 tests at first audit, 326 after
+the concurrent edits).
 
 ## Verdict
 
 **PASS WITH FINDINGS — no blocker.** The mandated checks are green
-(323 series tests `OK`; `compileall` exit 0). The shared contract is honoured at
+(323 series tests at first audit, 326 after concurrent agent edits — both
+`OK`; `compileall` exit 0). The shared contract is honoured at
 runtime by all nine series consumers, the layer graph is acyclic, all nine
 closed capabilities map to real functions and real tests, and no series module
 imports `db.py`, a third-party package or any network/subprocess/exec primitive.
@@ -128,7 +132,7 @@ format is documented (`docs/SERIES_VALIDATION.md:66-73`), so this is a note only
 
 | # | Command / method | Result |
 | --- | --- | --- |
-| 1 | `python3 -m unittest discover -s tests -p 'test_series*.py' -q` | `Ran 323 tests ... OK` (~91 s) |
+| 1 | `python3 -m unittest discover -s tests -p 'test_series*.py' -q` | first audit: `Ran 323 tests ... OK` (~91 s); re-run after concurrent edits: `Ran 326 tests ... OK` (~84 s) |
 | 2 | `python3 -m compileall -q garbage_intel tests` | exit 0, no output |
 | 3 | Fresh-process import graph for each `series_*` module and `api` | `common → errors`; `catalog/index/validation/integrity/classifier/explain/export → common` (+ documented sibling reuse of `temporal_hunt`, `validation`, `catalog`); `report → all of the above`; `watch → common, catalog, integrity`; `api → series_*`. No series module imports `api` or `web`; no cycle. |
 | 4 | AST/grep of every import and call in `series_*.py` | stdlib only plus local siblings; no `db.py`, SQL, third-party, `socket`, `subprocess`, `urllib`, `eval`/`exec`, threads, timers or schedulers. `__import__` in `series_report.py:87-93` takes only six hard-coded literals. Writes occur only in `series_index.write_index()` and `series_watch.write_watch_state()` at explicit operator paths (temp+fsync+`os.replace`). |

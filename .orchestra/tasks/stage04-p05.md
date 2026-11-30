@@ -1,7 +1,7 @@
 ---
 id: "T005"
 title: "CTI validation and integrity"
-status: running
+status: done
 depends_on: "["T001", "T002"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -29,6 +29,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] python3 -m unittest tests.test_cti_bundle_integrity -v passes
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P05 CTI validation/integrity verbs, 30 tests passing
+files_changed: garbage_intel/cti_bundle_integrity.py, tests/test_cti_bundle_integrity.py, docs/CTI_BUNDLE_INTEGRITY.md, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage04-p05.md

@@ -43,11 +43,11 @@
     "agent-39-classification.md"
   ],
   "counts": {
-    "existing": 207,
-    "partial": 348,
-    "planned": 134,
+    "existing": 240,
+    "partial": 321,
+    "planned": 131,
     "rejected": 0,
-    "needs_research": 43
+    "needs_research": 40
   },
   "unclassified": [],
   "capabilities": {
@@ -33988,9 +33988,9 @@
         44630,
         44631
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/cti_platforms.py:431` (`_misp_lookup`, tested `tests/test_cti_platforms.py`), `:338` (`pushes`), `:553` (registered `misp` connector); `garbage_intel/monitoring.py:146,262` (`create_monitor`/`run_monitor`)",
-      "notes": "Own-MISP attribute lookup and generic scheduling exist; no watcher/diff over MISP events and no taxonomy data model to follow.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_reporting.py` `track_cti`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_reporting.py` `test_without_hooks_detects_added_removed_and_changed`, `test_no_scheduler_or_timestamps`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-20-classification.md",
       "proposal_count": 81
     },
@@ -34079,9 +34079,9 @@
         44144,
         44145
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/cti_export.py:491` (`_MISP_TYPES`), `:549` (`misp-galaxy:mitre-attack-pattern` tag, tested `tests/test_cti_export.py:102`); `garbage_intel/cti_platforms.py:82` (`_validate_misp_event`)",
-      "notes": "Attribute types/categories are assigned when building a MISP event and event structure is validated; no classifier for MISP events or taxonomies.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_inventory.py` `classify_cti`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_inventory.py` `test_misp_types_and_attribute_type_code`, `test_order_independent_classification`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-20-classification.md",
       "proposal_count": 81
     },
@@ -34170,9 +34170,9 @@
         43982,
         43983
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/unix_artifacts_ext.py:310` (`compare_snapshot_items`, generic); `garbage_intel/temporal_hunt.py:1067` (`compare_timelines`, generic); no MISP-specific compare after searching `garbage_intel/**`",
-      "notes": "Only generic compare primitives exist; no comparison of MISP events or of taxonomies between instances/snapshots.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_compare.py` `compare_cti_bundles`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_compare.py` `test_reports_added_removed_and_changed_by_declared_stix_id`, `test_collections_are_compared_by_stable_id`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-20-classification.md",
       "proposal_count": 81
     },
@@ -34261,9 +34261,9 @@
         44063,
         44064
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/dossier.py:1167-1188` (own-MISP events correlated with an indicator in a report section); `garbage_intel/cti_platforms.py:424` (`_misp_attribute_page`, groups attributes by event)",
-      "notes": "Correlating a value to own-MISP events works for the dossier; no event↔taxonomy or taxonomy↔indicator correlation operation.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_compare.py` `correlate_cti_records`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_compare.py` `test_misp_event_links_to_attributes_objects_and_related_events`, `test_people_are_never_linked_or_emitted`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-20-classification.md",
       "proposal_count": 81
     },
@@ -34352,9 +34352,9 @@
         44225,
         44226
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/cti_platforms.py:323` (`_push_record`), `:338` (`pushes` history); no MISP event/taxonomy diff after searching `garbage_intel/**`",
-      "notes": "Push history is recorded; no before/after diff or change summary for MISP events or taxonomies.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_compare.py` `detect_cti_changes`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_compare.py` `test_flat_before_after_verdicts_with_reason_codes`, `test_no_guessed_identity_across_different_ids`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-20-classification.md",
       "proposal_count": 81
     },
@@ -34443,9 +34443,9 @@
         44306,
         44307
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/dossier.py:1167` (\"what your own MISP holds\" helper), `:1184` (report section); `garbage_intel/cti_platforms.py:424`",
-      "notes": "The dossier explains what own MISP knows about a value; no explanation of MISP events/taxonomies themselves or their meaning.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_reporting.py` `explain_cti`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_reporting.py` `test_statements_carry_reason_codes_and_provenance`, `test_no_causal_language`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-20-classification.md",
       "proposal_count": 81
     },
@@ -34534,9 +34534,9 @@
         44387,
         44388
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/cti_export.py:500` (`build_misp`, tested `tests/test_cti_export.py:102`), `:327` (`_misp_distribution`), `:491` (`_MISP_TYPES`); `garbage_intel/reporting.py:234,856`",
-      "notes": "Tested `build_misp` exports a case **into** MISP JSON; no export **of** MISP events/taxonomies into the nine proposal formats.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_reporting.py` `export_cti`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_reporting.py` `test_all_formats_supported`, `test_people_fields_omitted_in_every_format`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-20-classification.md",
       "proposal_count": 81
     },
@@ -34625,9 +34625,9 @@
         44468,
         44469
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/dossier.py:1184` (\"Na sua base (MISP e OpenCTI)\" section), `:1188`; `garbage_intel/reporting.py:390,659,856`",
-      "notes": "One dossier section reports own-MISP holdings; no generic MISP event/taxonomy report generator with section selection.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_reporting.py` `cti_report_sections`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_reporting.py` `test_sections_are_validated_and_ordered`, `test_method_statement_is_generated_from_supplied_data`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-20-classification.md",
       "proposal_count": 81
     },
@@ -34716,9 +34716,9 @@
         44549,
         44550
       ],
-      "status": "needs_research",
-      "evidence": "No local MISP event/taxonomy index found after searching `garbage_intel/**/*.py`, `tools/**`, `web/**`, `tests/**`; only remote attribute lookup at `garbage_intel/cti_platforms.py:431-470`, export builder at `garbage_intel/cti_export.py:500`, and \"not delivered\" note for MISP-event bulk import at `docs/ROADMAP.md:70-72`. `PyMISP` occurs only in `.orchestra/input/clusters/stage01-slice-21.md:4` and `docs/implementation/BACKLOG_CLUSTERS.json:46863`; \"taxonomia\" only in `docs/PLANO_OSINT_CSINT.md:54`.",
-      "notes": "No PyMISP adapter or taxonomy model is vendored; external tool availability/licence cannot be verified offline. Remote lookup by IOC value is not a local index.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_inventory.py` `index_cti`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_inventory.py` `test_index_document_is_serializable_and_bounded`, `test_query_by_id_type_family_and_field`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-21-classification.md",
       "proposal_count": 81
     },
@@ -34807,9 +34807,9 @@
         43820,
         43821
       ],
-      "status": "needs_research",
-      "evidence": "Same negative search as #1. Adjacent code is push history (`garbage_intel/cti_platforms.py:338-342`) and server version check (`:304-316`), neither an inventory; documented integration is case→MISP plus IOC lookup (`README.md:44`, `docs/CTI_PLATFORMS_IMPROVEMENTS.md:1-6`).",
-      "notes": "Not a duplicate of #1: inventory (listing events/taxonomies) and index (searchable index) are distinct verbs, but both need the same missing MISP data model. PyMISP availability unknown.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_inventory.py` `inventory_cti`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_inventory.py` `test_order_does_not_change_catalogue_or_json`, `test_reader_provenance_is_kept_per_field`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-21-classification.md",
       "proposal_count": 81
     },
@@ -34898,9 +34898,9 @@
         43901,
         43902
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/cti_platforms.py:82-97` `_validate_misp_event` checks `Event` wrapper, uuid, `Attribute` list and per-attribute type/value before a push; called at `:345-358`; tested at `tests/test_cti_platforms_improvements.py:76-93`.",
-      "notes": "Real, tested event validation exists, but only for events generated from a local case; no validation of arbitrary/imported MISP events and no taxonomy validation at all (`docs/PLANO_OSINT_CSINT.md:54` is the only taxonomy mention).",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_integrity.py` `validate_cti`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_integrity.py` `test_valid_bundle_has_no_issues`, `test_missing_required_field_is_per_record_and_stable`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-21-classification.md",
       "proposal_count": 81
     },
@@ -34989,9 +34989,9 @@
         44711,
         44712
       ],
-      "status": "needs_research",
-      "evidence": "No integrity check for MISP events or taxonomies after searching the same paths; `garbage_intel/cti_platforms.py:304-316` only reports server version, and generic integrity tooling is scoped elsewhere (`garbage_intel/evidence.py:300`, `garbage_intel/forensic_acquisition.py:599`).",
-      "notes": "No hash/signature verification of MISP objects; PyMISP not vendored, availability unknown. Not people/credential profiling — safe in scope if implemented against the analyst's own server.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_integrity.py` `verify_cti_integrity`; `garbage_intel/cti_bundle_reader.py` `read_misp_export`; `tests/test_cti_bundle_integrity.py` `test_identical_bundle_verifies`, `test_edit_sets_first_mismatch`; `tests/test_cti_bundle_reader.py` `test_misp_event_export_creates_event_attribute_object_and_tag_records`",
+      "notes": "Offline MISP bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-21-classification.md",
       "proposal_count": 81
     },
@@ -40540,9 +40540,9 @@
         45602,
         45603
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/monitoring.py:1-8,357`; `garbage_intel/cti_platforms.py:555-556`; `docs/implementation/BACKLOG_CLUSTERS.json:54649`",
-      "notes": "Saved monitors re-run searches (the `opencti` connector can be selected) and diff findings by (source, result type, value). No dedicated tracker for STIX objects or OpenCTI object state over time.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_reporting.py` `track_cti`; `garbage_intel/cti_bundle_reader.py` `read_opencti_export`; `tests/test_cti_bundle_reporting.py` `test_without_hooks_detects_added_removed_and_changed`, `test_no_scheduler_or_timestamps`; `tests/test_cti_bundle_reader.py` `test_opencti_graphql_edges_are_normalised_with_provenance`",
+      "notes": "Offline OpenCTI bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-24-classification.md",
       "proposal_count": 81
     },
@@ -40631,9 +40631,9 @@
         45116,
         45117
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/cti_export.py:31-45`; `docs/CTI_EXPORT.md:29-45`; `garbage_intel/modules/attack.py:206`; `garbage_intel/cti_platforms.py:508-509`",
-      "notes": "Classification exists for exported objects (internal labels → TLP marking definitions), ATT&CK object types and OpenCTI `entity_type`/labels in lookups. No general classifier for arbitrary STIX objects.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_inventory.py` `classify_cti`; `garbage_intel/cti_bundle_reader.py` `read_opencti_export`; `tests/test_cti_bundle_inventory.py` `test_opencti_extension_is_classified_as_opencti`, `test_order_independent_classification`; `tests/test_cti_bundle_reader.py` `test_opencti_graphql_edges_are_normalised_with_provenance`",
+      "notes": "Offline OpenCTI bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-24-classification.md",
       "proposal_count": 81
     },
@@ -40722,9 +40722,9 @@
         44954,
         44955
       ],
-      "status": "planned",
-      "evidence": "no match after searching the same paths for STIX object comparison; proposal only at `docs/implementation/BACKLOG_CLUSTERS.json:54895`",
-      "notes": "The comparison feature compares two saved queries (`README.md:30`), not STIX objects; TAXII `compare_resources_with_metrics` compares Kubernetes resources.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_compare.py` `compare_cti_bundles`; `garbage_intel/cti_bundle_reader.py` `read_opencti_export`; `tests/test_cti_bundle_compare.py` `test_reports_added_removed_and_changed_by_declared_stix_id`, `test_collections_are_compared_by_stable_id`; `tests/test_cti_bundle_reader.py` `test_opencti_graphql_edges_are_normalised_with_provenance`",
+      "notes": "Offline OpenCTI bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-24-classification.md",
       "proposal_count": 81
     },
@@ -40813,9 +40813,9 @@
         45035,
         45036
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/cti_export.py:418-440,456-463`; `garbage_intel/modules/attack.py:206`",
-      "notes": "Export emits STIX `relationship` SDOs linking indicators, SCOs, techniques and notes, and ATT&CK parsing links techniques/tactics/groups via refs. No standalone STIX-object correlation engine.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_compare.py` `correlate_cti_records`; `garbage_intel/cti_bundle_reader.py` `read_opencti_export`; `tests/test_cti_bundle_compare.py` `test_opencti_entity_links_use_declared_ids`, `test_people_are_never_linked_or_emitted`; `tests/test_cti_bundle_reader.py` `test_opencti_graphql_edges_are_normalised_with_provenance`",
+      "notes": "Offline OpenCTI bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-24-classification.md",
       "proposal_count": 81
     },
@@ -40904,9 +40904,9 @@
         45197,
         45198
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/modules/attack.py:115,134,252-257`; `garbage_intel/monitoring.py:357`; `garbage_intel/cti_platforms.py:388-397`",
-      "notes": "ATT&CK refresh records bundle version/digest changes, monitors diff search findings, and OpenCTI report resends update the same stable `report--` id. No generic change detection on arbitrary STIX objects.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_compare.py` `detect_cti_changes`; `garbage_intel/cti_bundle_reader.py` `read_opencti_export`; `tests/test_cti_bundle_compare.py` `test_flat_before_after_verdicts_with_reason_codes`, `test_no_guessed_identity_across_different_ids`; `tests/test_cti_bundle_reader.py` `test_opencti_graphql_edges_are_normalised_with_provenance`",
+      "notes": "Offline OpenCTI bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-24-classification.md",
       "proposal_count": 81
     },
@@ -40995,9 +40995,9 @@
         45278,
         45279
       ],
-      "status": "planned",
-      "evidence": "no match after searching the same paths for a STIX object explainer; proposal only at `docs/implementation/BACKLOG_CLUSTERS.json:55264`",
-      "notes": "\"Inspect value\" explains indicators/artifacts (`README.md:158-160`), not STIX objects or their relationships.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_reporting.py` `explain_cti`; `garbage_intel/cti_bundle_reader.py` `read_opencti_export`; `tests/test_cti_bundle_reporting.py` `test_statements_carry_reason_codes_and_provenance`, `test_no_causal_language`; `tests/test_cti_bundle_reader.py` `test_opencti_graphql_edges_are_normalised_with_provenance`",
+      "notes": "Offline OpenCTI bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-24-classification.md",
       "proposal_count": 81
     },
@@ -41268,9 +41268,9 @@
         45521,
         45522
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/modules/attack.py:99-206`; `garbage_intel/modules/taxii.py:222,319,385`; `README.md:49`",
-      "notes": "Attack indexes the official ATT&CK STIX bundle into compact tables; TAXII pulls and stores STIX objects and can promote indicators into a case. No generic STIX object index; bulk STIX bundle import is explicitly not delivered (`docs/ROADMAP.md:70-72`).",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_inventory.py` `index_cti`; `garbage_intel/cti_bundle_reader.py` `read_opencti_export`; `tests/test_cti_bundle_inventory.py` `test_index_document_is_serializable_and_bounded`, `test_query_by_id_type_family_and_field`; `tests/test_cti_bundle_reader.py` `test_opencti_graphql_edges_are_normalised_with_provenance`",
+      "notes": "Offline OpenCTI bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-24-classification.md",
       "proposal_count": 81
     },
@@ -41359,9 +41359,9 @@
         44792,
         44793
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/modules/taxii.py:152,191,319`; `garbage_intel/modules/attack.py:206`; `garbage_intel/cti_platforms.py:474-508`",
-      "notes": "TAXII server/collection/object listings, the ATT&CK object inventory and OpenCTI observable lookups exist. No inventory of all STIX objects in an OpenCTI instance.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_inventory.py` `inventory_cti`; `garbage_intel/cti_bundle_reader.py` `read_opencti_export`; `tests/test_cti_bundle_inventory.py` `test_order_does_not_change_catalogue_or_json`, `test_reader_provenance_is_kept_per_field`; `tests/test_cti_bundle_reader.py` `test_opencti_graphql_edges_are_normalised_with_provenance`",
+      "notes": "Offline OpenCTI bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-24-classification.md",
       "proposal_count": 81
     },
@@ -41450,9 +41450,9 @@
         44873,
         44874
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/modules/attack.py:107-112,209-224`; `garbage_intel/cti_platforms.py:100-125`; `docs/CTI_EXPORT.md:47-63`",
-      "notes": "Bundle shape, ATT&CK version/digest, GraphQL variables, report input and TLP distribution are validated. No full STIX 2.1 schema validation of arbitrary objects.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_integrity.py` `validate_cti`; `garbage_intel/cti_bundle_reader.py` `read_opencti_export`; `tests/test_cti_bundle_integrity.py` `test_valid_bundle_has_no_issues`, `test_missing_required_field_is_per_record_and_stable`; `tests/test_cti_bundle_reader.py` `test_opencti_graphql_edges_are_normalised_with_provenance`",
+      "notes": "Offline OpenCTI bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-24-classification.md",
       "proposal_count": 81
     },
@@ -41541,9 +41541,9 @@
         45683,
         45684
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/modules/attack.py:221,252`; `README.md:21,364-365`",
-      "notes": "ATT&CK bundle digest/sha256 is checked and recorded; evidence files have SHA-256 plus a hash chain. No integrity verification (hash/signature) for arbitrary STIX objects or bundles.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_integrity.py` `verify_cti_integrity`; `garbage_intel/cti_bundle_reader.py` `read_opencti_export`; `tests/test_cti_bundle_integrity.py` `test_identical_bundle_verifies`, `test_edit_sets_first_mismatch`; `tests/test_cti_bundle_reader.py` `test_opencti_graphql_edges_are_normalised_with_provenance`",
+      "notes": "Offline OpenCTI bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-24-classification.md",
       "proposal_count": 81
     },
@@ -48184,9 +48184,9 @@
         46574,
         46575
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/modules/taxii.py:222` `pull` (incremental `added_after` at `:242`, stored `modified` at `:282`, `last_pull_at` at `:312`, `taxii_pulls` ledger at `:308`), `:191` `collections`, `:319` `list_objects`; `garbage_intel/modules/attack.py:252-257`; `garbage_intel/monitoring.py:357` (generic queries only); `docs/implementation/BACKLOG_CLUSTERS.json:64981`",
-      "notes": "TAXII incremental pulls and ATT&CK bundle refresh record version/digest over time, but there is no dedicated tracker/schedule that follows arbitrary STIX bundles or TAXII collections.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_reporting.py` `track_cti`; `garbage_intel/cti_bundle_reader.py` `read_stix_bundle`; `tests/test_cti_bundle_reporting.py` `test_without_hooks_detects_added_removed_and_changed`, `test_no_scheduler_or_timestamps`; `tests/test_cti_bundle_reader.py` `test_read_stix_bundle_emits_objects_with_field_provenance`",
+      "notes": "Offline STIX/TAXII bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-28-classification.md",
       "proposal_count": 81
     },
@@ -48275,9 +48275,9 @@
         46088,
         46089
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/modules/taxii.py:191` `collections` (can_read/can_write), `:255` `by_type` counts, `:319` `list_objects` (`object_type` filter); `garbage_intel/cti_export.py:167` `classification_to_tlp`; `docs/CTI_EXPORT.md:29-45`; `docs/implementation/BACKLOG_CLUSTERS.json:65104`",
-      "notes": "Only collection metadata, STIX type counts/filters and export-time TLP classification; no general classifier of arbitrary STIX bundles/collections (e.g. confidence, TLP, marking, pattern scope on ingest).",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_inventory.py` `classify_cti`; `garbage_intel/cti_bundle_reader.py` `read_stix_bundle`; `tests/test_cti_bundle_inventory.py` `test_stix_types_deterministic_with_reason_codes`, `test_order_independent_classification`; `tests/test_cti_bundle_reader.py` `test_read_stix_bundle_emits_objects_with_field_provenance`",
+      "notes": "Offline STIX/TAXII bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-28-classification.md",
       "proposal_count": 81
     },
@@ -48366,9 +48366,9 @@
         45926,
         45927
       ],
-      "status": "planned",
-      "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:65227`; no match after searching `garbage_intel/cti_export.py`, `garbage_intel/modules/taxii.py`, `garbage_intel/modules/attack.py`, `garbage_intel/compare.py`; `garbage_intel/compare.py:79` compares saved search runs, not STIX; `sbom.py` comparators operate on SBOM, not STIX",
-      "notes": "No STIX bundle/collection diff or comparison (objects, relationships, versions, markings) exists; the two-query comparison in the README is a different feature.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_compare.py` `compare_cti_bundles`; `garbage_intel/cti_bundle_reader.py` `read_stix_bundle`; `tests/test_cti_bundle_compare.py` `test_reports_added_removed_and_changed_by_declared_stix_id`, `test_collections_are_compared_by_stable_id`; `tests/test_cti_bundle_reader.py` `test_read_stix_bundle_emits_objects_with_field_provenance`",
+      "notes": "Offline STIX/TAXII bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-28-classification.md",
       "proposal_count": 81
     },
@@ -48457,9 +48457,9 @@
         46007,
         46008
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/cti_export.py:369-485` `build_stix` (relationship SDOs around `:418-463` linking indicators/SCOs/techniques/notes), `:167` TLP; `garbage_intel/modules/attack.py:99` `parse_bundle` (technique/tactic/group refs around `:206`); `garbage_intel/modules/taxii.py:385` `indicators_to_case` (observables into case for indicator correlation); `docs/implementation/BACKLOG_CLUSTERS.json:65350`",
-      "notes": "Export and ATT&CK parsing emit/link STIX relationships and pulled indicators can be correlated in a case, but there is no standalone correlation engine driven from arbitrary STIX bundles/collections.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_compare.py` `correlate_cti_records`; `garbage_intel/cti_bundle_reader.py` `read_stix_bundle`; `tests/test_cti_bundle_compare.py` `test_stix_relationship_link_with_provenance`, `test_people_are_never_linked_or_emitted`; `tests/test_cti_bundle_reader.py` `test_read_stix_bundle_emits_objects_with_field_provenance`",
+      "notes": "Offline STIX/TAXII bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-28-classification.md",
       "proposal_count": 81
     },
@@ -48548,9 +48548,9 @@
         46169,
         46170
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/modules/taxii.py:228,242-249` (`added_after`/`match[type]` incremental pull), `:277-295` upsert keyed by `modified`, `:305-316` pull status/`by_type`; `garbage_intel/modules/attack.py:281-312` refresh resolves newest index version",
-      "notes": "Incremental ingestion and ATT&CK version detection exist, but no function diffs two STIX bundles or two TAXII collections and no change report is emitted. Arbitrary bundle import is explicitly not delivered (`docs/ROADMAP.md:70-72`). Not a duplicate of #13 (different domain/implementation).",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_compare.py` `detect_cti_changes`; `garbage_intel/cti_bundle_reader.py` `read_stix_bundle`; `tests/test_cti_bundle_compare.py` `test_flat_before_after_verdicts_with_reason_codes`, `test_no_guessed_identity_across_different_ids`; `tests/test_cti_bundle_reader.py` `test_read_stix_bundle_emits_objects_with_field_provenance`",
+      "notes": "Offline STIX/TAXII bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-29-classification.md",
       "proposal_count": 81
     },
@@ -48639,9 +48639,9 @@
         46250,
         46251
       ],
-      "status": "partial",
-      "evidence": "No dedicated explain function after searching `garbage_intel/modules/taxii.py`, `garbage_intel/cti_export.py`, `garbage_intel/modules/attack.py`; adjacent only: `garbage_intel/modules/taxii.py:356-368` raw `get_object`, `:371-382` `pattern_values`, `garbage_intel/modules/attack.py:377-418` technique detail, `:496` suggestions",
-      "notes": "Raw JSON/detail views are returned; there is no human-readable explanation of a bundle or collection as a whole.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_reporting.py` `explain_cti`; `garbage_intel/cti_bundle_reader.py` `read_stix_bundle`; `tests/test_cti_bundle_reporting.py` `test_statements_carry_reason_codes_and_provenance`, `test_no_causal_language`; `tests/test_cti_bundle_reader.py` `test_read_stix_bundle_emits_objects_with_field_provenance`",
+      "notes": "Offline STIX/TAXII bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-29-classification.md",
       "proposal_count": 81
     },
@@ -48730,9 +48730,9 @@
         46331,
         46332
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/cti_export.py:369-485` `build_stix` emits a STIX 2.1 bundle; `garbage_intel/api.py:1395-1397` export route; `tests/test_cti_export.py:67`; `docs/CTI_EXPORT.md:1-3`",
-      "notes": "Bundle export is working and tested. No TAXII collection export/push: the adapter is deliberately read-only (`garbage_intel/modules/taxii.py:1-10`, module docstring).",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_reporting.py` `export_cti`; `garbage_intel/cti_bundle_reader.py` `read_stix_bundle`; `tests/test_cti_bundle_reporting.py` `test_all_formats_supported`, `test_people_fields_omitted_in_every_format`; `tests/test_cti_bundle_reader.py` `test_read_stix_bundle_emits_objects_with_field_provenance`",
+      "notes": "Offline STIX/TAXII bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-29-classification.md",
       "proposal_count": 81
     },
@@ -48821,9 +48821,9 @@
         46412,
         46413
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/cti_export.py:465-480` STIX `report` object inside the exported bundle; `garbage_intel/modules/taxii.py:305-316` pull summary; `garbage_intel/modules/attack.py:315-326` status counts; `tests/test_cti_export.py:67`",
-      "notes": "A STIX report object is produced only for a *case* export; there is no report generator over an arbitrary imported bundle/collection, and bulk STIX bundle import is missing (`docs/ROADMAP.md:70-72`).",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_reporting.py` `cti_report_sections`; `garbage_intel/cti_bundle_reader.py` `read_stix_bundle`; `tests/test_cti_bundle_reporting.py` `test_sections_are_validated_and_ordered`, `test_method_statement_is_generated_from_supplied_data`; `tests/test_cti_bundle_reader.py` `test_read_stix_bundle_emits_objects_with_field_provenance`",
+      "notes": "Offline STIX/TAXII bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-29-classification.md",
       "proposal_count": 81
     },
@@ -48912,9 +48912,9 @@
         46493,
         46494
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/db.py:1018,1186` SQL indexes for attack/taxii tables; `garbage_intel/modules/taxii.py:277-295,339-342` stored objects + LIKE search; `garbage_intel/modules/attack.py:228-253,419-435` parse/store/search; `garbage_intel/cti_export.py:105-116` deterministic SDO/SCO ids",
-      "notes": "Ingestion into indexed SQLite tables and LIKE search exist; no FTS/search index over STIX bundle content and no collection-level indexing API for imported bundles.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_inventory.py` `index_cti`; `garbage_intel/cti_bundle_reader.py` `read_stix_bundle`; `tests/test_cti_bundle_inventory.py` `test_index_document_is_serializable_and_bounded`, `test_query_by_id_type_family_and_field`; `tests/test_cti_bundle_reader.py` `test_read_stix_bundle_emits_objects_with_field_provenance`",
+      "notes": "Offline STIX/TAXII bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-29-classification.md",
       "proposal_count": 81
     },
@@ -49094,9 +49094,9 @@
         45845,
         45846
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/modules/attack.py:99-206` bounded `parse_bundle` validation, `:209-225` `_validate_parsed`; `tests/test_cti_detections_improvements.py:250-268`; `garbage_intel/cti_export.py:281-303` `validate_distribution`; `tests/test_cti_export.py:140`",
-      "notes": "Validates ATT&CK bundle shape/IDs and export TLP/audience policy. No full STIX 2.1 schema validation of arbitrary bundles/collections (offline stdlib-only; `stix2` not used).",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_integrity.py` `validate_cti`; `garbage_intel/cti_bundle_reader.py` `read_stix_bundle`; `tests/test_cti_bundle_integrity.py` `test_valid_bundle_has_no_issues`, `test_missing_required_field_is_per_record_and_stable`; `tests/test_cti_bundle_reader.py` `test_read_stix_bundle_emits_objects_with_field_provenance`",
+      "notes": "Offline STIX/TAXII bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-29-classification.md",
       "proposal_count": 81
     },
@@ -49185,9 +49185,9 @@
         46655,
         46656
       ],
-      "status": "partial",
-      "evidence": "`garbage_intel/modules/attack.py:252,312` computes and stores SHA-256 of downloaded bundle in `attack_meta`; `:209-221` digest format check; `garbage_intel/modules/taxii.py:277-295` stores `raw_json`",
-      "notes": "The digest is recorded but never compared with a trusted published digest; no tamper/integrity verification for TAXII collections. Case-package integrity (`docs/OPENARCHIVE_FEATURE_MATRIX.md:87`) covers a different object.",
+      "status": "existing",
+      "evidence": "`garbage_intel/cti_bundle_integrity.py` `verify_cti_integrity`; `garbage_intel/cti_bundle_reader.py` `read_stix_bundle`; `tests/test_cti_bundle_integrity.py` `test_identical_bundle_verifies`, `test_edit_sets_first_mismatch`; `tests/test_cti_bundle_reader.py` `test_read_stix_bundle_emits_objects_with_field_provenance`",
+      "notes": "Offline STIX/TAXII bundle capability over operator-supplied JSON only: deterministic, bounded, standard-library processing with reason codes and separated provenance; no network access, no external CTI client, no live feed and no people data.",
       "source": "agent-29-classification.md",
       "proposal_count": 81
     },

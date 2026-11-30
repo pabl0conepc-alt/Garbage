@@ -1,7 +1,7 @@
 ---
 id: "T002"
 title: "CTI bundle readers"
-status: running
+status: done
 depends_on: "["T001"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -29,6 +29,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] no network, no PyMISP, no external tool invocation; python3 -m unittest tests.test_cti_bundle_reader -v passes
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P02 CTI bundle readers (STIX/MISP/OpenCTI), 28 tests passing
+files_changed: garbage_intel/cti_bundle_reader.py, tests/test_cti_bundle_reader.py, docs/CTI_BUNDLE_READER.md, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage04-p02.md

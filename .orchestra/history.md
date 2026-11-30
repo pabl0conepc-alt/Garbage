@@ -122,3 +122,13 @@
 - [12:05] ETAPA 003 Fase C complete — R1 PASS, R2 blocking leak fixed, R3 PASS (43 fixes verified), R4 bookkeeping fixed, R5 plan corrections applied.
 - [11:10] Stage 04 decomposed — 10 tasks across 7 waves.
 - [11:10] ETAPA 004 wave 1 — dispatched 10 CTI bundle agents (33 capabilities).
+- [11:14] T008 — done. P08 CTI bundle UI wiring, node-check and 11 UI asset tests passing
+- [11:15] T001 — done. P01 CTI bundle shared model, 33 tests passing
+- [11:31] T004 — done. P04 CTI compare/detect/correlate verbs, 34 tests passing
+- [11:35] T009 — done. P09 CTI integration and negatives, 9 tests passing
+- [11:35] T002 — done. P02 CTI bundle readers (STIX/MISP/OpenCTI), 28 tests passing
+- [11:36] T006 — done. P06 CTI reporting verbs, 61 tests passing
+- [11:37] T005 — done. P05 CTI validation/integrity verbs, 30 tests passing
+- [11:37] T003 — done. P03 CTI inventory/classify/index verbs, 43 tests passing
+- [11:38] T010 — done. P10 CTI docs/status bookkeeping, 33 rows closed (240/321/131/40)
+- [11:39] T007 — done. P07 read-only CTI API, 13 tests passing

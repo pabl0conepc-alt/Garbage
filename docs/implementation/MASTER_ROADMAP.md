@@ -5,17 +5,18 @@
 - Stage 01: audited by 39 agents, verified by 10 debug agents, reviewed by 5 reviewers.
 - Stage 02 (ETAPA 002): Git domain closed offline — 24 capabilities moved to `existing`; evidence and function/test matrix in [docs/GIT_REPOSITORY.md](../GIT_REPOSITORY.md).
 - Stage 03 (ETAPA 003): Anomalias domain closed offline — 9 capabilities moved to `existing`; evidence and function/test matrix in [docs/SERIES_ANALYSIS.md](../SERIES_ANALYSIS.md).
+- Stage 04 (ETAPA 004): STIX/TAXII, MISP and OpenCTI domains closed offline — 33 capabilities moved to `existing`; evidence and function/test matrix in [docs/CTI_BUNDLES.md](../CTI_BUNDLES.md).
 - Debug corrections applied: 20; R3 downgrades applied: 7
 
 ## Status
 
 | Status | Capabilities | Backlog proposals covered |
 |---|---:|---:|
-| existing | 207 | 16767 |
-| partial | 348 | 28188 |
-| planned | 134 | 10854 |
+| existing | 240 | 19440 |
+| partial | 321 | 26001 |
+| planned | 131 | 10611 |
 | rejected | 0 | 0 |
-| needs_research | 43 | 3483 |
+| needs_research | 40 | 3240 |
 
 ## Implementation queue (grouped by domain)
 
@@ -316,19 +317,7 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
 - [partial] Linux forensics — validar journald e auth logs
 - [partial] Linux forensics — verificar integridade journald e auth logs
 
-### MISP (12 open capabilities)
-- [partial] MISP — acompanhar eventos e taxonomias
-- [partial] MISP — classificar eventos e taxonomias
-- [partial] MISP — comparar eventos e taxonomias
-- [partial] MISP — correlacionar eventos e taxonomias
-- [partial] MISP — detectar alterações eventos e taxonomias
-- [partial] MISP — explicar eventos e taxonomias
-- [partial] MISP — exportar eventos e taxonomias
-- [partial] MISP — gerar relatório eventos e taxonomias
-- [needs_research] MISP — indexar eventos e taxonomias
-- [needs_research] MISP — inventariar eventos e taxonomias
-- [partial] MISP — validar eventos e taxonomias
-- [needs_research] MISP — verificar integridade eventos e taxonomias
+### MISP (0 open capabilities)
 
 ### Memória (12 open capabilities)
 - [needs_research] Memória — acompanhar dumps de memória
@@ -398,17 +387,7 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
 - [planned] Observabilidade — validar logs e métricas
 - [planned] Observabilidade — verificar integridade logs e métricas
 
-### OpenCTI (10 open capabilities)
-- [partial] OpenCTI — acompanhar objetos STIX
-- [partial] OpenCTI — classificar objetos STIX
-- [planned] OpenCTI — comparar objetos STIX
-- [partial] OpenCTI — correlacionar objetos STIX
-- [partial] OpenCTI — detectar alterações objetos STIX
-- [planned] OpenCTI — explicar objetos STIX
-- [partial] OpenCTI — indexar objetos STIX
-- [partial] OpenCTI — inventariar objetos STIX
-- [partial] OpenCTI — validar objetos STIX
-- [partial] OpenCTI — verificar integridade objetos STIX
+### OpenCTI (0 open capabilities)
 
 ### PCAP (8 open capabilities)
 - [partial] PCAP — acompanhar capturas de pacotes
@@ -467,18 +446,7 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
 - [partial] SBOM SPDX — gerar relatório pacotes e relações
 - [partial] SBOM SPDX — indexar pacotes e relações
 
-### STIX/TAXII (11 open capabilities)
-- [partial] STIX/TAXII — acompanhar bundles e collections
-- [partial] STIX/TAXII — classificar bundles e collections
-- [planned] STIX/TAXII — comparar bundles e collections
-- [partial] STIX/TAXII — correlacionar bundles e collections
-- [partial] STIX/TAXII — detectar alterações bundles e collections
-- [partial] STIX/TAXII — explicar bundles e collections
-- [partial] STIX/TAXII — exportar bundles e collections
-- [partial] STIX/TAXII — gerar relatório bundles e collections
-- [partial] STIX/TAXII — indexar bundles e collections
-- [partial] STIX/TAXII — validar bundles e collections
-- [partial] STIX/TAXII — verificar integridade bundles e collections
+### STIX/TAXII (0 open capabilities)
 
 ### Segredos em código (7 open capabilities)
 - [partial] Segredos em código — acompanhar diffs e histórico
@@ -675,3 +643,15 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
   keep their citations. Each row cites a real offline function and a real
   test; see the matrix in [docs/SERIES_ANALYSIS.md](../SERIES_ANALYSIS.md).
   No live monitoring, attribution or people data is claimed.
+
+## Closed domains (ETAPA 004)
+
+- **STIX/TAXII (11)**, **MISP (12)** and **OpenCTI (10)** — all 33 open CTI
+  capabilities are now `existing` in `FEATURE_STATUS.json`, with the three
+  section headers above showing 0 open capabilities; the three previously
+  existing CTI rows (STIX/TAXII `inventariar`, OpenCTI `exportar` and
+  `gerar relatório`) keep their original citations. Each moved row cites a
+  real offline function and a real test; see the matrix in
+  [docs/CTI_BUNDLES.md](../CTI_BUNDLES.md). Caller-supplied STIX 2.1 bundles,
+  MISP event exports and OpenCTI exports only: no network access, no PyMISP,
+  no live CTI feeds and no people data is claimed.

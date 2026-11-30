@@ -1,7 +1,7 @@
 ---
 id: "T010"
 title: "CTI docs and status bookkeeping"
-status: running
+status: done
 depends_on: "["T001", "T002", "T003", "T004", "T005", "T006", "T007", "T008", "T009"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -29,6 +29,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] json.tool and git diff --check clean
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P10 CTI docs/status bookkeeping, 33 rows closed (240/321/131/40)
+files_changed: docs/CTI_BUNDLES.md, README.md, docs/implementation/MASTER_ROADMAP.md, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage04-p10.md

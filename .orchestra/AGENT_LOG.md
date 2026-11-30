@@ -100,3 +100,13 @@
 | 003 | B | D01 | — | done — 8 common/catalog bugs fixed |
 | 003 | C | R1 | — | done — PASS with findings |
 | 003 | C | R2-R5 | — | done — leak fixed, fixes verified, docs synced, stage04 plan corrected |
+| 002 | A | 08 | T008 | done — P08 CTI bundle UI wiring, node-check and 11 UI asset tests passing |
+| 002 | A | 01 | T001 | done — P01 CTI bundle shared model, 33 tests passing |
+| 002 | A | 04 | T004 | done — P04 CTI compare/detect/correlate verbs, 34 tests passing |
+| 002 | A | 09 | T009 | done — P09 CTI integration and negatives, 9 tests passing |
+| 002 | A | 02 | T002 | done — P02 CTI bundle readers (STIX/MISP/OpenCTI), 28 tests passing |
+| 002 | A | 06 | T006 | done — P06 CTI reporting verbs, 61 tests passing |
+| 002 | A | 05 | T005 | done — P05 CTI validation/integrity verbs, 30 tests passing |
+| 002 | A | 03 | T003 | done — P03 CTI inventory/classify/index verbs, 43 tests passing |
+| 002 | A | 10 | T010 | done — P10 CTI docs/status bookkeeping, 33 rows closed (240/321/131/40) |
+| 002 | A | 07 | T007 | done — P07 read-only CTI API, 13 tests passing |

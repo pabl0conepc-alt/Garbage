@@ -1,7 +1,7 @@
 ---
 id: "T006"
 title: "CTI explain, export, report and track"
-status: running
+status: done
 depends_on: "["T003", "T004", "T005"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -30,6 +30,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] python3 -m unittest tests.test_cti_bundle_reporting -v passes
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P06 CTI reporting verbs, 61 tests passing
+files_changed: garbage_intel/cti_bundle_reporting.py, tests/test_cti_bundle_reporting.py, docs/CTI_BUNDLE_REPORTING.md, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage04-p06.md

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import dataclasses
 import functools
 import hashlib
+import importlib
+import inspect
 import json
 import re
 import sqlite3
@@ -253,6 +256,9 @@ _STATIC_FILES = {
     # ETAPA 003/T011: series screen, driven by the read-only /api/series/*
     # routes below. No new stylesheet is needed.
     "views-series.js": "text/javascript; charset=utf-8",
+    # ETAPA 004/T007: CTI bundle screen, driven only by the read-only
+    # /api/cti-bundle/* routes below.
+    "views-cti-bundle.js": "text/javascript; charset=utf-8",
     "board.js": "text/javascript; charset=utf-8",
     "graph.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
@@ -703,6 +709,291 @@ def _series_content(value: object) -> str:
     if isinstance(value, str):
         return value
     raise ValidationError("series renderer returned an unsupported content type")
+
+
+# --- CTI bundle read-only HTTP surface (ETAPA 004/T007) --------------------
+# The nine verbs below are pure functions of the JSON body: they open no
+# caller-supplied path, write no case/schema state, schedule no work, contact
+# no network and change no module state. The core CTI modules are authored in
+# parallel with this wiring, so they are imported lazily and called only with
+# keyword arguments; this keeps the route registry importable while those
+# modules are still being written and lets each verb adopt their final
+# signatures without touching the HTTP layer again.
+
+_CTI_MODULE_ID = "cti-exchange"
+_CTI_BUNDLE_KEYS = ("bundle", "source", "objects")
+_CTI_COMPARE_MODES = frozenset({"diff", "changes", "correlate"})
+_CTI_EXPORT_FORMATS = frozenset({"json", "jsonl", "csv", "markdown", "md", "stix"})
+_CTI_REPORT_FORMATS = frozenset({"json", "csv", "markdown"})
+_CTI_REPORT_SECTIONS = frozenset(
+    {
+        "summary", "inventory", "classification", "index", "validation",
+        "integrity", "correlation", "explanation", "methodology", "limitations",
+    }
+)
+_CTI_INDEX_QUERY_FIELDS = frozenset(
+    {
+        "object_id", "stable_id", "type", "family", "source", "field",
+        "value", "reason_code", "provenance", "since", "until", "limit",
+    }
+)
+_CTI_MAX_TEXT_CHARS = MAX_BODY_BYTES
+_CTI_MAX_FIELD_CHARS = 240
+_CTI_MAX_ITEMS = 500
+_CTI_MAX_OBJECTS = 20_000
+_CTI_MAX_SNAPSHOTS = 50
+_CTI_MAX_NOTES = 100
+_CTI_PEOPLE_FIELDS = frozenset(
+    {
+        "people", "person", "persons", "username", "user", "author",
+        "creator", "owner", "employee", "full_name", "email_address",
+    }
+)
+
+
+def _cti_endpoint(handler):
+    """Use the standard error codes on the whole CTI bundle surface.
+
+    Core CTI modules define their own ``ValidationError`` and
+    ``CtiLimitError``. At the HTTP boundary malformed requests keep the
+    standard 400 ``VALIDATION_ERROR`` and oversized sources become the
+    standard 413 ``PAYLOAD_TOO_LARGE``, exactly like the ordinary body cap.
+    A disabled CTI module keeps the existing ``MODULE_DISABLED`` path.
+    """
+
+    @functools.wraps(handler)
+    def wrapped(self, match, query, payload):
+        try:
+            return handler(self, match, query, payload)
+        except AppError as error:
+            # The shared errors already carry the standard HTTP code and
+            # envelope; ModuleDisabledError keeps its existing 409 path.
+            raise
+        except Exception as error:
+            module_name = getattr(type(error), "__module__", "") or ""
+            if type(error).__name__ in {
+                "CtiLimitError", "BundleLimitError", "LimitExceeded", "LimitError",
+            } or (
+                hasattr(error, "limit")
+                and hasattr(error, "kind")
+                and isinstance(getattr(error, "limit", None), int)
+            ):
+                raise PayloadTooLargeError(
+                    str(error),
+                    field=getattr(error, "field", None),
+                    detail=getattr(error, "kind", None),
+                ) from error
+            if type(error).__name__ == "ValidationError" or (
+                isinstance(error, (TypeError, ValueError))
+                and ("cti_bundle" in module_name or hasattr(error, "field"))
+            ):
+                raise ValidationError(
+                    str(error),
+                    field=getattr(error, "field", None),
+                    detail=getattr(error, "detail", None),
+                ) from error
+            raise
+
+    return wrapped
+
+
+def _cti_core(module: str, *names: str):
+    """Lazy import of the parallel CTI modules with graceful fallbacks."""
+    try:
+        source = importlib.import_module(f".{module}", __package__)
+    except ImportError as error:
+        raise ValidationError(f"CTI module {module} is unavailable") from error
+    resolved = []
+    for name in names:
+        function = getattr(source, name, None)
+        if function is None:
+            for candidate in dir(source):
+                if candidate.casefold() == name.casefold():
+                    function = getattr(source, candidate)
+                    break
+        resolved.append(function)
+    return resolved
+
+
+def _cti_int(
+    payload: dict[str, object], key: str, default: int, low: int, high: int
+) -> int:
+    value = payload.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    if not low <= value <= high:
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    return value
+
+
+def _cti_bool(payload: dict[str, object], key: str, default: bool = False) -> bool:
+    value = payload.get(key, default)
+    if not isinstance(value, bool):
+        raise ValidationError(f"{key} must be a boolean")
+    return value
+
+
+def _cti_text(value: object, label: str, limit: int = _CTI_MAX_FIELD_CHARS) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{label} must be a string")
+    if not value:
+        raise ValidationError(f"{label} must not be empty")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must be at most {limit} characters")
+    return value
+
+
+def _cti_choice(value: object, label: str, allowed: frozenset[str]) -> str:
+    if not isinstance(value, str) or value.strip().casefold() not in allowed:
+        raise ValidationError(f"{label} must be one of: {', '.join(sorted(allowed))}")
+    return value.strip().casefold()
+
+
+def _cti_string_list(
+    value: object, label: str, limit: int = _CTI_MAX_ITEMS
+) -> list[str]:
+    if not isinstance(value, list):
+        raise ValidationError(f"{label} must be a list of strings")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must contain at most {limit} items")
+    return [
+        _cti_text(item, f"{label}[{index}]", _CTI_MAX_FIELD_CHARS)
+        for index, item in enumerate(value)
+    ]
+
+
+def _cti_one_of(payload: dict[str, object], names: tuple[str, ...], label: str) -> str:
+    present = [name for name in names if name in payload]
+    if len(present) != 1:
+        raise ValidationError(f"exactly one of {', '.join(names)} is required for {label}")
+    return present[0]
+
+
+def _cti_bundle_value(value: object, label: str = "bundle") -> object:
+    """Validate one in-memory CTI bundle without ever resolving a path.
+
+    JSON text is parsed here into a plain object before the offline core sees
+    it, so a caller can never smuggle a filesystem path through the core's
+    local-caller path support. Known people fields are rejected at the
+    boundary, and both the object count and the encoded size are bounded.
+    """
+    if isinstance(value, (dict, list)):
+        parsed: object = value
+    elif isinstance(value, str):
+        text = _cti_text(value, label, _CTI_MAX_TEXT_CHARS)
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError) as error:
+            raise ValidationError(f"{label} must be JSON text") from error
+        if not isinstance(parsed, (dict, list)):
+            raise ValidationError(f"{label} must decode to a JSON object or list")
+    else:
+        raise ValidationError(f"{label} must be a list, a JSON object or JSON text")
+
+    if isinstance(parsed, dict):
+        people = sorted(
+            {
+                str(key)
+                for key in parsed
+                if isinstance(key, str) and key.strip().casefold() in _CTI_PEOPLE_FIELDS
+            }
+        )
+        if people:
+            raise ValidationError(
+                f"unsupported {label} fields: {', '.join(people)}"
+            )
+        objects = parsed.get("objects")
+        if isinstance(objects, (list, dict)) and len(objects) > _CTI_MAX_OBJECTS:
+            raise PayloadTooLargeError(
+                f"{label} objects limit exceeded", field=label, detail="objects"
+            )
+    try:
+        encoded = json.dumps(parsed, ensure_ascii=False, default=str)
+    except (TypeError, ValueError) as error:
+        raise ValidationError(f"{label} must be JSON serializable") from error
+    if len(encoded.encode("utf-8")) > MAX_BODY_BYTES:
+        raise PayloadTooLargeError(
+            f"{label} is too large", field=label, detail="bytes"
+        )
+    return parsed
+
+
+def _cti_bundle(payload: dict[str, object]) -> object:
+    """Validate the analyst-supplied bundle carried by a CTI request."""
+    field = _cti_one_of(payload, _CTI_BUNDLE_KEYS, "bundle")
+    return _cti_bundle_value(payload[field], field)
+
+
+def _cti_jsonable(result: object) -> object:
+    """Project a core verb result onto plain JSON values."""
+    if result is None or isinstance(result, (dict, list, str, int, float, bool)):
+        return result
+    if hasattr(result, "as_dict"):
+        return _cti_jsonable(result.as_dict())
+    if dataclasses.is_dataclass(result) and not isinstance(result, type):
+        return _cti_jsonable(dataclasses.asdict(result))
+    if hasattr(result, "__dict__"):
+        return _cti_jsonable(dict(vars(result)))
+    raise ValidationError("CTI verb returned an unsupported result type")
+
+
+def _cti_content(value: object) -> str:
+    """Rendered exports and reports cross JSON as text, never as raw bytes."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if isinstance(value, str):
+        return value
+    raise ValidationError("CTI renderer returned an unsupported content type")
+
+
+def _cti_call(function, *args, **kwargs):
+    """Call a core verb with only the arguments it actually accepts.
+
+    Some parallel modules pin explicit signatures while others accept a
+    broader ``**kwargs`` contract. Filtering by the signature keeps the API
+    additive and tolerant of either implementation.
+    """
+    if function is None:
+        raise ValidationError("CTI verb is unavailable")
+    try:
+        signature = inspect.signature(function)
+        accepts_kwargs = any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in signature.parameters.values()
+        )
+    except (TypeError, ValueError):
+        accepts_kwargs = True
+    if accepts_kwargs:
+        return function(*args, **kwargs)
+    accepted = {
+        name: value
+        for name, value in kwargs.items()
+        if name in signature.parameters
+    }
+    return function(*args, **accepted)
+
+
+def _cti_report_call(function, bundle: object, sections: object, max_items: int):
+    """Call ``cti_report_sections`` in either documented argument order.
+
+    The Git-style reporting verbs take ``sections`` first and the bundle as a
+    keyword; the series-style verbs take the source first and sections as a
+    keyword. Both orders appear in this codebase, so detect the first
+    parameter instead of guessing.
+    """
+    try:
+        parameters = list(inspect.signature(function).parameters)
+    except (TypeError, ValueError):
+        parameters = []
+    if parameters and parameters[0] == "sections":
+        kwargs: dict[str, object] = {"max_items": max_items}
+        for name in parameters[1:]:
+            if name in {"max_items", "sections", "self"}:
+                continue
+            kwargs[name] = bundle
+            break
+        return function(sections, **kwargs)
+    return _cti_call(function, bundle, sections=sections, max_items=max_items)
 
 
 # --- W3 consolidated HTTP surface -----------------------------------------
@@ -4046,6 +4337,245 @@ class RequestHandler(BaseHTTPRequestHandler):
             },
         )
 
+    # --- CTI bundle read-only routes (ETAPA 004/T007) ----------------------
+    # Cada rota começa pelo guarda de módulo "cti-exchange" e devolve apenas o
+    # resultado das funções puras dos módulos CTI. Nenhuma rota escreve no
+    # banco, aceita caminhos, agenda trabalho ou acessa a rede.
+
+    @_cti_endpoint
+    def api_cti_bundle_inventory(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"bundle", "source", "objects", "max_items"}, "cti inventory fields"
+        )
+        (inventory_cti,) = _cti_core("cti_bundle_inventory", "inventory_cti")
+        result = _cti_call(
+            inventory_cti,
+            _cti_bundle(payload),
+            max_items=_cti_int(payload, "max_items", 100, 1, 1000),
+        )
+        self._json(200, _cti_jsonable(result))
+
+    @_cti_endpoint
+    def api_cti_bundle_validate(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"bundle", "source", "objects", "max_issues", "provenance"},
+            "cti validate fields",
+        )
+        kwargs: dict[str, object] = {}
+        if "max_issues" in payload:
+            kwargs["max_issues"] = _cti_int(payload, "max_issues", 500, 1, 500)
+        if "provenance" in payload:
+            kwargs["source"] = _cti_text(payload["provenance"], "provenance")
+        (validate_cti,) = _cti_core("cti_bundle_integrity", "validate_cti")
+        self._json(200, _cti_jsonable(_cti_call(validate_cti, _cti_bundle(payload), **kwargs)))
+
+    @_cti_endpoint
+    def api_cti_bundle_compare(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"before", "after", "mode", "max_entries"}, "cti compare fields"
+        )
+        mode = _cti_choice(payload.get("mode", "diff"), "mode", _CTI_COMPARE_MODES)
+        before = _cti_bundle_value(payload.get("before"), "before")
+        after = _cti_bundle_value(payload.get("after"), "after")
+        (compare_cti_bundles,) = _cti_core("cti_bundle_compare", "compare_cti_bundles")
+        result = _cti_call(
+            compare_cti_bundles,
+            before,
+            after,
+            mode=mode,
+            max_entries=_cti_int(payload, "max_entries", 1000, 1, 1000),
+        )
+        self._json(200, _cti_jsonable(result))
+
+    @_cti_endpoint
+    def api_cti_bundle_integrity(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"bundle", "source", "objects", "declared_digests", "algorithm"},
+            "cti integrity fields",
+        )
+        declared = payload.get("declared_digests")
+        if declared is not None:
+            if not isinstance(declared, dict) or len(declared) > 2000:
+                raise ValidationError(
+                    "declared_digests must be a JSON object of at most 2000 entries"
+                )
+            declared = {
+                _cti_text(key, "declared_digests key", 200): _cti_text(
+                    value, f"declared_digests[{key}]", 200
+                )
+                for key, value in declared.items()
+            }
+        algorithm = payload.get("algorithm", "sha256")
+        if not isinstance(algorithm, str) or algorithm.strip().casefold() != "sha256":
+            raise ValidationError("algorithm must be sha256")
+        (verify_cti_integrity,) = _cti_core(
+            "cti_bundle_integrity", "verify_cti_integrity"
+        )
+        result = _cti_call(
+            verify_cti_integrity,
+            _cti_bundle(payload),
+            declared_digests=declared,
+            declared_hashes=declared,
+            algorithm="sha256",
+        )
+        self._json(200, _cti_jsonable(result))
+
+    @_cti_endpoint
+    def api_cti_bundle_explain(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"bundle", "source", "objects", "max_statements"}, "cti explain fields"
+        )
+        (explain_cti,) = _cti_core("cti_bundle_reporting", "explain_cti")
+        result = _cti_call(
+            explain_cti,
+            _cti_bundle(payload),
+            max_statements=_cti_int(payload, "max_statements", 200, 1, 200),
+        )
+        self._json(200, _cti_jsonable(result))
+
+    @_cti_endpoint
+    def api_cti_bundle_export(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {
+                "bundle", "source", "objects", "format", "columns",
+                "max_rows", "max_bytes",
+            },
+            "cti export fields",
+        )
+        file_format = _cti_choice(
+            payload.get("format", "json"), "format", _CTI_EXPORT_FORMATS
+        )
+        columns = payload.get("columns")
+        if columns is not None:
+            columns = _cti_string_list(columns, "columns", 64)
+        (export_cti,) = _cti_core("cti_bundle_reporting", "export_cti")
+        result = _cti_call(
+            export_cti,
+            _cti_bundle(payload),
+            format=file_format,
+            columns=columns,
+            max_rows=_cti_int(payload, "max_rows", 500, 1, 500),
+            max_bytes=_cti_int(payload, "max_bytes", 4 * 1024 * 1024, 1, 4 * 1024 * 1024),
+        )
+        if isinstance(result, dict) and "content" in result:
+            data = dict(result)
+            data["content"] = _cti_content(data["content"])
+        else:
+            data = {"format": file_format, "content": _cti_content(result)}
+        self._json(200, data)
+
+    @_cti_endpoint
+    def api_cti_bundle_report(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"bundle", "source", "objects", "sections", "max_items"},
+            "cti report fields",
+        )
+        sections = payload.get("sections")
+        if sections is not None:
+            if isinstance(sections, str):
+                sections = _cti_text(sections, "sections", 4096)
+                chosen = [part.strip().casefold() for part in sections.split(",") if part.strip()]
+            else:
+                sections = _cti_string_list(sections, "sections", 10)
+                chosen = [part.strip().casefold() for part in sections if part.strip()]
+            for name in chosen:
+                if name not in _CTI_REPORT_SECTIONS and name != "all":
+                    raise ValidationError(
+                        "sections must be one of: "
+                        + ", ".join(sorted(_CTI_REPORT_SECTIONS))
+                    )
+        (cti_report_sections,) = _cti_core(
+            "cti_bundle_reporting", "cti_report_sections"
+        )
+        result = _cti_report_call(
+            cti_report_sections,
+            _cti_bundle(payload),
+            sections,
+            _cti_int(payload, "max_items", 100, 1, 100),
+        )
+        self._json(200, _cti_jsonable(result))
+
+    @_cti_endpoint
+    def api_cti_bundle_index(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"bundle", "source", "objects", "query"}, "cti index fields"
+        )
+        (index_cti, query_cti_index) = _cti_core(
+            "cti_bundle_inventory", "index_cti", "query_cti_index"
+        )
+        result = _cti_call(index_cti, _cti_bundle(payload))
+        data: dict[str, object] = {"index": _cti_jsonable(result)}
+        if "query" in payload:
+            filters = payload["query"]
+            if not isinstance(filters, dict):
+                raise ValidationError("query must be a JSON object")
+            _reject_unknown_fields(filters, _CTI_INDEX_QUERY_FIELDS, "cti index query fields")
+            checked: dict[str, object] = {}
+            for name, value in filters.items():
+                if name == "limit":
+                    checked[name] = _cti_int(filters, name, 50, 1, 1000)
+                else:
+                    checked[name] = _cti_text(value, f"query.{name}", 256)
+            data["query"] = _cti_jsonable(
+                _cti_call(query_cti_index, result, **checked)
+            ) if query_cti_index is not None else checked
+        self._json(200, data)
+
+    @_cti_endpoint
+    def api_cti_bundle_track(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"snapshots", "max_changes", "notes"}, "cti track fields"
+        )
+        snapshots = payload.get("snapshots")
+        if not isinstance(snapshots, list) or not 1 <= len(snapshots) <= _CTI_MAX_SNAPSHOTS:
+            raise ValidationError(
+                f"snapshots must be a list of 1 to {_CTI_MAX_SNAPSHOTS} bundles"
+            )
+        notes = payload.get("notes")
+        if notes is not None:
+            notes = _cti_string_list(notes, "notes", _CTI_MAX_NOTES)
+        (track_cti,) = _cti_core("cti_bundle_reporting", "track_cti")
+        result = _cti_call(
+            track_cti,
+            [
+                _cti_bundle_value(item, f"snapshots[{index}]")
+                for index, item in enumerate(snapshots)
+            ],
+            max_changes=_cti_int(payload, "max_changes", 500, 1, 500),
+            notes=notes,
+        )
+        self._json(200, _cti_jsonable(result))
+
     # 107 aliases estáticos; nenhum handler é escolhido por nome do cliente.
     def _w3_route_handler(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
@@ -4776,6 +5306,18 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
     ("POST", re.compile(r"^/api/series/integrity$"), "api_series_integrity", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/series/index$"), "api_series_index", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/series/watch$"), "api_series_watch", MAX_BODY_BYTES),
+    # CTI bundle read-only surface (ETAPA 004/T007). All nine verbs take the
+    # analyst-supplied bundle in the JSON body, keep the ordinary 1 MiB body
+    # cap and gate on cti-exchange; none mutates case or schema state.
+    ("POST", re.compile(r"^/api/cti-bundle/inventory$"), "api_cti_bundle_inventory", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/validate$"), "api_cti_bundle_validate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/compare$"), "api_cti_bundle_compare", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/integrity$"), "api_cti_bundle_integrity", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/explain$"), "api_cti_bundle_explain", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/export$"), "api_cti_bundle_export", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/report$"), "api_cti_bundle_report", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/index$"), "api_cti_bundle_index", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/track$"), "api_cti_bundle_track", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/w3/acquisition/catalog$"), "api_w3_acquisition_catalog", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/preflight$"), "api_w3_acquisition_preflight", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/inspect$"), "api_w3_acquisition_inspect", MAX_BODY_BYTES),

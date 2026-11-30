@@ -1,7 +1,7 @@
 ---
 id: "T007"
 title: "Read-only CTI API wiring"
-status: running
+status: done
 depends_on: "["T003", "T004", "T005", "T006"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -29,6 +29,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] _STATIC_FILES contains views-cti-bundle.js; python3 -m unittest tests.test_cti_bundle_api -v passes
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P07 read-only CTI API, 13 tests passing
+files_changed: garbage_intel/api.py, tests/test_cti_bundle_api.py, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage04-p07.md

@@ -104,6 +104,7 @@ G.NAV = [
       { view: "attack", label: "MITRE ATT&CK", tab: "MITRE ATT&CK", icon: "matrix", module: "attack-matrix" },
       { view: "actors", label: "Atores de ameaça", tab: "Atores", icon: "radar", module: "attack-matrix" },
       { view: "feeds", label: "Feeds CTI", tab: "Feeds CTI", icon: "feed", module: "taxii-feeds" },
+      { view: "ctiBundle", label: "Pacotes CTI", tab: "Pacotes CTI", icon: "feed", module: "cti-export" },
       { view: "kev", label: "CISA KEV", tab: "CISA KEV", icon: "kev", module: "cisa-kev" },
     ],
   },
