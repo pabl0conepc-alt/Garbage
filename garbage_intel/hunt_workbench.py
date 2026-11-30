@@ -27,6 +27,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from .validation import json_payload
+
 try:  # zoneinfo is stdlib on all supported versions; keep the import local.
     from zoneinfo import ZoneInfo
 except ImportError:  # pragma: no cover - defensive only
@@ -371,7 +373,7 @@ def export_hunt_records(
         hidden += count
         if len(cleaned) > MAX_RECORDS:
             raise WorkbenchError(f"too many records (limit {MAX_RECORDS})")
-    return {
+    result = {
         "version": VERSION,
         "title": _text(title, "title", limit=MAX_NAME),
         "records": cleaned,
@@ -380,6 +382,14 @@ def export_hunt_records(
         "note": _text(note, "note"),
         "raw_payload_filtered": True,
     }
+    # MAX_RESULT_BYTES also bounds *exports*: the documented 1 MiB cap used to
+    # apply only to parser/replay results, so a 2+ MiB export was emitted.
+    size = len(
+        json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+    if size > MAX_RESULT_BYTES:
+        raise WorkbenchError(f"export exceeds {MAX_RESULT_BYTES} bytes")
+    return result
 
 
 @dataclass(frozen=True)
@@ -451,6 +461,8 @@ def aggregate_export(
         for key, count in sorted(counts.items())
         if count >= min_count
     )
+    if len(rows) > MAX_ROWS:
+        raise WorkbenchError(f"too many aggregate rows (limit {MAX_ROWS})")
     return AggregateExport(keys, rows, total, hidden)
 
 
@@ -828,7 +840,7 @@ class VersionedQuery:
     def to_json(self) -> str:
         payload = asdict(self)
         payload["version"] = VERSION
-        return json.dumps(payload, sort_keys=True, ensure_ascii=False, indent=2)
+        return json_payload(payload)
 
     @classmethod
     def from_json(cls, raw: str | bytes) -> "VersionedQuery":
@@ -845,8 +857,26 @@ class VersionedQuery:
             raise WorkbenchError("invalid query history JSON") from exc
         if not isinstance(payload, dict) or payload.get("version") != VERSION:
             raise WorkbenchError("unsupported query history version")
-        versions = [QueryVersion(**item) for item in payload.get("versions", [])]
-        return cls(payload.get("query_id"), versions)
+        raw_versions = payload.get("versions")
+        if not isinstance(raw_versions, list) or not raw_versions:
+            raise WorkbenchError("query history must contain at least one version")
+        versions: list[QueryVersion] = []
+        for index, item in enumerate(raw_versions, 1):
+            if not isinstance(item, dict):
+                raise WorkbenchError(f"version[{index}] must be an object")
+            if item.get("version") != index:
+                raise WorkbenchError("version history must be contiguous")
+            try:
+                version = QueryVersion(**item)
+            except (TypeError, ValueError) as exc:
+                raise WorkbenchError(f"invalid version[{index}]: {exc}") from exc
+            if version.digest != _digest(version.statement):
+                raise WorkbenchError(f"version[{index}] digest does not match its statement")
+            versions.append(version)
+        try:
+            return cls(payload.get("query_id"), versions)
+        except (TypeError, ValueError) as exc:
+            raise WorkbenchError(f"invalid query history: {exc}") from exc
 
 
 def new_versioned_query(query_id: str) -> VersionedQuery:
@@ -1200,7 +1230,7 @@ def format_query_cost(cost: QueryCost) -> str:
 
 
 @dataclass(frozen=True)
-class IndexEntry:
+class HuntIndexEntry:
     entry_id: str
     title: str
     tags: tuple[str, ...]
@@ -1215,22 +1245,23 @@ class IndexEntry:
         object.__setattr__(self, "query_id", _text(self.query_id, "query_id", limit=MAX_NAME))
         object.__setattr__(self, "note", _text(self.note, "note"))
         object.__setattr__(self, "created_at", _text(self.created_at, "created_at", limit=MAX_NAME))
+IndexEntry = HuntIndexEntry  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 
 @dataclass
 class HuntIndex:
-    entries: list[IndexEntry] = field(default_factory=list)
+    entries: list[HuntIndexEntry] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not isinstance(self.entries, list) or any(
-            not isinstance(item, IndexEntry) for item in self.entries
+            not isinstance(item, HuntIndexEntry) for item in self.entries
         ):
-            raise WorkbenchError("entries must be a list of IndexEntry")
+            raise WorkbenchError("entries must be a list of HuntIndexEntry")
 
     def to_json(self) -> str:
         payload = asdict(self)
         payload["version"] = VERSION
-        return json.dumps(payload, sort_keys=True, ensure_ascii=False, indent=2)
+        return json_payload(payload)
 
     @classmethod
     def from_json(cls, raw: str | bytes) -> "HuntIndex":
@@ -1247,7 +1278,21 @@ class HuntIndex:
             raise WorkbenchError("invalid hunt index JSON") from exc
         if not isinstance(payload, dict) or payload.get("version") != VERSION:
             raise WorkbenchError("unsupported hunt index version")
-        return cls([IndexEntry(**item) for item in payload.get("entries", [])])
+        raw_entries = payload.get("entries")
+        if not isinstance(raw_entries, list) or not raw_entries:
+            raise WorkbenchError("hunt index must contain at least one entry")
+        entries: list[HuntIndexEntry] = []
+        for index, item in enumerate(raw_entries):
+            if not isinstance(item, dict):
+                raise WorkbenchError(f"entry[{index}] must be an object")
+            try:
+                entries.append(HuntIndexEntry(**item))
+            except (TypeError, ValueError) as exc:
+                raise WorkbenchError(f"invalid entry[{index}]: {exc}") from exc
+        try:
+            return cls(entries)
+        except (TypeError, ValueError) as exc:
+            raise WorkbenchError(f"invalid hunt index: {exc}") from exc
 
 
 def add_index_entry(
@@ -1259,18 +1304,18 @@ def add_index_entry(
     query_id: str = "",
     note: str = "",
     created_at: str = "",
-) -> IndexEntry:
+) -> HuntIndexEntry:
     """G-0950: save a hunt with a title and technical environment tags."""
     if not isinstance(index, HuntIndex):
         raise TypeError("index must be a HuntIndex")
-    entry = IndexEntry(entry_id or secrets.token_hex(6), title, tags, query_id, note, created_at)
+    entry = HuntIndexEntry(entry_id or secrets.token_hex(6), title, tags, query_id, note, created_at)
     index.entries.append(entry)
     return entry
 
 
 def search_index(
     index: HuntIndex, *, tag: str | None = None, text: str | None = None
-) -> tuple[IndexEntry, ...]:
+) -> tuple[HuntIndexEntry, ...]:
     if not isinstance(index, HuntIndex):
         raise TypeError("index must be a HuntIndex")
     wanted = _tags(tag)[0] if tag is not None else None
@@ -1312,5 +1357,5 @@ __all__ = [
     "Fixture", "hash_fixture", "FixtureReplay", "replay_on_fixture",
     "ParserResult", "ParserChange", "ParserComparison", "compare_parser_results",
     "CostProbe", "QueryCost", "measure_query_cost", "format_query_cost",
-    "IndexEntry", "HuntIndex", "add_index_entry", "search_index", "index_from_templates",
+    "HuntIndexEntry", "IndexEntry", "HuntIndex", "add_index_entry", "search_index", "index_from_templates",
 ]

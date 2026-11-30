@@ -2100,7 +2100,7 @@ def build_case_inventory(
 RETENTION_KINDS: tuple[str, ...] = ("logs", "evidence", "derived")
 
 @dataclass(frozen=True)
-class RetentionPolicy:
+class DataRetentionPolicy:
     """Distinct retention deadlines for logs, evidence and derived data."""
 
     logs_days: int = 90
@@ -2127,6 +2127,7 @@ class RetentionPolicy:
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+RetentionPolicy = DataRetentionPolicy  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 @dataclass(frozen=True)
 class RetentionRecord:
@@ -2171,13 +2172,13 @@ class RetentionAlert:
 
 def retention_alerts(
     records: Iterable[object],
-    policy: RetentionPolicy | None = None,
+    policy: DataRetentionPolicy | None = None,
     *,
     now: datetime | None = None,
     limit: int = 500,
 ) -> list[RetentionAlert]:
     """G-1024: report records whose retention deadline has already passed."""
-    policy = policy or RetentionPolicy()
+    policy = policy or DataRetentionPolicy()
     limit = _positive_int(limit, "limit", minimum=1, maximum=10_000)
     moment = now or _now()
     alerts: list[RetentionAlert] = []
@@ -2203,12 +2204,12 @@ def retention_alerts(
 
 def retention_summary(
     records: Iterable[object],
-    policy: RetentionPolicy | None = None,
+    policy: DataRetentionPolicy | None = None,
     *,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Counts by kind plus overdue/critical totals (G-1023/G-1024)."""
-    policy = policy or RetentionPolicy()
+    policy = policy or DataRetentionPolicy()
     moment = now or _now()
     records = list(records)
     result: dict[str, Any] = {
@@ -2981,7 +2982,7 @@ class LocalKeyVault:
                 digest=_digest(proof),
             )
 
-__all__ = [
+__all__ = ["DataRetentionPolicy", "RetentionPolicy",
     'CacheExpiryPolicy',
     'CachePruneResult',
     'CleanupReport',

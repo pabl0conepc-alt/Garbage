@@ -155,6 +155,24 @@ def _parse_datetime(text: str) -> datetime:
     raise ValueError(f"unsupported timestamp: {text!r}")
 
 
+def _numeric_precision(value: int | float) -> str:
+    """Precision of a numeric epoch, independent of ``repr`` formatting.
+
+    ``repr(1700000000)`` ends in digits while ``repr(1700000000.0)`` ends in
+    ``.0``; deriving precision from those strings made the float look like a
+    millisecond timestamp.  Only meaningful fractional digits count.
+    """
+    if isinstance(value, int):
+        return "second"
+    text = repr(value)
+    if "." not in text or "e" in text.lower():
+        return "second"
+    fraction = text.split(".", 1)[1].rstrip("0")
+    if not fraction:
+        return "second"
+    return _derive_precision("0." + fraction)
+
+
 def _derive_precision(text: str) -> str:
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
         return "day"
@@ -274,7 +292,7 @@ def parse_timestamp(
         raise TypeError("timestamp must be a string or a number")
     if isinstance(value, (int, float)):
         epoch = float(value)
-        chosen = chosen or _derive_precision(repr(value))
+        chosen = chosen or _numeric_precision(value)
         try:
             moment = datetime.fromtimestamp(epoch, tz=dt_timezone.utc)
         except (OverflowError, OSError, ValueError) as exc:
@@ -462,6 +480,17 @@ def render_timeline(events: Iterable[Any], *, layer: OffsetLayer | None = None) 
         info = parse_event(item)
         interval = uncertainty_interval(item)
         display_entry = corrected.get(item.event_id)
+        # The offset layer is display-only, but every display field must agree
+        # with it: showing an unshifted ``display`` next to a shifted
+        # ``display_utc`` made a single entry claim two different times.
+        display = _display(
+            datetime.fromtimestamp(info.epoch, tz=dt_timezone.utc), info.precision
+        )
+        interval_start, interval_end = interval["start"], interval["end"]
+        if display_entry is not None:
+            display = display_entry["display"]
+            interval_start = display_entry["interval_start"]
+            interval_end = display_entry["interval_end"]
         entry = {
             "event_id": item.event_id,
             "source": item.source,
@@ -469,11 +498,11 @@ def render_timeline(events: Iterable[Any], *, layer: OffsetLayer | None = None) 
             "original_timezone": info.original_timezone,
             "timezone_known": info.timezone_known,
             "utc": info.utc,
-            "display": _display(datetime.fromtimestamp(info.epoch, tz=dt_timezone.utc), info.precision),
+            "display": display,
             "precision": info.precision,
             "interval": {
-                "start": interval["start"],
-                "end": interval["end"],
+                "start": interval_start,
+                "end": interval_end,
                 "width_seconds": interval["width_seconds"],
             },
             "offset_applied": display_entry is not None,

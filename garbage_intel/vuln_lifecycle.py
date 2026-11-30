@@ -456,11 +456,12 @@ def record_fix_evidence(
 
 
 @dataclass(frozen=True)
-class DependencyNode(_Record):
+class VulnDependencyNode(_Record):
     kind: str
     key: str
     label: str
     attributes: dict[str, Any] = field(default_factory=dict)
+DependencyNode = VulnDependencyNode  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 @dataclass(frozen=True)
 class DependencyEdge(_Record):
@@ -470,10 +471,10 @@ class DependencyEdge(_Record):
 
 @dataclass(frozen=True)
 class DependencyMap(_Record):
-    nodes: tuple[DependencyNode, ...]
+    nodes: tuple[VulnDependencyNode, ...]
     edges: tuple[DependencyEdge, ...]
 
-    def node_index(self) -> dict[tuple[str, str], DependencyNode]:
+    def node_index(self) -> dict[tuple[str, str], VulnDependencyNode]:
         return {(node.kind, node.key): node for node in self.nodes}
 
     def neighbors(self, node: tuple[str, str]) -> tuple[tuple[str, str], ...]:
@@ -523,7 +524,7 @@ def build_dependency_map(
     field names; see :func:`_field`. Embedded ``components`` on an asset and
     ``cves``/``advisories`` on a component are followed as well.
     """
-    nodes: dict[tuple[str, str], DependencyNode] = {}
+    nodes: dict[tuple[str, str], VulnDependencyNode] = {}
     edge_keys: set[tuple[tuple[str, str], tuple[str, str], str]] = set()
 
     def add_node(node_kind: str, value: Any, label: Any = "", **attributes: Any) -> tuple[str, str] | None:
@@ -532,7 +533,7 @@ def build_dependency_map(
             return None
         node = (node_kind, key_text)
         if node not in nodes:
-            nodes[node] = DependencyNode(
+            nodes[node] = VulnDependencyNode(
                 kind=node_kind, key=key_text, label=_text(label or value),
                 attributes=copy.deepcopy(dict(attributes)),
             )
@@ -541,7 +542,7 @@ def build_dependency_map(
             for name, item in attributes.items():
                 if item and not merged.get(name):
                     merged[name] = item
-            nodes[node] = DependencyNode(
+            nodes[node] = VulnDependencyNode(
                 kind=node_kind, key=key_text, label=nodes[node].label,
                 attributes=copy.deepcopy(merged),
             )
@@ -1584,7 +1585,7 @@ def _asset_variants(value: Any) -> set[str]:
     variants.add(re.sub(r":\d+$", "", unqualified.rstrip("/")))
     return {item for item in variants if item}
 
-def coverage_report(
+def vuln_coverage_report(
     inventory: Any,
     *,
     scanned: Any,
@@ -1635,10 +1636,11 @@ def coverage_report(
         "ratio": round(covered / total, 4) if total else 0.0,
         "gaps": tuple(gaps),
     }
+coverage_report = vuln_coverage_report  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 def coverage_gaps(inventory: Any, **kwargs: Any) -> tuple[CoverageGap, ...]:
     """Only the assets without scanner coverage (and optionally stale ones)."""
-    return coverage_report(inventory, **kwargs)["gaps"]
+    return vuln_coverage_report(inventory, **kwargs)["gaps"]
 
 
 
@@ -3215,7 +3217,7 @@ __all__ = [
     'classify_fix',
     'detect_backports',
     'record_fix_evidence',
-    'DependencyNode',
+    'VulnDependencyNode', 'DependencyNode',
     'DependencyEdge',
     'DependencyMap',
     'build_dependency_map',
@@ -3252,7 +3254,7 @@ __all__ = [
     'ScanComparison',
     'compare_scans',
     'CoverageGap',
-    'coverage_report',
+    'vuln_coverage_report', 'coverage_report',
     'coverage_gaps',
     'ScannerRun',
     'ImportLedger',

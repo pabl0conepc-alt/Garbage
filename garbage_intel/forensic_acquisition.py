@@ -68,7 +68,8 @@ __all__ = [
     "inspect_raw_segments",
     "preflight_source",
     "rebuild_from_manifest",
-    "to_json",
+    "forensic_acquisition_to_json",
+    "to_json",  # compat alias retained for existing importers
     "validate_image_size",
     "verify_block_hashes",
 ]
@@ -180,10 +181,13 @@ def _as_dataclass(value: object, cls: type, field_name: str) -> Any:
     raise ValidationError(f"{field_name} must be a {cls.__name__} or its dict form")
 
 
-def to_json(value: Any) -> bytes:
+def forensic_acquisition_to_json(value: Any) -> bytes:
     """Deterministic UTF-8 JSON for any record defined in this module."""
     payload = value.to_dict() if hasattr(value, "to_dict") else value
     return (json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+to_json = forensic_acquisition_to_json  # W8-FIX-01: compat alias for the shared name
 
 
 def from_json(payload: object) -> AcquisitionManifest:

@@ -21,7 +21,13 @@ from datetime import date, datetime
 from typing import Any
 
 from .errors import ValidationError
-from .validation import bounded_list, choice, clean_text, reject_unknown_fields
+from .validation import (
+    JsonRecordMixin,
+    bounded_list,
+    choice,
+    clean_text,
+    reject_unknown_fields,
+)
 
 FORMAT = "garbage-ir-dossier"
 VERSION = 1
@@ -608,7 +614,7 @@ _LIST_FIELDS: dict[str, type] = {
 
 
 @dataclass
-class IRDossier(Record):
+class IRDossier(Record, JsonRecordMixin):
     """All declared response material for one incident, serialisable offline."""
 
     incident_id: str
@@ -667,9 +673,7 @@ class IRDossier(Record):
         return cls(**kwargs)
 
     def to_json(self) -> str:
-        return json.dumps(
-            self.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
+        return JsonRecordMixin.to_json(self)
 
     @classmethod
     def from_json(cls, raw: str | bytes | dict[str, Any]) -> "IRDossier":
@@ -777,6 +781,12 @@ def preservation_gate(
     """
     system = _text(system, "system", limit=500, required=True)
     planned_action = _text(planned_action, "planned_action", limit=2000, required=True)
+    # These are operator declarations, not truthy strings: "no" used to be
+    # treated as evidence being present and downgraded the recommendation.
+    if not isinstance(evidence_present, bool):
+        raise ValidationError("evidence_present must be a boolean")
+    if not isinstance(volatile_at_risk, bool):
+        raise ValidationError("volatile_at_risk must be a boolean")
     authorization_ref = _text(
         authorization_ref, "authorization_ref", limit=2000
     )

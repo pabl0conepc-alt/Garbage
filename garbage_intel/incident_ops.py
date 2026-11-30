@@ -31,6 +31,7 @@ from urllib.parse import urlparse
 
 from .errors import ValidationError
 from .validation import (
+    JsonRecordMixin,
     bounded_int,
     choice,
     clean_text,
@@ -812,12 +813,19 @@ def confirm_root_cause(
     evidence_ref = _ref(evidence_ref, "evidence_ref")
     if not evidence_ref:
         raise ValidationError("a confirmed root cause requires an evidence reference")
-    for hypothesis in ops.hypotheses:
-        if hypothesis.description == description and hypothesis.status == "unvalidated":
-            raise ValidationError(
-                f"hypothesis {hypothesis.id} is not validated; it cannot be a "
-                "confirmed root cause"
-            )
+    matching = [
+        item for item in ops.hypotheses if item.description == description
+    ]
+    if not matching:
+        raise ValidationError(
+            "a confirmed root cause requires a matching validated hypothesis"
+        )
+    unvalidated = [item for item in matching if item.status != "validated"]
+    if unvalidated:
+        raise ValidationError(
+            f"hypothesis {unvalidated[0].id} is not validated; it cannot be a "
+            "confirmed root cause"
+        )
     ops.confirmed_root_cause = description
     ops.root_cause_evidence_ref = evidence_ref
     return description
@@ -1685,9 +1693,7 @@ class ClosureReport:
         return asdict(self)
 
     def to_json(self) -> str:
-        return json.dumps(
-            self.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
+        return JsonRecordMixin.to_json(self)
 
 
 def build_closure_report(ops: "IncidentOperations") -> ClosureReport:
@@ -1837,9 +1843,7 @@ class IncidentOperations:
         return payload
 
     def to_json(self) -> str:
-        return json.dumps(
-            self.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
+        return JsonRecordMixin.to_json(self)
 
     @classmethod
     def from_json(cls, raw: str | bytes | dict[str, Any]) -> "IncidentOperations":

@@ -49,7 +49,7 @@ __all__ = [
     "analyze_dockerfile_policies",
     "detect_dockerfile_privilege",
     "import_hadolint",
-    "analyze_compose",
+    "analyze_compose_exposure", "analyze_compose",
     "inventory_iac_dependencies",
     "iac_drift_map",
     "scan_secrets",
@@ -1093,7 +1093,7 @@ def import_hadolint(data: Any) -> dict[str, Any]:
     }
 
 
-def analyze_compose(document: Any) -> dict[str, Any]:
+def analyze_compose_exposure(document: Any) -> dict[str, Any]:
     """Analyse Compose services for published ports and declared volumes (G-0735)."""
     parsed = _parse_simple_yaml(document, "compose document")
     data = _as_dict(parsed, "compose document")
@@ -1184,6 +1184,7 @@ def analyze_compose(document: Any) -> dict[str, Any]:
             "writable_host_volume_count": sum(1 for row in host_volumes if row["writable"]),
         },
     }
+analyze_compose = analyze_compose_exposure  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 
 def _environment_of(path: str) -> str:

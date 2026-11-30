@@ -368,30 +368,31 @@ def compare_sboms(left: Any, right: Any) -> SbomDiff:
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class DependencyNode(_Record):
+class SbomDependencyNode(_Record):
     ref: str
     label: str
     children: tuple[str, ...]
     parents: tuple[str, ...]
     declared: bool
+DependencyNode = SbomDependencyNode  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 @dataclass(frozen=True)
 class DependencyGraph(_Record):
     roots: tuple[str, ...]
-    nodes: Mapping[str, DependencyNode]
+    nodes: Mapping[str, SbomDependencyNode]
     cycles: tuple[tuple[str, ...], ...]
     missing_refs: tuple[str, ...]
 
     def transitive(self, ref: str) -> tuple[str, ...]:
         """Todos os descendentes de ``ref``, sem repetição e sem travar em ciclos."""
         seen: set[str] = set()
-        pending = list(self.nodes.get(ref, DependencyNode(ref, ref, (), (), False)).children)
+        pending = list(self.nodes.get(ref, SbomDependencyNode(ref, ref, (), (), False)).children)
         while pending:
             item = pending.pop(0)
             if item in seen or item == ref:
                 continue
             seen.add(item)
-            pending.extend(self.nodes.get(item, DependencyNode(item, item, (), (), False)).children)
+            pending.extend(self.nodes.get(item, SbomDependencyNode(item, item, (), (), False)).children)
         return tuple(sorted(seen))
 
     def as_dict(self) -> dict[str, Any]:
@@ -474,7 +475,7 @@ def build_dependency_graph(document: Any, root: str | None = None) -> Dependency
         if state.get(ref, 0) == 0:
             visit(ref)
     nodes = {
-        ref: DependencyNode(ref, labels[ref], tuple(sorted(children[ref])), tuple(sorted(parents[ref])), ref in component_refs)
+        ref: SbomDependencyNode(ref, labels[ref], tuple(sorted(children[ref])), tuple(sorted(parents[ref])), ref in component_refs)
         for ref in refs
     }
     return DependencyGraph(tuple(roots), nodes, tuple(cycles), tuple(sorted(missing)))
@@ -3480,17 +3481,18 @@ def filter_sbom_by_scope(document: Any, scope: str) -> SbomDocument:
     return SbomDocument(original.format, original.version, original.name, selected, extra)
 
 @dataclass(frozen=True)
-class IndexEntry(_Record__w3_14b):
+class ComponentIndexEntry(_Record__w3_14b):
     key: str
     name: str
     version: str
     purl: str
     projects: tuple[str, ...]
     reuse_count: int
+IndexEntry = ComponentIndexEntry  # W8-FIX-01: compat alias for the pre-disambiguation name
 
 @dataclass(frozen=True)
 class ComponentIndex(_Record__w3_14b):
-    entries: tuple[IndexEntry, ...]
+    entries: tuple[ComponentIndexEntry, ...]
 
 def build_component_index(projects: Mapping[Any, Any], *,
                           reused_only: bool = True) -> ComponentIndex:
@@ -3508,7 +3510,7 @@ def build_component_index(projects: Mapping[Any, Any], *,
             })
             entry["projects"].add(label)
     entries = tuple(
-        IndexEntry(key, data["name"], data["version"], data["purl"],
+        ComponentIndexEntry(key, data["name"], data["version"], data["purl"],
                    tuple(sorted(data["projects"])), len(data["projects"]))
         for key, data in accumulated.items()
         if not reused_only or len(data["projects"]) > 1
@@ -3624,7 +3626,7 @@ def schema_fixtures(*, validate: bool = True) -> dict[str, Any]:
         import_spdx_rdf(fixtures["spdx_rdf"])
     return fixtures
 
-__all__ = [
+__all__ = ["SbomDependencyNode", "DependencyNode",
     'as_sbom_document',
     'component_identity',
     'component_label',
@@ -3716,7 +3718,7 @@ __all__ = [
     'TransparencyAssessment',
     'assess_provenance_transparency',
     'filter_sbom_by_scope',
-    'IndexEntry',
+    'ComponentIndexEntry', 'IndexEntry',
     'ComponentIndex',
     'build_component_index',
     'SbomTextDiff',
