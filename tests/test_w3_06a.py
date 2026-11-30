@@ -297,6 +297,46 @@ class BrowserLocalArtifactTests(unittest.TestCase):
         self.assertEqual(report["profiles"][0]["comparisons"][0]["status"], "match")
         self.assertEqual(package.stat().st_size > 0, True)
 
+    def test_manifest_divergence_uses_manifest_of_installed_version(self):
+        # Regression (G-0262): with several version directories, comparing the
+        # installed 2.0 against the first (1.0) manifest fabricates a divergence.
+        self.write_json("Default/Preferences", {"extensions": {"settings": {
+            "ext-aaa": {
+                "state": 1,
+                "manifest": {"version": "2.0", "permissions": ["tabs"]},
+            },
+        }}})
+        self.write_json(
+            "Default/Extensions/ext-aaa/1.0/manifest.json",
+            {"version": "1.0", "permissions": ["storage"]},
+        )
+        self.write_json(
+            "Default/Extensions/ext-aaa/2.0/manifest.json",
+            {"version": "2.0", "permissions": ["tabs"]},
+        )
+        report = extension_manifest_divergence({"CR": self.root / "Default"})
+        comparison = report["profiles"][0]["comparisons"][0]
+        self.assertEqual(comparison["status"], "match")
+        self.assertEqual(comparison["manifest_version"], "2.0")
+
+    def test_manifest_divergence_without_matching_version_is_unavailable(self):
+        self.write_json("Default/Preferences", {"extensions": {"settings": {
+            "ext-aaa": {"state": 1, "manifest": {"version": "3.0", "permissions": []}},
+        }}})
+        self.write_json(
+            "Default/Extensions/ext-aaa/1.0/manifest.json",
+            {"version": "1.0", "permissions": []},
+        )
+        self.write_json(
+            "Default/Extensions/ext-aaa/2.0/manifest.json",
+            {"version": "2.0", "permissions": []},
+        )
+        report = extension_manifest_divergence({"CR": self.root / "Default"})
+        self.assertEqual(
+            report["profiles"][0]["comparisons"][0]["status"], "manifest_unavailable"
+        )
+        self.assertTrue(any("no local manifest matches" in item for item in report["warnings"]))
+
     # -- service workers and Cache Storage (G-0258, G-0259) -----------------
 
     def test_service_workers_firefox_registrar_and_chromium_indicator(self):
@@ -416,6 +456,19 @@ class BrowserLocalArtifactTests(unittest.TestCase):
         self.assertEqual(ff[0]["location"], "block")
         self.assertEqual(report["permission_types"], ["camera", "microphone", "location", "notifications"])
 
+    def test_origin_permissions_firefox_prompt_capability_is_ask(self):
+        # Regression (G-0264): moz_perms capability 3 is PROMPT, i.e. "ask".
+        self.database(
+            "FF/permissions.sqlite",
+            "CREATE TABLE moz_perms (id INTEGER PRIMARY KEY, origin TEXT, type TEXT, capability INTEGER);"
+            "INSERT INTO moz_perms VALUES (1, 'https://prompt.example.org', 'microphone', 3);"
+            "INSERT INTO moz_perms VALUES (2, 'https://unknown.example.org', 'camera', 99);",
+        )
+        report = origin_permissions({"FF": self.root / "FF"})
+        by_origin = {item["origin"]: item for item in report["profiles"][0]["origins"]}
+        self.assertEqual(by_origin["https://prompt.example.org"]["microphone"], "ask")
+        self.assertEqual(by_origin["https://unknown.example.org"]["camera"], "unknown")
+
     def test_certificate_preferences_excludes_certificate_blob(self):
         self._chromium_preferences()
         self.write_text(
@@ -453,6 +506,27 @@ class BrowserLocalArtifactTests(unittest.TestCase):
             next(item for item in report["profiles"] if item["profile"] == "CR")["templates"],
             ["https://dns.example.org/dns-query"],
         )
+
+    def test_secure_dns_configuration_exposes_every_divergence_dimension(self):
+        # Regression (G-0266): two profiles differing only by bootstrap address
+        # were flagged divergent but emitted identical configurations.
+        for label, address in (("A", "192.0.2.1"), ("B", "192.0.2.2")):
+            self.write_text(
+                f"{label}/prefs.js",
+                'user_pref("network.trr.mode", 2);\n'
+                'user_pref("network.trr.uri", "https://trr.example.org/dns-query");\n'
+                f'user_pref("network.trr.bootstrapAddress", "{address}");\n',
+            )
+        report = secure_dns({"A": self.root / "A", "B": self.root / "B"})
+        self.assertTrue(report["divergent"])
+        self.assertEqual(len(report["configurations"]), 2)
+        self.assertEqual(
+            {item["bootstrap"] for item in report["configurations"]},
+            {"192.0.2.1", "192.0.2.2"},
+        )
+        self.assertTrue(all(
+            item["firefox_trr_mode"] == 2 for item in report["configurations"]
+        ))
 
     def test_proxy_configuration_combines_profile_and_system_sources(self):
         self.write_text(
@@ -494,6 +568,31 @@ class BrowserLocalArtifactTests(unittest.TestCase):
         for suffix in ("-wal", "-shm", "-journal"):
             self.assertFalse(Path(str(chromium) + suffix).exists())
             self.assertFalse(Path(str(firefox) + suffix).exists())
+
+    def test_all_sqlite_readers_leave_sources_unchanged(self):
+        # Regression: the documented guarantee covers every reader, not only
+        # history/downloads (G-0260, G-0261, G-0262, G-0264).
+        self.database(
+            "FF/storage2/permanent/abc.sqlite",
+            "CREATE TABLE database (id INTEGER PRIMARY KEY, name TEXT, version INTEGER);"
+            "INSERT INTO database VALUES (1, 'app', 7);",
+        )
+        self.database(
+            "FF/permissions.sqlite",
+            "CREATE TABLE moz_perms (id INTEGER PRIMARY KEY, origin TEXT, type TEXT, capability INTEGER);"
+            "INSERT INTO moz_perms VALUES (1, 'https://ff.example.org', 'camera', 1);",
+        )
+        databases = sorted(self.root.rglob("*.sqlite"))
+        before = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in databases}
+        indexeddb_databases({"FF": self.root / "FF"})
+        storage_metadata({"FF": self.root / "FF"})
+        origin_permissions({"FF": self.root / "FF"})
+        extension_manifest_divergence({"FF": self.root / "FF"})
+        after = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in databases}
+        self.assertEqual(before, after)
+        for path in databases:
+            for suffix in ("-wal", "-shm", "-journal"):
+                self.assertFalse(Path(str(path) + suffix).exists())
 
     def test_input_validation_rejects_bad_parameters(self):
         with self.assertRaises(ValidationError):
