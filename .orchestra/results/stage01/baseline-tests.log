@@ -81,3 +81,39 @@ garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
 garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
 garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
 garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/deletion_audit.py:196: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe06980>
+  (row["connector_id"], row["query_type"], row["query_value"])
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+garbage-api: "GET / HTTP/1.1" 200 -
+garbage-api: "GET / HTTP/1.1" 200 -
+garbage-api: "GET /api/health HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/entities HTTP/1.1" 201 -
+garbage-api: "POST /api/entities HTTP/1.1" 201 -
+garbage-api: "POST /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/entities HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/entities HTTP/1.1" 200 -
+garbage-api: "POST /api/relationships HTTP/1.1" 201 -
+garbage-api: "GET /api/graph?investigation_id=f04ad7ed-3804-4dae-be9f-0d5bca8adfbd HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/evidence HTTP/1.1" 201 -
+garbage-api: "POST /api/evidence/dea62915-499c-4edb-a880-ed574d3d7d03/verify HTTP/1.1" 200 -
+garbage-api: "GET /api/evidence/dea62915-499c-4edb-a880-ed574d3d7d03/download HTTP/1.1" 200 -
+garbage-api: "POST /api/evidence/dea62915-499c-4edb-a880-ed574d3d7d03/notes HTTP/1.1" 201 -
+garbage-api: "GET /api/evidence/dea62915-499c-4edb-a880-ed574d3d7d03/custody HTTP/1.1" 200 -
+garbage-api: "GET /api/search?q=example HTTP/1.1" 200 -
+garbage-api: "POST /api/monitors HTTP/1.1" 201 -
+garbage-api: "POST /api/monitors/9e19d7f9-cd8d-46db-b23e-d66253790e57/run HTTP/1.1" 201 -
+garbage-api: "POST /api/monitors/9e19d7f9-cd8d-46db-b23e-d66253790e57/run HTTP/1.1" 201 -
+garbage-api: "GET /api/notifications?unread=1 HTTP/1.1" 200 -
+garbage-api: "POST /api/notifications/read HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/report HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/export?format=html&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/export?format=markdown&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/export?format=json&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/export?format=csv&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/package HTTP/1.1" 200 -
+garbage-api: "POST /api/cases/import HTTP/1.1" 200 -
+garbage-api: "POST /api/cases/import HTTP/1.1" 201 -
+garbage-api: "GET /api/investigations/a01a1f45-9d0e-42e5-9f98-e34e21afc042/report HTTP/1.1" 200 -
+garbage-api: "GET /api/evidence/70dc88a9-421e-4c88-9441-6bc99bbbaab7/download HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/archive HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations HTTP/1.1" 200 -

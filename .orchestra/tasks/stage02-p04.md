@@ -1,0 +1,35 @@
+---
+id: "T004"
+title: "Git inventory, classify and index"
+status: running
+depends_on: "["T002", "T003"]"
+blocks: "[]"
+token_budget: "80000"
+priority: "high"
+autonomy: "full_auto"
+target_repo: ""
+retry_count: "0"
+evidence: true
+verification_status: pending
+---
+
+## Objective
+Close the inventariar, classificar and indexar verbs over objects, refs and packs.
+
+## Context Pointers
+spec_sections: []
+relevant_files: ["garbage_intel/git_inventory.py", "tests/test_git_inventory.py", "docs/GIT_INVENTORY.md"]
+upstream_tasks: ["T002", "T003"]
+context_repos: []
+context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/MASTER_ROADMAP.md"]
+
+## Acceptance Criteria
+- [ ] inventory_git produces a stable, deduplicated catalog of objects, refs and packs with per-field provenance
+- [ ] classify_git assigns deterministic categories (commit/tree/blob/tag/pack/ref) with reason codes
+- [ ] index_git builds a serializable, queryable index; no SQL, no db.py import, no schema change
+- [ ] python3 -m unittest tests.test_git_inventory -v passes
+
+## Result
+summary:
+files_changed:
+full_output:
