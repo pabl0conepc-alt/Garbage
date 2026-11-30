@@ -2397,7 +2397,10 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str], str | None], ...] = (
         re.compile(
             r"(?<![\w-])(?P<label>api[_-]?key|apikey|token|secret|password|passwd|senha|"
             r"chave|auth[_-]?key|access[_-]?key|client[_-]?secret)\b[\"']?\s*[:=]\s*"
-            r"[\"']?(?P<value>[^\s\"'#,;}\]]+)",
+            # ``&`` separates URL parameters: a bare ``password=x&y=z`` must not
+            # fold the following parameter into the secret value. ``=`` is kept
+            # because base64 padding legitimately ends in ``==``.
+            r"[\"']?(?P<value>[^\s\"'#,;}&]+)",
             re.IGNORECASE,
         ),
         "value",

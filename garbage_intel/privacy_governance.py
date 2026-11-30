@@ -275,13 +275,38 @@ FIELD_AUDIENCES: dict[str, str] = {
 # G-1042: contact/document entities are people too.  Their records fail closed
 # even when the caller labels them with a generic ``type`` and the field names
 # (``value``/``identifier``) are in the public policy.
-CONTACT_ENTITY_TYPES = frozenset({
-    "email", "e_mail", "email_address", "mail",
-    "phone", "telefone", "celular", "mobile",
-    "cpf", "cnpj", "rg", "passport", "document", "documento",
-    "contact", "contato", "person_name", "fullname", "nome_completo",
-})
-PERSONAL_ENTITY_TYPES = frozenset({"person", "username", "profile"}) | CONTACT_ENTITY_TYPES
+#
+# ``_share`` compares entity types after ``_field_key`` normalisation (lower
+# case, separators -> ``_``).  Keep the policy in the same namespace: every
+# alias is normalised here, so ``mobile-phone`` -> ``mobile_phone`` and
+# ``full name`` -> ``full_name`` are covered together with the compact spellings.
+# This is a local lookup only: no data is resolved or sent anywhere.
+_CONTACT_ENTITY_ALIASES = (
+    # e-mail
+    "email", "e-mail", "e mail", "e_mail", "email address", "e-mail address",
+    "email_address", "mail", "correo", "correio",
+    # telefonia
+    "phone", "telephone", "telefone", "celular", "cel", "cell", "cellphone",
+    "mobile", "mobile phone", "mobile-phone", "mobile_phone", "phone number",
+    "phone_number", "numero de telefone", "numero_telefone", "fone",
+    # documentos de identificacao
+    "cpf", "cnpj", "rg", "passport", "passport number", "document",
+    "documento", "document number", "document_number", "id number",
+    "id_number", "ssn", "nis",
+    # contato / identidade pessoal
+    "contact", "contato", "person", "person name", "person_name", "fullname",
+    "full name", "nome completo", "nome_completo", "name", "nome",
+    "first name", "last name", "given name", "family name", "surname",
+    "sobrenome", "username", "usuario", "profile", "perfil", "address",
+    "endereco", "birthdate", "data de nascimento", "data_nascimento",
+)
+CONTACT_ENTITY_TYPES = frozenset(
+    key for key in (_field_key(item) for item in _CONTACT_ENTITY_ALIASES) if key
+)
+_PERSONAL_ENTITY_ALIASES = ("person", "username", "profile")
+PERSONAL_ENTITY_TYPES = frozenset(
+    _field_key(item) for item in _PERSONAL_ENTITY_ALIASES
+) | CONTACT_ENTITY_TYPES
 
 # Categories that must never be copied into a shared package.  Detection is a
 # local shape/field-name heuristic (data_governance.detect_category): no lookup,
