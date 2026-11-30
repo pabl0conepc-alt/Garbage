@@ -80,6 +80,12 @@ _EVENT_ID_RE = re.compile(r"EventID\s*=\s*(\d{1,6})")
 _TIME_LIKE_RE = re.compile(r"^[\d\-:TZ.]+$")
 
 
+def _is_person_key(key: Any) -> bool:
+    """Identifica rótulos de autoria/conta que nunca devem ser copiados."""
+    text = str(key).lower()
+    return bool(_PERSON_NAME_RE.search(text) or "user" in text)
+
+
 # ---------------------------------------------------------------------------
 # Infraestrutura comum: versionamento, normalização de entrada, XML
 
@@ -186,7 +192,22 @@ def _csv_text(text: str) -> list[dict[str, str]]:
 
 
 def _mapping_records(value: Mapping[str, Any]) -> list[Any]:
-    for key in ("records", "items", "data", "events", "volumes", "packages", "notifications", "tasks"):
+    # Contêineres produção dos próprios parsers são reaceitos como entrada:
+    # assim um resultado pode ser reimportado sem perder os registros.
+    for key in (
+        "records",
+        "items",
+        "data",
+        "events",
+        "volumes",
+        "packages",
+        "notifications",
+        "tasks",
+        "changes",
+        "reports",
+        "bookmarks",
+        "queries",
+    ):
         nested = value.get(key)
         if isinstance(nested, list):
             return list(nested)
@@ -695,6 +716,14 @@ def import_bitlocker_inventory(data: Any) -> dict[str, Any]:
     )
 
 
+def _bitlocker_field(key: Any) -> str | None:
+    """Aceita rótulos CSV/JSON legíveis, além das chaves canônicas."""
+    text = str(key).strip()
+    if text in _BITLOCKER_RECORD_FIELDS:
+        return _BITLOCKER_RECORD_FIELDS[text]
+    return _BITLOCKER_RECORD_FIELDS.get(text.lower().replace(" ", "_"))
+
+
 def _bitlocker_record(record: Mapping[str, Any]) -> dict[str, Any]:
     volume: dict[str, Any] = {
         "volume": None,
@@ -707,14 +736,21 @@ def _bitlocker_record(record: Mapping[str, Any]) -> dict[str, Any]:
         "key_protector_types": [],
     }
     for key, value in record.items():
-        field = _BITLOCKER_RECORD_FIELDS.get(key)
+        field = _bitlocker_field(key)
         if field:
             volume[field] = _clean(value, 120)
-        elif "protector" in key.lower() and isinstance(value, (list, tuple)):
-            for item in value[:50]:
-                label = _clean(item, 80)
-                if label and not _DIGITS_48_RE.search(label):
-                    volume["key_protector_types"].append(label)
+        elif "protector" in str(key).lower():
+            if isinstance(value, (list, tuple, set, frozenset)):
+                items = list(value)[:50]
+            elif isinstance(value, str):
+                items = value.split(",")[:50]
+            else:
+                items = []
+            for item in items:
+                for part in str(item).split(","):
+                    label = _clean(part, 80)
+                    if label and not _DIGITS_48_RE.search(label):
+                        volume["key_protector_types"].append(label)
     return volume
 
 
@@ -736,8 +772,8 @@ def inspect_paging_files(entries: Any) -> dict[str, Any]:
         kind = _PAGING_FILES.get(_basename(name).lower() if name else "")
         if not kind:
             continue
-        for key in _CONTENT_KEYS:
-            if key in record:
+        for key in record:
+            if str(key).lower() in _CONTENT_KEYS:
                 dropped_content += 1
         raw_attributes = _pick(record, "attributes", "Attributes") or []
         if isinstance(raw_attributes, str):
@@ -840,6 +876,9 @@ def _normalise_wer(record: Mapping[str, Any]) -> dict[str, Any]:
     for field, aliases in _WER_RECORD_ALIASES.items():
         report[field] = _clean(_pick(fields, *aliases), 200)
     report["faulting_module"] = _basename(report["faulting_module"])
+    # Aplicações também podem vir com caminho de perfil; reduzir ao basename
+    # evita copiar contas de usuário para o agrupamento.
+    report["application_name"] = _basename(report["application_name"])
     report["timestamp"] = _filetime_iso(report["event_time"]) or report["event_time"]
     return report
 
@@ -1135,11 +1174,7 @@ def _appx_packages(data: Any) -> tuple[list[dict[str, Any]], int]:
     packages: list[dict[str, Any]] = []
     dropped_people = 0
     for record in load_export(data)["records"]:
-        person_keys = {
-            str(key)
-            for key in record
-            if _PERSON_NAME_RE.search(str(key)) and "user" in str(key).lower()
-        }
+        person_keys = {str(key) for key in record if _is_person_key(key)}
         dropped_people += len(person_keys)
         package = {field: _clean(_pick(record, *aliases), 300) for field, aliases in _APPX_FIELDS.items()}
         identity = (package["name"] or package["package_full_name"] or "").lower()
@@ -1280,6 +1315,7 @@ def analyse_notification_metadata(notifications: Any = None, maintenance: Any = 
     else:
         records = list(load_export(notifications)["records"])
     for record in records:
+        dropped_identity += sum(1 for key in record if _is_person_key(key))
         clean: dict[str, Any] = {}
         for field, aliases in _NOTIFICATION_RECORD_ALIASES.items():
             clean[field] = _clean(_pick(record, *aliases), 200)
@@ -1294,7 +1330,7 @@ def analyse_notification_metadata(notifications: Any = None, maintenance: Any = 
 
     maintenance_items: list[dict[str, Any]] = []
     for record in load_export(maintenance)["records"]:
-        dropped_identity += sum(1 for key in record if _PERSON_NAME_RE.search(str(key)))
+        dropped_identity += sum(1 for key in record if _is_person_key(key))
         item = {field: _clean(_pick(record, *aliases), 200) for field, aliases in _MAINTENANCE_FIELDS.items()}
         if any(item.values()):
             maintenance_items.append(item)
@@ -1384,10 +1420,14 @@ def _collected_names(collected: Any) -> set[str]:
     if isinstance(collected, (str, bytes)):
         items = [_clean(_as_text(collected, what="lista de fontes"), 200)]
     elif isinstance(collected, Mapping):
+        loaded = load_export(collected)["records"]
         items = [
             _clean(_pick(record, "source", "name", "artifact", "artifact_id"), 200)
-            for record in load_export(collected)["records"]
+            for record in loaded
         ]
+        if not any(items) and collected:
+            # Mapeamento simples {fonte: metadados}: as chaves são as fontes.
+            items = [_clean(key, 200) for key in collected]
     elif isinstance(collected, Iterable):
         items = []
         for record in collected:
@@ -1561,6 +1601,13 @@ _BOOKMARK_FIELDS = ("bookmark_id", "event_record_id", "channel", "source_file", 
 
 def import_evtx_bookmarks(data: Any) -> dict[str, Any]:
     """Importa marcadores de eventos de JSON/objetos, sem copiar EVTX."""
+    if (
+        isinstance(data, Mapping)
+        and "bookmarks" not in data
+        and isinstance(data.get("json"), (str, bytes))
+    ):
+        # Aceita o resultado de export_evtx_bookmarks() diretamente.
+        data = data["json"]
     loaded = load_export(data)
     bookmarks: list[dict[str, Any]] = []
     seen: set[tuple[str, str, int]] = set()
