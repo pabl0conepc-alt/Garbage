@@ -73,7 +73,7 @@ _MEM_DECIMAL = re.compile(r"^([+-]?[0-9]+(?:\.[0-9]+)?)(K|M|G|T|P|E|k)$")
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _IMAGE_DIGEST = re.compile(r"^(.*?)@(sha256:[0-9a-f]{64})$")
 _SENSITIVE_KEY = re.compile(
-    r"password|passwd|secret|token|credential|api[_-]?key|private|cert[_-]?key|auth",
+    r"password|passwd|secret|token|credential|api[_-]?key|private|cert[_-]?key|tls[._-]?key|auth",
     re.I,
 )
 _VALUE_REF = re.compile(r"\.Values\.([A-Za-z0-9_][A-Za-z0-9_.\-]*)")
@@ -277,7 +277,10 @@ def _flow(text: str, line: int) -> Any:
                 value, index = token(index + 1)
                 if not isinstance(key, (str, int, float, bool)) or key is None:
                     raise ManifestParseError(line, "chave de mapa fluxo inválida")
-                result[str(key)] = value
+                key_text = str(key)
+                if key_text in result:
+                    raise ManifestParseError(line, f"chave duplicada: {key_text}")
+                result[key_text] = value
             else:
                 value, index = token(index)
                 result.append(value)
@@ -2784,9 +2787,13 @@ def secret_rotation_report(data: Any) -> dict[str, Any]:
 
 
 def _etcd_text(export: Any) -> str:
+    """Texto declarado da exportação, ignorando ``data``/``stringData`` de Secrets."""
     chunks: list[str] = []
     if isinstance(export, Mapping):
+        secret_export = str(export.get("kind") or "") == "Secret"
         for key, value in export.items():
+            if secret_export and str(key) in ("data", "stringData"):
+                continue
             if isinstance(value, str):
                 chunks.append(value)
             elif isinstance(value, (list, tuple)):
@@ -2795,6 +2802,8 @@ def _etcd_text(export: Any) -> str:
                 chunks.append(_as_text(value))
         try:
             for doc in parse_manifests(export):
+                if str(doc.get("kind") or "") == "Secret":
+                    continue
                 data = doc.get("data")
                 if isinstance(data, Mapping):
                     chunks.extend(str(item) for item in data.values() if isinstance(item, str))
