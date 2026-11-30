@@ -567,8 +567,9 @@ class LimitsTests(unittest.TestCase):
             lines = ua._lines(text, notes, max_lines=5)
             self.assertEqual(len(lines), 5)
             self.assertTrue(any("truncated" in note for note in notes))
-            with self.assertRaises(ValueError):
-                ua._sources({f"f{i}": "" for i in range(ua.MAX_SOURCES + 1)})
+            limited = ua._sources({f"f{i}": "" for i in range(ua.MAX_SOURCES + 1)}, notes)
+            self.assertEqual(len(limited), ua.MAX_SOURCES)
+            self.assertTrue(any("truncated sources" in note for note in notes))
         finally:
             builtins.open = original_open
         self.assertEqual(len(ua.parse_auth_log(text, max_events=3)["events"]), 3)
