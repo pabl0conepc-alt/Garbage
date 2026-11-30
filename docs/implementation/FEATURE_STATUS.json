@@ -4050,7 +4050,7 @@
         19197
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/iac_code_audit.py:1678` (`analyze_ci_workflow` returns `findings` + `summary`); `garbage_intel/supply_chain.py:2188` (`PermissionReport`); `garbage_intel/reporting.py:234,390,659,856` (generic CSV/HTML/Markdown/JSON renderers)",
+      "evidence": "`garbage_intel/iac_code_audit.py:1678` (`analyze_ci_workflow` returns `findings` + `summary`); `garbage_intel/supply_chain.py:2182` (`PermissionReport`); `garbage_intel/reporting.py:234,390,659,856` (generic CSV/HTML/Markdown/JSON renderers)",
       "notes": "Report-shaped analyses and generic renderers exist; no workflow-specific report builder/section selector.",
       "source": "agent-03-classification.md",
       "proposal_count": 81
@@ -20066,7 +20066,7 @@
         48924
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/modules/file_intel.py:1888` (`similar_file_analyses`, TLSH/ssdeep/pHash ranking); `garbage_intel/malware_triage.py:616` (`fuzzy_distance_report`, G-0811); `garbage_intel/modules/correlation.py:20` (`correlate_indicators`); `docs/W3_17A.md:19-20`; `tests/test_fuzzy_hash.py:189`, `tests/test_geoint.py:75`, `tests/test_w3_17a.py:282`",
+      "evidence": "`garbage_intel/modules/file_intel.py:1888` (`similar_file_analyses`, TLSH/ssdeep/pHash ranking); `garbage_intel/malware_triage.py:565` (`fuzzy_distance_report`, G-0811); `garbage_intel/modules/correlation.py:20` (`correlate_indicators`); `docs/W3_17A.md:19-20`; `tests/test_fuzzy_hash.py:189`, `tests/test_geoint.py:75`, `tests/test_w3_17a.py:282`",
       "notes": "File-level similarity/indicator correlation primitives exist and are tested (byte-level and visual only, `garbage_intel/modules/file_intel.py:1938`); no dedicated ELF/PE/Mach-O correlation flow with per-field provenance across the nine backlog output formats. Correlation is of files, not people — no policy issue.",
       "source": "agent-12-classification.md",
       "proposal_count": 81
@@ -23069,7 +23069,7 @@
         891
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_reporting.py:873` (`track_git`); `tests/test_git_reporting.py:226` (`test_detects_added_removed_and_changed`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_reporting.py:896` (`track_git`); `tests/test_git_reporting.py:230` (`test_detects_added_removed_and_changed`); `docs/GIT_REPOSITORY.md`",
       "notes": "Offline tracking of analyst-supplied snapshots by stable id with reason codes and provenance; no live repository watcher, scheduler, webhook or network, and no people data or attribution. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
@@ -23524,7 +23524,7 @@
         567
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_reporting.py:332` (`explain_git`); `tests/test_git_reporting.py:31` (`test_statements_carry_reason_codes_and_provenance`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_reporting.py:355` (`explain_git`); `tests/test_git_reporting.py:35` (`test_statements_carry_reason_codes_and_provenance`); `docs/GIT_REPOSITORY.md`",
       "notes": "Descriptive statements with reason codes and field-level provenance; no causal language, people fields or attribution. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
@@ -23615,7 +23615,7 @@
         648
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_reporting.py:554` (`export_git`); `tests/test_git_reporting.py:98` (`test_all_formats_supported`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_reporting.py:577` (`export_git`); `tests/test_git_reporting.py:102` (`test_all_formats_supported`); `docs/GIT_REPOSITORY.md`",
       "notes": "Bounded JSON/JSON Lines/CSV/Markdown/HTML export with escaping and formula-safe CSV; people fields omitted and ordering deterministic. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
@@ -23706,7 +23706,7 @@
         729
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_reporting.py:699` (`git_report_sections`); `tests/test_git_reporting.py:177` (`test_sections_are_validated_and_ordered`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_reporting.py:722` (`git_report_sections`); `tests/test_git_reporting.py:181` (`test_sections_are_validated_and_ordered`); `docs/GIT_REPOSITORY.md`",
       "notes": "Validated sections with a method statement generated only from supplied data; no claim of work that was not performed. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
@@ -23979,7 +23979,7 @@
         162
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_integrity.py:478` (`validate_git`); `tests/test_git_integrity.py:148` (`test_accepts_well_formed_source`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_integrity.py:540` (`validate_git`); `tests/test_git_integrity.py:164` (`test_accepts_well_formed_source`); `docs/GIT_REPOSITORY.md`",
       "notes": "Per-record schema validation with stable reason codes; malformed data is reported, not raised. Structural validity only, not a trust verdict. ETAPA 002 Git closure (P06/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
@@ -24070,7 +24070,7 @@
         972
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_integrity.py:505` (`verify_git_integrity`); `tests/test_git_integrity.py:273` (`test_matching_object_ids_and_declared_hashes`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_integrity.py:567` (`verify_git_integrity`); `tests/test_git_integrity.py:331` (`test_matching_object_ids_and_declared_hashes`); `docs/GIT_REPOSITORY.md`",
       "notes": "Recomputes digests of supplied bytes and checks declared hashes; tamper evidence only, not a signature, external trust anchor, identity or attribution. ETAPA 002 Git closure (P06/P11).",
       "source": "agent-14-classification.md",
       "proposal_count": 81
@@ -25799,7 +25799,7 @@
         40500
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/capture_review.py:1501` (`export_flow_metadata`: CSV/JSON/minimal Parquet), `:1534` (`provenance_hashes`); `garbage_intel/detection_lifecycle.py:4043` (`export_package`); `docs/W3_11C.md:39`, `docs/W3_18B.md:44`",
+      "evidence": "`garbage_intel/capture_review.py:1501` (`export_flow_metadata`: CSV/JSON/minimal Parquet), `:1534` (`provenance_hashes`); `garbage_intel/detection_lifecycle.py:4161` (`export_package`); `docs/W3_11C.md:39`, `docs/W3_18B.md:44`",
       "notes": "Exports flow metadata and rule packages; no dedicated alert/event export in JSON Lines with per-field source references.",
       "source": "agent-15-classification.md",
       "proposal_count": 81
@@ -27437,7 +27437,7 @@
         1863
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_reporting.py:873` (`track_git`); `tests/test_git_reporting.py:269` (`test_issue_changes_are_tracked`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_reporting.py:896` (`track_git`); `tests/test_git_reporting.py:273` (`test_issue_changes_are_tracked`); `docs/GIT_REPOSITORY.md`",
       "notes": "Offline tracking of supplied object/ref/pack snapshots and recorded issues; no scheduler, webhook, network or live fsck. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-16-classification.md",
       "proposal_count": 81
@@ -27892,7 +27892,7 @@
         1539
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_reporting.py:332` (`explain_git`); `tests/test_git_reporting.py:61` (`test_malformed_entries_become_issues_with_reason_codes`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_reporting.py:355` (`explain_git`); `tests/test_git_reporting.py:65` (`test_malformed_entries_become_issues_with_reason_codes`); `docs/GIT_REPOSITORY.md`",
       "notes": "Explains recorded object/ref/pack state with reason codes and provenance; malformed input becomes an issue and no cause is inferred. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -27983,7 +27983,7 @@
         1620
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_reporting.py:554` (`export_git`); `tests/test_git_reporting.py:141` (`test_people_fields_omitted`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_reporting.py:577` (`export_git`); `tests/test_git_reporting.py:145` (`test_people_fields_omitted`); `docs/GIT_REPOSITORY.md`",
       "notes": "Object/ref/pack records exported to five bounded formats with escaping; author/committer and other people fields are omitted. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28074,7 +28074,7 @@
         1701
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_reporting.py:699` (`git_report_sections`); `tests/test_git_reporting.py:191` (`test_method_statement_is_generated_from_supplied_data`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_reporting.py:722` (`git_report_sections`); `tests/test_git_reporting.py:195` (`test_method_statement_is_generated_from_supplied_data`); `docs/GIT_REPOSITORY.md`",
       "notes": "Report sections cover objects/refs/packs/integrity/changes with a generated method statement; no fabricated provenance. ETAPA 002 Git closure (P07/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28347,7 +28347,7 @@
         1134
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_integrity.py:478` (`validate_git`); `tests/test_git_integrity.py:170` (`test_reports_per_record_schema_errors_with_stable_codes`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_integrity.py:540` (`validate_git`); `tests/test_git_integrity.py:186` (`test_reports_per_record_schema_errors_with_stable_codes`); `docs/GIT_REPOSITORY.md`",
       "notes": "Per-record schema and field validation of object/ref data with stable reason codes; no signature or trust claim. ETAPA 002 Git closure (P06/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -28438,7 +28438,7 @@
         1944
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/git_integrity.py:505` (`verify_git_integrity`); `tests/test_git_integrity.py:289` (`test_tampered_object_reports_first_mismatch`); `docs/GIT_REPOSITORY.md`",
+      "evidence": "`garbage_intel/git_integrity.py:567` (`verify_git_integrity`); `tests/test_git_integrity.py:347` (`test_tampered_object_reports_first_mismatch`); `docs/GIT_REPOSITORY.md`",
       "notes": "Recomputes object digests and checks declared hashes, reporting first mismatch; tamper evidence only, with no signature verification, attribution or people data. ETAPA 002 Git closure (P06/P11).",
       "source": "agent-17-classification.md",
       "proposal_count": 81
@@ -29349,7 +29349,7 @@
       ],
       "status": "planned",
       "evidence": "`BACKLOG_CLUSTERS.json:39520`; `proposal #42808`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for an Nmap XML parser/inventory",
-      "notes": "`garbage_intel/supply_chain.py:3204` `import_service_inventory` (G-0691) normalizes declared SaaSBOM services — different input and semantics. No `<host>`/`<port>` parsing.",
+      "notes": "`garbage_intel/supply_chain.py:3203` `import_service_inventory` (G-0691) normalizes declared SaaSBOM services — different input and semantics. No `<host>`/`<port>` parsing.",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -29712,7 +29712,7 @@
         21789
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/macos_inventory.py:74` `classify_findings`, `:53` `classify_metadata_name`; generic `garbage_intel/cloud_native_audit.py:1448` `detect_host_mounts` (severity classes). No osquery/Fleet classifier.",
+      "evidence": "`garbage_intel/macos_inventory.py:2064` `classify_findings`, `:53` `classify_metadata_name`; generic `garbage_intel/cloud_native_audit.py:1448` `detect_host_mounts` (severity classes). No osquery/Fleet classifier.",
       "notes": "Gap: no host-role/OS/classification from osquery tables; only macOS artifact classification and generic severity labels.",
       "source": "agent-18-classification.md",
       "proposal_count": 81
@@ -29803,7 +29803,7 @@
         21627
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/macos_inventory.py:51` `compare_firmware_inventories`, `:61` `compare_tcc_snapshots`, `:66` `compare_code_signatures`; `garbage_intel/fs_structures.py:1776` `compare_directory_trees`. No osquery/Fleet comparison.",
+      "evidence": "`garbage_intel/macos_inventory.py:391` `compare_firmware_inventories`, `:61` `compare_tcc_snapshots`, `:66` `compare_code_signatures`; `garbage_intel/fs_structures.py:1776` `compare_directory_trees`. No osquery/Fleet comparison.",
       "notes": "Gap: cannot diff two osquery/Fleet host snapshots or inventory generations.",
       "source": "agent-18-classification.md",
       "proposal_count": 81
@@ -30258,7 +30258,7 @@
         22113
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/reporting.py:390` `render_html_report`, `:659` `render_markdown_report`, `:856` `render_json_report`, `:234` `render_csv_report`; `garbage_intel/report_sections.py:129` `custody_summary`; `garbage_intel/macos_inventory.py:73` `artifact_completeness_profile`. No host-inventory report section.",
+      "evidence": "`garbage_intel/reporting.py:390` `render_html_report`, `:659` `render_markdown_report`, `:856` `render_json_report`, `:234` `render_csv_report`; `garbage_intel/report_sections.py:129` `custody_summary`; `garbage_intel/macos_inventory.py:2000` `artifact_completeness_profile`. No host-inventory report section.",
       "notes": "Gap: reporting is case/evidence oriented; no host-inventory report generator with the requested provenance/limits.",
       "source": "agent-18-classification.md",
       "proposal_count": 81
@@ -30531,7 +30531,7 @@
         21546
       ],
       "status": "partial",
-      "evidence": "Generic validators `garbage_intel/validation.py:55-524`; `garbage_intel/macos_inventory.py:78` `validate_synthetic_fixtures`, `:79` `parser_compatibility_report`; `garbage_intel/schema_audit.py`. No host-inventory schema validation.",
+      "evidence": "Generic validators `garbage_intel/validation.py:55-524`; `garbage_intel/macos_inventory.py:2191` `validate_synthetic_fixtures`, `:79` `parser_compatibility_report`; `garbage_intel/schema_audit.py`. No host-inventory schema validation.",
       "notes": "Gap: no osquery/Fleet table schema validator, no per-record error reporting for host snapshots.",
       "source": "agent-18-classification.md",
       "proposal_count": 81
@@ -32078,7 +32078,7 @@
         5184
       ],
       "status": "planned",
-      "evidence": "No match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for a function joining licence declarations to licence texts. Nearest: `garbage_intel/supply_chain.py:2958` `recognize_license_notices` (extracts SPDX IDs from texts) and `:3093` `annotate_component_origins` (declares origin on components) — neither links the two.",
+      "evidence": "No match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for a function joining licence declarations to licence texts. Nearest: `garbage_intel/supply_chain.py:2957` `recognize_license_notices` (extracts SPDX IDs from texts) and `:3093` `annotate_component_origins` (declares origin on components) — neither links the two.",
       "notes": "Only backlog `docs/implementation/BACKLOG_CLUSTERS.json` and proposal IDs 5104-5184. Lawful (licence texts, not people), simply unimplemented.",
       "source": "agent-19-classification.md",
       "proposal_count": 81
@@ -32351,7 +32351,7 @@
         5508
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/supply_chain.py:3517` `filter_sbom_by_scope` (G-0697, exports filtered SBOM carrying licenses), `:2958` `recognize_license_notices` (structured notice records), `:414` `_license_values`; `garbage_intel/sbom.py:526,808,838,1021` (SBOM import); generic `garbage_intel/reporting.py:234,390,659,856`",
+      "evidence": "`garbage_intel/supply_chain.py:3516` `filter_sbom_by_scope` (G-0697, exports filtered SBOM carrying licenses), `:2958` `recognize_license_notices` (structured notice records), `:414` `_license_values`; `garbage_intel/sbom.py:526,808,838,1021` (SBOM import); generic `garbage_intel/reporting.py:234,390,659,856`",
       "notes": "SBOM filtering and generic renderers can carry declarations, but no dedicated export of license declarations/texts (e.g., SPDX text bundle) exists.",
       "source": "agent-19-classification.md",
       "proposal_count": 81
@@ -32624,7 +32624,7 @@
         4941
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/supply_chain.py:2958` `recognize_license_notices` (G-0686: LICENSE/NOTICE/COPYING/PATENTS with SPDX IDs, sha256, size); `garbage_intel/iac_code_audit.py:1809` `license_report` (G-0747); `garbage_intel/supply_chain.py:877` `license_ids`; `docs/W3_14B.md:43`, `docs/W3_15B.md:40`; `tests/test_w3_14b.py:191`, `tests/test_w3_15b.py:391`",
+      "evidence": "`garbage_intel/supply_chain.py:2957` `recognize_license_notices` (G-0686: LICENSE/NOTICE/COPYING/PATENTS with SPDX IDs, sha256, size); `garbage_intel/iac_code_audit.py:1809` `license_report` (G-0747); `garbage_intel/supply_chain.py:877` `license_ids`; `docs/W3_14B.md:43`, `docs/W3_15B.md:40`; `tests/test_w3_14b.py:191`, `tests/test_w3_15b.py:391`",
       "notes": "Tested inventory of licence files in an operator-supplied directory and of declarations in supplied files; symlinks skipped, ≤128 KiB/file.",
       "source": "agent-19-classification.md",
       "proposal_count": 81
@@ -32806,7 +32806,7 @@
         5832
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/supply_chain.py:2958` `recognize_license_notices` records `sha256` and `size` per notice (`:2941` `LicenseNotice`), `:718` `verify_component_hashes` (G-0660, artifact hashes not licence texts); generic `garbage_intel/evidence.py:300`, `garbage_intel/custody.py:74`",
+      "evidence": "`garbage_intel/supply_chain.py:2957` `recognize_license_notices` records `sha256` and `size` per notice (`:2941` `LicenseNotice`), `:718` `verify_component_hashes` (G-0660, artifact hashes not licence texts); generic `garbage_intel/evidence.py:300`, `garbage_intel/custody.py:74`",
       "notes": "Integrity *metadata* for licence texts is recorded, but no verifier compares a licence text against its recorded digest.",
       "source": "agent-19-classification.md",
       "proposal_count": 81
@@ -32897,7 +32897,7 @@
         28107
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/linux_artifacts.py:176` `parse_journal_export` (G-0151), `:277` `group_by_boot`, `:567` `reconstruct_boots`; `garbage_intel/unix_artifacts.py:374` `parse_auth_log` (G-0154), `:480` `parse_audit_log`; `garbage_intel/unix_artifacts_ext.py:151,158` collection sources; `docs/LINUX_ARTIFACTS.md:44`, `docs/W3_04A.md:38-41`; `tests/test_linux_artifacts.py:60`, `tests/test_w3_04a.py:38`, `tests/test_edge_linux_artifacts.py:37`",
+      "evidence": "`garbage_intel/linux_artifacts.py:176` `parse_journal_export` (G-0151), `:277` `group_by_boot`, `:567` `reconstruct_boots`; `garbage_intel/unix_artifacts.py:371` `parse_auth_log` (G-0154), `:480` `parse_audit_log`; `garbage_intel/unix_artifacts_ext.py:151,158` collection sources; `docs/LINUX_ARTIFACTS.md:44`, `docs/W3_04A.md:38-41`; `tests/test_linux_artifacts.py:60`, `tests/test_w3_04a.py:38`, `tests/test_edge_linux_artifacts.py:37`",
       "notes": "Offline parsing and chronological boot/session reconstruction of journald and auth logs is implemented and tested, with line-number provenance; no scheduled/live follow-up view (no journalctl call, no socket by design).",
       "source": "agent-19-classification.md",
       "proposal_count": 81
@@ -33352,7 +33352,7 @@
         27783
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/temporal_hunt.py:1313` (`annotate_event`, tested `tests/test_w3_19b.py:257`), `:1351` (`review_timezone_divergence`); `garbage_intel/linux_artifacts.py:167` (`JournalParseResult.notes`); `garbage_intel/unix_artifacts.py:188` (`_note`)",
+      "evidence": "`garbage_intel/temporal_hunt.py:1313` (`annotate_event`, tested `tests/test_w3_19b.py:257`), `:1351` (`review_timezone_divergence`); `garbage_intel/linux_artifacts.py:166` (`JournalParseResult.notes`); `garbage_intel/unix_artifacts.py:188` (`_note`)",
       "notes": "Annotation/explanation primitives and parser notes exist; no dedicated \"explain these logs\" operation tying them together.",
       "source": "agent-20-classification.md",
       "proposal_count": 81
@@ -36264,7 +36264,7 @@
         39285
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/capture_review.py:631` `_detect_zeek_type` classifies Zeek log types from `#fields`; `garbage_intel/net_protocol_forensics.py:1330` `classify_flows` groups flows by protocol/confidence; `garbage_intel/detection_lifecycle.py:3178` `map_sensor_fields` maps Zeek/Suricata fields to the internal schema; `docs/W3_18B.md:31`, `tests/test_w3_11c.py:219-230`.",
+      "evidence": "`garbage_intel/capture_review.py:631` `_detect_zeek_type` classifies Zeek log types from `#fields`; `garbage_intel/net_protocol_forensics.py:1330` `classify_flows` groups flows by protocol/confidence; `garbage_intel/detection_lifecycle.py:3177` `map_sensor_fields` maps Zeek/Suricata fields to the internal schema; `docs/W3_18B.md:31`, `tests/test_w3_11c.py:219-230`.",
       "notes": "Zeek log-type detection and packet-flow classification exist, but no classifier of Zeek log records by protocol taxonomy with confidence over the imported logs. Zeek is parsed natively, so no external tool research is needed.",
       "source": "agent-21-classification.md",
       "proposal_count": 81
@@ -46365,7 +46365,7 @@
         3402
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/supply_chain.py:2710` (`diff_lockfiles`: added/removed/updated/unchanged), `:341` (`compare_sboms`), `:3590` (`sbom_diff_text`), `:1812` (`compare_build_release`); `docs/W3_14B.md:38`",
+      "evidence": "`garbage_intel/supply_chain.py:2709` (`diff_lockfiles`: added/removed/updated/unchanged), `:341` (`compare_sboms`), `:3590` (`sbom_diff_text`), `:1812` (`compare_build_release`); `docs/W3_14B.md:38`",
       "notes": "Tested change detection across lockfiles, BOMs, attestation materials and build/release.",
       "source": "agent-27-classification.md",
       "proposal_count": 81
@@ -46456,7 +46456,7 @@
         3483
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/supply_chain.py:3590` (`sbom_diff_text`, readable diff for PR review), `:3130` (`report_components_without_verifiable_origin`), `:506` (`find_unidentified_components`), `:550` (`completeness`)",
+      "evidence": "`garbage_intel/supply_chain.py:3589` (`sbom_diff_text`, readable diff for PR review), `:3130` (`report_components_without_verifiable_origin`), `:506` (`find_unidentified_components`), `:550` (`completeness`)",
       "notes": "Reason-bearing issue records and a textual diff exist; no unified \"explain this component/dependency\" operation.",
       "source": "agent-27-classification.md",
       "proposal_count": 81
@@ -46547,7 +46547,7 @@
         3564
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/supply_chain.py:3517` (`filter_sbom_by_scope`: \"exporta SBOM filtrado\", returns `SbomDocument`); `garbage_intel/reporting.py:856` (generic JSON); `docs/W3_14B.md:54`",
+      "evidence": "`garbage_intel/supply_chain.py:3516` (`filter_sbom_by_scope`: \"exporta SBOM filtrado\", returns `SbomDocument`); `garbage_intel/reporting.py:856` (generic JSON); `docs/W3_14B.md:54`",
       "notes": "Domain-specific filtered SBOM export exists in memory; no serializer/file/API export in the nine proposal formats.",
       "source": "agent-27-classification.md",
       "proposal_count": 81
@@ -46729,7 +46729,7 @@
         3726
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/supply_chain.py:3560` (`build_component_index`: stable key, reuse count, projects), `:607` (`normalize_identifier`), `:677` (`component_identifiers`); `tests/test_w3_14b.py:378`; `docs/W3_14B.md:55`",
+      "evidence": "`garbage_intel/supply_chain.py:3559` (`build_component_index`: stable key, reuse count, projects), `:607` (`normalize_identifier`), `:677` (`component_identifiers`); `tests/test_w3_14b.py:378`; `docs/W3_14B.md:55`",
       "notes": "Tested domain-specific component index with deterministic keys and reuse counts. [R3: rule-side only / in-memory index]",
       "source": "agent-27-classification.md",
       "proposal_count": 81
@@ -47639,7 +47639,7 @@
         4536
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/sbom.py:119` `Component.as_dict`, `:163` `SbomDocument.as_dict`; `garbage_intel/supply_chain.py:1980` `_Record__w3_14b.as_dict`, `:3517` `filter_sbom_by_scope` (G-0697 \"exporta SBOM filtrado\"); no `export_*` writer after searching `garbage_intel/**`, `tools/**`; `docs/implementation/BACKLOG_CLUSTERS.json:64243`",
+      "evidence": "`garbage_intel/sbom.py:93` `Component.as_dict`, `:163` `SbomDocument.as_dict`; `garbage_intel/supply_chain.py:1980` `_Record__w3_14b.as_dict`, `:3517` `filter_sbom_by_scope` (G-0697 \"exporta SBOM filtrado\"); no `export_*` writer after searching `garbage_intel/**`, `tools/**`; `docs/implementation/BACKLOG_CLUSTERS.json:64243`",
       "notes": "Records are serializable and a filtered SBOM can be returned, but there is no export flow emitting the nine proposal formats with field provenance and original-file references.",
       "source": "agent-28-classification.md",
       "proposal_count": 81
@@ -47821,7 +47821,7 @@
         4698
       ],
       "status": "partial",
-      "evidence": "`garbage_intel/supply_chain.py:3560` `build_component_index` (G-0698), `:222` `as_sbom_document`; `garbage_intel/sbom.py:808` `import_spdx_json` (preserves SPDXID); `docs/W3_14B.md:55`; `tests/test_w3_14b.py:378,381`",
+      "evidence": "`garbage_intel/supply_chain.py:3559` `build_component_index` (G-0698), `:222` `as_sbom_document`; `garbage_intel/sbom.py:808` `import_spdx_json` (preserves SPDXID); `docs/W3_14B.md:55`; `tests/test_w3_14b.py:378,381`",
       "notes": "Deterministic local index of components and the projects that reuse them; SPDX identifiers kept distinct, deduplication by stable key. [R3: rule-side only / in-memory index]",
       "source": "agent-28-classification.md",
       "proposal_count": 81
@@ -52917,7 +52917,7 @@
         17010
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/supply_chain.py:2710` (`diff_lockfiles`), `:1731` (`find_unsubstantiated_build_steps`), `:1812` (`compare_build_release`), `:3590` (`sbom_diff_text`), `garbage_intel/detection_lifecycle.py:3432` (`ruleset_drift`); `tests/test_w3_14b.py:131,571,760`",
+      "evidence": "`garbage_intel/supply_chain.py:2709` (`diff_lockfiles`), `:1731` (`find_unsubstantiated_build_steps`), `:1812` (`compare_build_release`), `:3590` (`sbom_diff_text`), `garbage_intel/detection_lifecycle.py:3432` (`ruleset_drift`); `tests/test_w3_14b.py:131,571,760`",
       "notes": "Detects added/removed/updated dependencies, unsubstantiated build steps, changed subjects/metadata between build and release, and produces a textual diff.",
       "source": "agent-31-classification.md",
       "proposal_count": 81
@@ -53008,7 +53008,7 @@
         17091
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/supply_chain.py:3483` (`assess_provenance_transparency`: present/missing fields, level `completa`/`parcial`/`insuficiente`, stable non-security claim), `:1547` (`classify_provenance`), `:3130` (`report_components_without_verifiable_origin`); `tests/test_w3_14b.py:240,342`",
+      "evidence": "`garbage_intel/supply_chain.py:3482` (`assess_provenance_transparency`: present/missing fields, level `completa`/`parcial`/`insuficiente`, stable non-security claim), `:1547` (`classify_provenance`), `:3130` (`report_components_without_verifiable_origin`); `tests/test_w3_14b.py:240,342`",
       "notes": "A single operation explains the declared transparency of a provenance record and states explicitly that it does not assert security; tested.",
       "source": "agent-31-classification.md",
       "proposal_count": 81
@@ -53190,7 +53190,7 @@
         17253
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/supply_chain.py:3130` (`report_components_without_verifiable_origin`), `:3590` (`sbom_diff_text`), `:3483` (`assess_provenance_transparency`), `:3421` (`check_signature_policy`); `tests/test_w3_14b.py:240,324,385`",
+      "evidence": "`garbage_intel/supply_chain.py:3129` (`report_components_without_verifiable_origin`), `:3590` (`sbom_diff_text`), `:3483` (`assess_provenance_transparency`), `:3421` (`check_signature_policy`); `tests/test_w3_14b.py:240,324,385`",
       "notes": "Produces structured reports on components lacking verifiable origin, text SBOM diffs, transparency and signature-policy compliance; tested.",
       "source": "agent-31-classification.md",
       "proposal_count": 81
@@ -53281,7 +53281,7 @@
         17334
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/supply_chain.py:3560` (`build_component_index`: reuse counts and project membership by canonical key), `:2295` (`catalog_ci_workflows` indexes workflows by repo/revision/path), `:1321` (`import_slsa_provenance` normalises records); `tests/test_w3_14b.py:40,374`",
+      "evidence": "`garbage_intel/supply_chain.py:3559` (`build_component_index`: reuse counts and project membership by canonical key), `:2295` (`catalog_ci_workflows` indexes workflows by repo/revision/path), `:1321` (`import_slsa_provenance` normalises records); `tests/test_w3_14b.py:40,374`",
       "notes": "Tested index of components across projects and of exported CI workflows. Not a persistent SQLite index, but a real deterministic in-memory index with stable keys.",
       "source": "agent-31-classification.md",
       "proposal_count": 81
@@ -53372,7 +53372,7 @@
         16605
       ],
       "status": "existing",
-      "evidence": "`garbage_intel/supply_chain.py:2817` (`inventory_package_registries`), `:3189` (`import_hardware_inventory` HBOM), `:3204` (`import_service_inventory` SaaSBOM), `:3231` (`catalog_crypto_bom` CBOM), `:3306` (`import_ml_bom`), `:2958` (`recognize_license_notices`); `tests/test_w3_14b.py:154,191,253,266,279,293`",
+      "evidence": "`garbage_intel/supply_chain.py:2816` (`inventory_package_registries`), `:3189` (`import_hardware_inventory` HBOM), `:3204` (`import_service_inventory` SaaSBOM), `:3231` (`catalog_crypto_bom` CBOM), `:3306` (`import_ml_bom`), `:2958` (`recognize_license_notices`); `tests/test_w3_14b.py:154,191,253,266,279,293`",
       "notes": "Multiple tested inventories and catalogues (registries, hardware, services, crypto, ML, notices) with stable identifiers and no network.",
       "source": "agent-31-classification.md",
       "proposal_count": 81
@@ -56922,7 +56922,7 @@
       ],
       "status": "existing",
       "evidence": "Real, tested offline functions that track event streams: `garbage_intel/temporal_hunt.py:543` `detect_frequency_shifts` (bucket counts, spikes/drops; G-0918) and `:921` `telemetry_gaps` (G-0924); `garbage_intel/hunt_timeline.py:1128` `sliding_window_counts` (G-0917) and `:468` `render_timeline` (G-0907). Tests: `tests/test_w3_19b.py:22`, `tests/test_w3_19a.py:357`. Docs: `docs/W3_19B.md:21`, `:27`; `docs/W3_19A.md:18`, `:28`.",
-      "notes": "Library-level implementation (pure, stdlib, operator-supplied events; no people profiling). Caveat: the HTTP/UI W3 route is a projection stub — `garbage_intel/api.py:837` `_w3_analyze` returns counts/digests with `\"status\": \"projected\"` and never calls these functions.",
+      "notes": "Library-level implementation (pure, stdlib, operator-supplied events; no people profiling). Caveat: the HTTP/UI W3 route is a projection stub — `garbage_intel/api.py:1015` `_w3_analyze` returns counts/digests with `\"status\": \"projected\"` and never calls these functions.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
     },
@@ -58104,7 +58104,7 @@
         17901
       ],
       "status": "needs_research",
-      "evidence": "No log-proof classifier found. Nearest: `garbage_intel/supply_chain.py:3483` `assess_provenance_transparency` (G-0696) and `:3421` `check_signature_policy` (G-0695) classify *declared* provenance/signature metadata, not Rekor proofs; `tests/test_w3_14b.py:324,342`.",
+      "evidence": "No log-proof classifier found. Nearest: `garbage_intel/supply_chain.py:3482` `assess_provenance_transparency` (G-0696) and `:3421` `check_signature_policy` (G-0695) classify *declared* provenance/signature metadata, not Rekor proofs; `tests/test_w3_14b.py:324,342`.",
       "notes": "Need Rekor proof types/schema (inclusion proof, SET, checkpoint) before a classifier can be designed.",
       "source": "agent-34-classification.md",
       "proposal_count": 81

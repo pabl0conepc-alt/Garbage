@@ -24,10 +24,10 @@ context_repos: []
 context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/MASTER_ROADMAP.md"]
 
 ## Acceptance Criteria
-- [ ] inventory_git produces a stable, deduplicated catalog of objects, refs and packs with per-field provenance
-- [ ] classify_git assigns deterministic categories (commit/tree/blob/tag/pack/ref) with reason codes
-- [ ] index_git builds a serializable, queryable index; no SQL, no db.py import, no schema change
-- [ ] python3 -m unittest tests.test_git_inventory -v passes
+- [x] inventory_git produces a stable, deduplicated catalog of objects, refs and packs with per-field provenance
+- [x] classify_git assigns deterministic categories (commit/tree/blob/tag/pack/ref) with reason codes
+- [x] index_git builds a serializable, queryable index; no SQL, no db.py import, no schema change
+- [x] python3 -m unittest tests.test_git_inventory -v passes
 
 ## Result
 summary: P04 implemented inventory/classify/index verbs, 21 tests passing

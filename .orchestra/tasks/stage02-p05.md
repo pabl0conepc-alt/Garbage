@@ -24,10 +24,10 @@ context_repos: []
 context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/MASTER_ROADMAP.md"]
 
 ## Acceptance Criteria
-- [ ] compare_git_sources reports added/removed/changed objects and refs with stable keys
-- [ ] detect_git_changes returns before/after verdicts with reason codes and no guessed identities
-- [ ] correlate_git_records links objects to refs and commits with per-field provenance, never people
-- [ ] python3 -m unittest tests.test_git_compare -v passes
+- [x] compare_git_sources reports added/removed/changed objects and refs with stable keys
+- [x] detect_git_changes returns before/after verdicts with reason codes and no guessed identities
+- [x] correlate_git_records links objects to refs and commits with per-field provenance, never people
+- [x] python3 -m unittest tests.test_git_compare -v passes
 
 ## Result
 summary: P05 implemented compare/detect_changes/correlate verbs, 30 tests passing; cross-module check 191 tests OK

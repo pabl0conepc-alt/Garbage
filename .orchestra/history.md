@@ -76,3 +76,14 @@
 - [02:00] T009 — done. P09 Git UI wiring, node-check and web surface tests passing
 - [02:02] T008 — done. P08 read-only Git API, 14 tests passing after integration fixes
 - [02:03] ETAPA 002 Fase A complete — 11/11 tasks, 216 Git tests OK.
+- [02:05] D02 (ETAPA 002 debug) — fixed duplicate __all__ entry; w3 consistency OK.
+- [02:06] D07 (ETAPA 002 debug) — security PASS with 2 advisories (gitdir containment, bounded zlib in refs).
+- [02:06] D03 (ETAPA 002 debug) — fixed G-1180 coverage drift; 15 tests OK.
+- [02:08] D07 advisory fixed: bounded zlib inflation in git_refs tag peeling, 20 tests OK.
+- [02:09] D07 advisory fixed: gitdir containment enforced, 35 tests OK.
+- [02:10] D05 (ETAPA 002 debug) — 9 logic bugs found in Git core; fixes dispatched to module owners.
+- [02:10] D10 (ETAPA 002 debug) — PASS: no dependency/architecture regressions; schema 20 intact.
+- [02:11] D06 (ETAPA 002 debug) — 1 API defect: GitLimitError not normalised to standard 413 code.
+- [02:12] D01 (ETAPA 002 debug) — ambiguous public names fixed; 26 tests OK.
+- [02:16] All 9 D05 bugs fixed by module owners; core Git suite green.
+- [02:17] D08 (ETAPA 002 debug) — conditional pass; 37 citations refreshed, progress/task boxes synced.

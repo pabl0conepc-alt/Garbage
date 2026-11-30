@@ -6,11 +6,14 @@ standard-library-only reader: it hashes bytes and parses text. It never uses
 `subprocess`, sockets, `eval`/`exec`, or any other execution of supplied data,
 and it never writes to the source.
 
-The decoded source model (`GitSource`, `coerce_source`, `Result`, the limit
+The source model (`GitSource`, `coerce_source`, `Result`, `stable_id`, the limit
 constants and the typed errors) comes from the shared `git_model` contract.
 Loose-object/pack decoding and ref resolution belong to `git_objects` and
-`git_refs`; this module consumes the decoded fields and does not duplicate
-their parsers.
+`git_refs`; this module consumes their decoded fields. Compressed loose objects
+(what a real `.git` directory stores) are inflated by the shared bounded reader
+`git_objects.read_loose_object` instead of reimplementing zlib handling.
+`bytes`, `bytearray` and `memoryview` payloads are accepted and copied; caller
+data is never mutated.
 
 ## Meaning of a passing result
 
@@ -76,10 +79,14 @@ mismatch under `totals["first_mismatch"]` for consumers that only read
 
 What is checked, in deterministic order:
 
-1. **Object digests.** For each object id, the raw stored bytes are hashed with
-   SHA-1 (40-hex id) or SHA-256 (64-hex id), unless `algorithm="sha1"` or
-   `"sha256"` forces one. A different result is `digest_mismatch`. A well-formed
-   Git header (`<type> <size>\0`) with a wrong size is additionally reported as
+1. **Object digests.** For each object id, the *decoded* object bytes are
+   hashed with SHA-1 (40-hex id) or SHA-256 (64-hex id), unless
+   `algorithm="sha1"` or `"sha256"` forces one. Values that carry a zlib header
+   (the normal loose-object format in a filesystem source) are inflated with
+   `git_objects.read_loose_object`'s bounded inflater first; already-decoded
+   bytes are hashed directly. A different result is `digest_mismatch`; a
+   corrupt/truncated stream is `object_decode_failed`. A well-formed Git header
+   (`<type> <size>\0`) with a wrong size is additionally reported as
    `object_size_mismatch`.
 2. **Declared hashes.** `declared_hashes` maps an object id to a hex digest,
    optionally prefixed with `sha1:` or `sha256:`. A bare digest chooses its
@@ -87,7 +94,9 @@ What is checked, in deterministic order:
    `declared_hash_invalid`; a different computed value produces
    `declared_hash_mismatch`; a declaration without a corresponding object
    produces `declared_hash_missing`. Declared values are parsed as text only —
-   never interpreted as code, paths or commands.
+   never interpreted as code, paths or commands — and ASCII bytes-like values
+   are accepted. Declared digests describe the decoded object bytes, not the
+   compressed file.
 3. **Ref targets.** Every loose ref and every `packed-refs` entry whose target
    is an object id must point to an object present in the source; otherwise
    `ref_target_missing`. Symbolic refs (`ref: <name>`) are counted but not
@@ -112,11 +121,13 @@ source or declarations are reported, not raised.
 Additional integrity reason codes are in `INTEGRITY_REASONS` and
 `REASON_CODES`: `digest_mismatch`, `object_size_mismatch`,
 `declared_hash_invalid`, `declared_hash_mismatch`, `declared_hash_missing`,
-`ref_target_missing`.
+`ref_target_missing`, `object_decode_failed`.
 
 Extra `totals` keys: `objects_verified`, `objects_mismatched`,
 `declared_total`, `declared_verified`, `declared_mismatched`, `refs_verified`,
 `refs_symbolic`, `refs_missing`, `bytes_hashed`, `issues` and `first_mismatch`.
+`bytes_hashed` measures the bytes actually fed to a digest (decoded object
+bytes, or stored bytes when decoding failed).
 
 ## Bounds and determinism
 
@@ -124,10 +135,13 @@ Extra `totals` keys: `objects_verified`, `objects_mismatched`,
   truncation. Notes are capped at 16.
 - Objects, refs and declarations are visited in sorted order (with a stable
   fallback ordering for invalid key types), so reinserting records in a
-  different order does not change issues or `first_mismatch`.
+  different order does not change issues or `first_mismatch`. When two keys
+  share a clipped prefix, `stable_id` of the full key is the final tie-breaker;
+  shared reader reason codes break ties between findings for one record.
 - Text in issues is clipped and stripped of control characters/newlines;
   ref names, keys and `packed-refs` lines have explicit length caps.
-- Inputs are read only: no dict, byte string or `GitSource` is mutated.
+- Inputs are read only: no dict, byte string, `bytearray`, `memoryview` or
+  `GitSource` is mutated; bytes-like payloads are copied to immutable `bytes`.
 - No people, username, identity or profile data is produced.
 
 ## Example

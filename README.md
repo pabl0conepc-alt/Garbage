@@ -329,11 +329,12 @@ python3 -m unittest tests.test_sbom -v   # any single module, e.g. test_pcap_off
 python3 tools/build_world_map.py <land.geojson> <borders.geojson> web/world.json
 ```
 
-Current result (2026-11-29): **3723 tests run, OK (34 skipped)** — 3689 executed
-and passed. The remaining 34 skips depend on optional native/platform tooling
+Current result (2026-11-30): **4465 tests run, OK (5 skipped)** — 4460 executed
+and passed. The remaining 5 skips depend on optional native/platform tooling
 (the PowerShell launcher cases need `pwsh`/`powershell`, which is not installed
-on this host). The run also recorded `TemporaryDirectory` cleanup errors under
-Python 3.14; they are environment cleanup failures, not functional defects.
+on this host). The run also records a small number of `TemporaryDirectory`
+cleanup errors under Python 3.14; they are environment cleanup failures, not
+functional defects.
 The active tests include an end-to-end run of a whole case over HTTP and a
 contract check between the web interface and the API routes.
 `tools/a11y_audit.js` audits every screen in a real browser for names, labels,

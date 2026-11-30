@@ -24,9 +24,9 @@ context_repos: []
 context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/MASTER_ROADMAP.md"]
 
 ## Acceptance Criteria
-- [ ] one end-to-end flow covers inventory, index, compare, validate, seal/verify, classify, explain, export, report and track
-- [ ] negatives cover corrupt object, cyclic symbolic ref, oversized source, unknown API fields, provenance-fusion attempt and a socket guard
-- [ ] all files written only under tempfile.TemporaryDirectory; python3 -m unittest tests.test_git_integration -v passes
+- [x] one end-to-end flow covers inventory, index, compare, validate, seal/verify, classify, explain, export, report and track
+- [x] negatives cover corrupt object, cyclic symbolic ref, oversized source, unknown API fields, provenance-fusion attempt and a socket guard
+- [x] all files written only under tempfile.TemporaryDirectory; python3 -m unittest tests.test_git_integration -v passes
 
 ## Result
 summary: P10 integration and negative matrix, 9 tests passing

@@ -65,18 +65,29 @@ they enter the inventory: control characters, spaces, `~ ^ : ? * [ \\`,
    are accepted by the low-level parser) and may include a trailing newline.
 3. **packed-refs** is supplied as text on a `GitSource`. Comments (`#`), blank
    lines and `^<oid>` peeled hints are understood; CRLF is accepted. A
-   name->oid mapping is also accepted by the low-level parser. Duplicate
-   declarations of one name are merged into one record: `HEAD` wins over
-   `loose`, and `loose` wins over `packed`, with a `REF_DUPLICATE` issue.
+   name->oid mapping is also accepted by the low-level parser. A `^` line
+   attaches only to the immediately preceding valid ref line; a skipped,
+   malformed or invalid line clears that tracking, so a following `^` becomes
+   an orphan-peel `REF_MALFORMED` issue instead of modifying an earlier ref.
+   Duplicate declarations of one name are merged into one record: `HEAD` wins
+   over `loose`, and `loose` wins over `packed`, with a `REF_DUPLICATE` issue.
 4. **Symbolic refs** are followed through `refs` and `packed-refs` with a
    bound of `MAX_SYMBOLIC_HOPS = 8`. Repeated names produce
    `REF_SYMBOLIC_CYCLE`; a longer chain produces `REF_SYMBOLIC_DEPTH`; a
    missing or malformed target produces `REF_SYMBOLIC_UNRESOLVED`.
 5. **Annotated tags** are peeled by parsing the `object <oid>` header of the
    tag object; the message and tagger lines are ignored. Loose objects may be
-   given as raw object bytes or zlib-compressed on-disk bytes. A chain of tags
-   is followed up to `MAX_TAG_DEPTH = 8`; cycles produce `TAG_CYCLE` and
-   longer chains `TAG_DEPTH`. A `^` hint is used when no object body is
+   given as raw object bytes or zlib-compressed on-disk bytes. Compressed
+   input is inflated with `zlib.decompressobj` under the shared `MAX_BYTES`
+   ceiling: the first small step reads the loose-object header so an
+   oversized declared size is rejected before the body is decompressed
+   (declared-size pre-check), and every later step is capped by the remaining
+   budget. A bounded stream that still exceeds the ceiling produces
+   `TAG_INFLATE_LIMIT` instead of allocating unbounded output; a declared
+   size that merely disagrees with the stream is `TAG_MALFORMED`. A chain of
+   tags is followed up to `MAX_TAG_DEPTH = 8` (exactly eight hops peel
+   successfully); cycles produce `TAG_CYCLE` and a ninth or later tag produces
+   `TAG_DEPTH`. A `^` hint is used when no object body is
    available; if it disagrees with the parsed tag object, `TAG_PEEL_MISMATCH`
    is noted and the parsed object wins.
 6. **Object presence** is checked only when `objects` is non-empty. A ref to
@@ -102,6 +113,7 @@ with `oid=None` and reported as `REF_MALFORMED` issues.
 | `TAG_CYCLE` | Annotated tag chain revisits an object id. |
 | `TAG_DEPTH` | Annotated tag chain exceeds `MAX_TAG_DEPTH`. |
 | `TAG_DANGLING` | Peeled tag target is not present in `objects`. |
+| `TAG_INFLATE_LIMIT` | Tag object inflation would exceed `MAX_BYTES` (decompression bomb). |
 
 Informational note codes: `HEAD_ABSENT`, `OBJECTS_UNAVAILABLE`,
 `TAG_PEEL_MISMATCH`.

@@ -2,7 +2,11 @@
 
 import copy
 import json
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from garbage_intel import git_reporting as gr
 from garbage_intel.git_reporting import ValidationError
@@ -300,6 +304,58 @@ class HelperTests(unittest.TestCase):
     def test_parse_sections_empty_means_all(self):
         self.assertEqual(gr.parse_sections(None), gr.SECTIONS)
         self.assertEqual(gr.parse_sections("all"), gr.SECTIONS)
+
+
+_HASH_SEED_SCRIPT = """
+import json
+from garbage_intel import git_reporting as gr
+records = [{"oid": "x", "tags": {"zulu", "alpha", "mike"}, "author": "Hidden"}]
+snapshot = {"objects": {"x": {"type": "commit", "tags": {"b", "a"}}}}
+result = {
+    "export": gr.export_git(records, format="json")["content"],
+    "explain": gr.explain_git(snapshot),
+    "stable_id": gr.stable_id({"s": {"b", "a"}}),
+}
+print(json.dumps(result, sort_keys=True, ensure_ascii=False))
+"""
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class HashSeedDeterminismTests(unittest.TestCase):
+    """Sets must not leak hash-seed-dependent iteration order into output."""
+
+    def _run_with_seed(self, seed):
+        env = os.environ.copy()
+        env["PYTHONHASHSEED"] = seed
+        env["PYTHONPATH"] = os.pathsep.join(
+            part for part in (str(_REPO_ROOT), env.get("PYTHONPATH", "")) if part
+        )
+        process = subprocess.run(
+            [sys.executable, "-c", _HASH_SEED_SCRIPT],
+            cwd=str(_REPO_ROOT), env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(process.returncode, 0, process.stderr)
+        return process.stdout
+
+    def test_export_normalises_set_to_sorted_list(self):
+        content = gr.export_git(
+            [{"oid": "x", "tags": {"zulu", "alpha", "mike"}}], format="json"
+        )["content"]
+        parsed = json.loads(content)
+        self.assertEqual(parsed["rows"][0]["tags"], ["alpha", "mike", "zulu"])
+        self.assertNotIn("{'", content)
+
+    def test_stable_id_is_insensitive_to_set_insertion_order(self):
+        self.assertEqual(gr.stable_id({"s": {"a", "b"}}), gr.stable_id({"s": {"b", "a"}}))
+        self.assertEqual(gr.canonical({"s": {"a", "b"}}), {"s": ["a", "b"]})
+
+    def test_byte_identical_output_under_different_hash_seeds(self):
+        first = self._run_with_seed("1")
+        second = self._run_with_seed("2")
+        random_seed = self._run_with_seed("random")
+        self.assertEqual(first, second)
+        self.assertEqual(first, random_seed)
 
 
 if __name__ == "__main__":

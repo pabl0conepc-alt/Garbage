@@ -41,6 +41,7 @@ from .errors import (
     ConflictError,
     ModuleDisabledError,
     NotFoundError,
+    PayloadTooLargeError,
     ValidationError,
 )
 from .evidence import (
@@ -95,7 +96,11 @@ from .git_inventory import (
     inventory_git,
     query_git_index,
 )
-from .git_model import ValidationError as GitValidationError
+from .git_model import (
+    GitLimitError,
+    ValidationError as GitValidationError,
+    check_limits,
+)
 from .git_reporting import (
     explain_git,
     export_git,
@@ -386,18 +391,24 @@ _GIT_MAX_SNAPSHOTS = 50
 
 
 def _git_endpoint(handler):
-    """Keep the API's standard VALIDATION_ERROR code on the Git surface.
+    """Use the repository's standard error codes on the whole Git surface.
 
     Core Git modules raise their own ``ValidationError`` (code
-    ``GIT_VALIDATION_ERROR``). At the HTTP boundary all malformed requests use
-    the same code as every other route; size failures still travel as
-    ``PAYLOAD_TOO_LARGE`` and disabled modules as ``MODULE_DISABLED``.
+    ``GIT_VALIDATION_ERROR``) and ``GitLimitError`` (code
+    ``GIT_LIMIT_EXCEEDED``). At the HTTP boundary malformed requests become
+    the standard ``VALIDATION_ERROR`` and oversized sources become the
+    standard 413 ``PAYLOAD_TOO_LARGE``, exactly like the ordinary body cap.
+    Disabled modules keep their existing ``MODULE_DISABLED`` path.
     """
 
     @functools.wraps(handler)
     def wrapped(self, match, query, payload):
         try:
             return handler(self, match, query, payload)
+        except GitLimitError as error:
+            raise PayloadTooLargeError(
+                str(error), field=error.detail or None, detail=error.kind
+            ) from error
         except GitValidationError as error:
             raise ValidationError(
                 str(error), field=error.field, detail=error.detail
@@ -475,12 +486,17 @@ def _git_source(value: object, label: str = "source") -> dict[str, object]:
             packed_refs, f"{label}.packed_refs", _GIT_MAX_PACKED_REFS_CHARS
         )
 
-    return {
+    source = {
         "objects": _git_bytes_map(value.get("objects", {}), f"{label}.objects"),
         "refs": clean_refs,
         "packed_refs": packed_refs,
         "packs": _git_bytes_map(value.get("packs", {}), f"{label}.packs"),
     }
+    # Apply the shared Git ceilings at the boundary, before any verb-specific
+    # handling. Otherwise tolerant verbs would silently accept an oversized
+    # source while strict ones raised, giving the nine routes different codes.
+    check_limits(source)
+    return source
 
 
 def _git_choice(value: object, label: str, allowed: frozenset[str]) -> str:

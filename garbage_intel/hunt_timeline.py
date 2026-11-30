@@ -1304,13 +1304,11 @@ def compare_session(session: Any, *, evidence: Iterable[Evidence] = ()) -> dict[
     )
 
 
-HuntEvent = TimelineEvent  # compat alias for the pre-disambiguation name
-
 __all__ = [
     "VERSION",
     "PRECISION_SECONDS",
     "CONTEXT_FIELDS",
-    "TimelineEvent", "HuntEvent",
+    "TimelineEvent",
     "TimestampInfo",
     "OffsetLayer",
     "ProcessInstance",

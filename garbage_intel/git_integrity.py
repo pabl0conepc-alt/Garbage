@@ -8,18 +8,22 @@ This module closes two verbs over an analyst-supplied Git source:
   hash declarations, and checks that loose/packed refs point to objects that
   are present. The first mismatch is reported explicitly.
 
-Both verbs are pure over the source: only ``hashlib`` and text parsing are
-used. No subprocess, network access, ``eval``/``exec`` or other execution of
-supplied data takes place. Nothing is written back to the source. Findings are
-bounded and deterministically ordered.
+Both verbs are pure over the source: hashing, bounded zlib decompression via
+the shared object reader, and text parsing are used. No subprocess, network
+access, ``eval``/``exec`` or other execution of supplied data takes place.
+Nothing is written back to the source. Findings are bounded and deterministically
+ordered.
 
 The result is *tamper evidence*, not a signature and not an external trust
 anchor. A matching digest proves only that the bytes still hash to the declared
 value; it does not prove who produced them, when, or why.
 
 The shared ``git_model`` contract supplies ``GitSource``, ``coerce_source``,
-``Result``, the limit constants and the typed errors. Other Git modules own
-object/ref decoding; this module reads the decoded fields of a ``GitSource``.
+``Result``, ``stable_id``, the limit constants and the typed errors. Compressed
+loose objects (as loaded from a real ``.git`` directory) are inflated by
+``git_objects.read_loose_object``, the shared bounded inflater; already-decoded
+object bytes are hashed directly. Bytes-like values (``bytes``, ``bytearray``,
+``memoryview``) are accepted without mutating the caller's data.
 """
 
 from __future__ import annotations
@@ -40,7 +44,13 @@ from .git_model import (
     Result,
     ValidationError,
     coerce_source,
+    stable_id,
 )
+
+try:  # the shared bounded inflater is owned by the object layer
+    from .git_objects import read_loose_object
+except ImportError:  # pragma: no cover - only during parallel development
+    read_loose_object = None  # type: ignore[assignment]
 
 __all__ = [
     "INTEGRITY_NOTE",
@@ -103,6 +113,7 @@ INTEGRITY_REASONS = frozenset(
         "declared_hash_mismatch",
         "declared_hash_missing",
         "ref_target_missing",
+        "object_decode_failed",
     }
 )
 REASON_CODES = frozenset(SCHEMA_REASONS | INTEGRITY_REASONS)
@@ -170,6 +181,49 @@ def _issue(scope: str, key: object, reason: str, detail: object = "") -> str:
     return line
 
 
+def _as_payload(value: Any) -> bytes | None:
+    """Copy a bytes-like payload, or return ``None`` for an invalid type."""
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, (bytearray, memoryview)):
+        return bytes(value)
+    return None
+
+
+def _sort_key(key: Any) -> tuple[str, str, str]:
+    """Deterministic key order, even when clipped text ties.
+
+    ``stable_id`` uses the shared canonicalisation of the *whole* key, so two
+    distinct long keys that share a clipped prefix still have a fixed order
+    independent of dict insertion order.
+    """
+    clipped = _clip(key, MAX_KEY_CHARS)
+    try:
+        fingerprint = stable_id(key)
+    except Exception:  # malformed keys must still be reportable, never fatal
+        fingerprint = _clip(repr(key), 120)
+    return (type(key).__name__, clipped, fingerprint)
+
+
+def _reason_code(text: object) -> str:
+    """Return the uppercase reason code of a shared ``CODE: detail`` string."""
+    head = str(text).split(":", 1)[0].strip()
+    return head if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", head) else ""
+
+
+def _looks_compressed(value: bytes) -> bool:
+    """Recognise a zlib stream by its header without decompressing it.
+
+    Git object headers start with a type letter (``blob``, ``tree``, ``commit``
+    or ``tag``), whose low nibble is never the 8 required by zlib's deflate
+    method, so decoded objects cannot be mistaken for compressed ones.
+    """
+    if len(value) < 2:
+        return False
+    cmf, flg = value[0], value[1]
+    return (cmf & 0x0F) == 8 and (cmf >> 4) <= 7 and ((cmf << 8) | flg) % 31 == 0
+
+
 def _is_oid(value: object) -> bool:
     return isinstance(value, str) and bool(_OID_RE.fullmatch(value))
 
@@ -203,7 +257,7 @@ def _safe_len(value: object) -> int:
 
 def _sorted_items(value: Mapping[Any, Any]) -> list[tuple[Any, Any]]:
     """Deterministic order even when keys have mixed or invalid types."""
-    return sorted(value.items(), key=lambda item: (type(item[0]).__name__, _clip(item[0], MAX_KEY_CHARS)))
+    return sorted(value.items(), key=lambda item: _sort_key(item[0]))
 
 
 def _field(raw: Any, name: str) -> Any:
@@ -278,20 +332,21 @@ def _validate_fields(raw: Any, collector: _Collector) -> _Data:
             collector.issue(_issue("object", oid, "object_id_invalid"))
             invalid += 1
             continue
-        if not isinstance(value, bytes):
+        payload = _as_payload(value)
+        if payload is None:
             collector.issue(
                 _issue("object", oid, "object_value_invalid", type(value).__name__)
             )
             invalid += 1
             continue
-        if len(value) > MAX_BYTES:
+        if len(payload) > MAX_BYTES:
             collector.issue(
-                _issue("object", oid, "object_bytes_exceeded", f"{len(value)} > {MAX_BYTES}")
+                _issue("object", oid, "object_bytes_exceeded", f"{len(payload)} > {MAX_BYTES}")
             )
             invalid += 1
             continue
-        total_bytes += len(value)
-        data.objects[oid] = value
+        total_bytes += len(payload)
+        data.objects[oid] = payload
     if total_bytes > MAX_BYTES:
         collector.issue(
             _issue("source", "objects", "total_bytes_exceeded", f"{total_bytes} > {MAX_BYTES}")
@@ -349,19 +404,20 @@ def _validate_fields(raw: Any, collector: _Collector) -> _Data:
                 collector.issue(_issue("pack", name, "pack_id_invalid"))
                 invalid += 1
                 continue
-            if not isinstance(value, bytes):
+            payload = _as_payload(value)
+            if payload is None:
                 collector.issue(
                     _issue("pack", name, "pack_value_invalid", type(value).__name__)
                 )
                 invalid += 1
                 continue
-            if len(value) > MAX_BYTES:
+            if len(payload) > MAX_BYTES:
                 collector.issue(
-                    _issue("pack", name, "object_bytes_exceeded", f"{len(value)} > {MAX_BYTES}")
+                    _issue("pack", name, "object_bytes_exceeded", f"{len(payload)} > {MAX_BYTES}")
                 )
                 invalid += 1
                 continue
-            data.packs[name] = value
+            data.packs[name] = payload
 
     data.counts.update(
         {
@@ -405,8 +461,14 @@ def _parse_declared(
             collector.issue(_issue("declared", key, "declared_hash_key_invalid"))
             continue
         algorithm = None
-        expected = value.strip() if isinstance(value, str) else ""
-        if isinstance(value, str) and ":" in expected:
+        raw_value = value
+        if isinstance(raw_value, (bytearray, memoryview)):
+            try:
+                raw_value = bytes(raw_value).decode("ascii")
+            except UnicodeDecodeError:
+                raw_value = ""
+        expected = raw_value.strip() if isinstance(raw_value, str) else ""
+        if ":" in expected:
             prefix, _, remainder = expected.partition(":")
             algorithm = prefix.lower()
             expected = remainder.lower()
@@ -557,28 +619,77 @@ def verify_git_integrity(
         chosen = algorithm or _algorithm_for_oid(oid)
         if chosen is None:  # already reported as object_id_invalid by _validate_fields
             continue
-        digest = hashlib.new(chosen, value).hexdigest()
-        bytes_hashed += len(value)
-        if digest == oid:
-            objects_verified += 1
-            header, separator, payload = value.partition(b"\0")
-            if separator and _HEADER_RE.fullmatch(header.decode("ascii", "replace")):
-                declared_size = header.rsplit(b" ", 1)[-1]
-                if declared_size.isdigit() and int(declared_size) != len(payload):
+
+        # Filesystem sources store loose objects as zlib streams. Decode them
+        # with the shared bounded inflater; already-decoded bytes are hashed
+        # directly. Either way the digest is over the *uncompressed* object.
+        plain = value
+        digest = ""
+        decode_issues: list[str] = []
+        decoded: Any = None
+        if _looks_compressed(value):
+            if read_loose_object is None:  # pragma: no cover - parallel development
+                decode_issues.append("OBJECT_DECODE_FAILED: inflater unavailable")
+                plain = b""
+            else:
+                try:
+                    decoded = read_loose_object(oid, value)
+                except (GitLimitError, ValueError, TypeError) as exc:
+                    decode_issues.append(
+                        f"{_reason_code(exc) or 'OBJECT_DECODE_FAILED'}: {_clip(exc)}"
+                    )
+                else:
+                    digest = decoded.computed_oid or ""
+                    if decoded.kind is not None and decoded.size is not None:
+                        plain = (
+                            f"{decoded.kind} {decoded.size}\0".encode("ascii")
+                            + decoded.body
+                        )
+                    else:
+                        plain = b""
+                    decode_issues = list(decoded.issues)
+        else:
+            digest = hashlib.new(chosen, value).hexdigest()
+
+        bytes_hashed += len(plain) if plain else len(value)
+
+        if decode_issues:
+            objects_mismatched += 1
+            for shared in decode_issues:
+                code = _reason_code(shared)
+                if code == "HASH_MISMATCH":
+                    record("object", oid, "digest_mismatch", oid, digest)
+                elif code == "SIZE_MISMATCH":
                     record(
                         "object",
                         oid,
                         "object_size_mismatch",
-                        declared_size.decode("ascii"),
-                        str(len(payload)),
+                        str(decoded.size) if decoded is not None and decoded.size is not None else "",
+                        str(len(decoded.body)) if decoded is not None else "",
                     )
+                else:
+                    record("object", oid, "object_decode_failed", shared, "")
+        elif digest == oid:
+            objects_verified += 1
+            if not _looks_compressed(value):
+                header, separator, payload = value.partition(b"\0")
+                if separator and _HEADER_RE.fullmatch(header.decode("ascii", "replace")):
+                    declared_size = header.rsplit(b" ", 1)[-1]
+                    if declared_size.isdigit() and int(declared_size) != len(payload):
+                        record(
+                            "object",
+                            oid,
+                            "object_size_mismatch",
+                            declared_size.decode("ascii"),
+                            str(len(payload)),
+                        )
         else:
             objects_mismatched += 1
             record("object", oid, "digest_mismatch", oid, digest)
 
-        if oid in declared:
+        if oid in declared and plain:
             declared_algorithm, expected = declared[oid]
-            computed = hashlib.new(declared_algorithm, value).hexdigest()
+            computed = hashlib.new(declared_algorithm, plain).hexdigest()
             if computed == expected:
                 declared_verified += 1
             else:
@@ -599,7 +710,7 @@ def verify_git_integrity(
         ("packed_ref", name, oid) for oid, name in data.packed_refs
     )
     for scope, name, target in sorted(
-        checked_targets, key=lambda item: (item[0], _clip(item[1], 120))
+        checked_targets, key=lambda item: (item[0], *_sort_key(item[1]))
     ):
         if target.startswith("ref: "):
             refs_symbolic += 1

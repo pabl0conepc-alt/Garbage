@@ -1,0 +1,227 @@
+{
+  "stage": "07",
+  "domain": "Auditoria de banco",
+  "source_plan": ".orchestra/results/stage01/review-04.md",
+  "shared_contract": {
+    "module": "garbage_intel/dbaudit_model.py",
+    "rules": [
+      "stdlib only, offline, no subprocess/network, no execution of input",
+      "caller-supplied data only; never mutate input",
+      "malformed data -> issues with stable reason codes; invalid types -> TypeError/ValueError",
+      "no people/username fields; read-only by default"
+    ]
+  },
+  "packages": [
+    {
+      "id": "P01",
+      "title": "dbaudit shared model",
+      "objective": "Implement the shared dbaudit source model, bounds, canonicalisation and Result contract.",
+      "files": [
+        "garbage_intel/dbaudit_model.py",
+        "tests/test_dbaudit_model.py",
+        "docs/dbaudit_MODEL.md"
+      ],
+      "depends_on": [],
+      "priority": "high",
+      "criteria": [
+        "coerce_dbaudit accepts the model, a dict, supplied data and a read-only filesystem path",
+        "canonical/stable_id stable across key orders; input never mutated; oversized input raises a limit error",
+        "invalid types raise TypeError/ValueError; no people/username fields",
+        "python3 -m unittest tests.test_dbaudit_model -v passes with at least 10 tests"
+      ]
+    },
+    {
+      "id": "P02",
+      "title": "dbaudit bounded reader",
+      "objective": "Read operator-supplied dbaudit exports into the shared model with per-field provenance. SQL dump and schema/grant exports supplied by the operator",
+      "files": [
+        "garbage_intel/dbaudit_reader.py",
+        "tests/test_dbaudit_reader.py",
+        "docs/dbaudit_READER.md"
+      ],
+      "depends_on": [
+        "T001"
+      ],
+      "priority": "high",
+      "criteria": [
+        "read_dbaudit parses the supplied export deterministically with provenance",
+        "malformed or truncated input becomes issues with stable reason codes; nesting and size bounded",
+        "no subprocess, no network, no execution of supplied bytes; input never mutated",
+        "python3 -m unittest tests.test_dbaudit_reader -v passes"
+      ]
+    },
+    {
+      "id": "P03",
+      "title": "dbaudit inventory, classify and index",
+      "objective": "Close inventariar, classificar and indexar over parsed dbaudit data.",
+      "files": [
+        "garbage_intel/dbaudit_inventory.py",
+        "tests/test_dbaudit_inventory.py",
+        "docs/dbaudit_INVENTORY.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "inventory_dbaudit produces a stable deduplicated catalogue with provenance",
+        "classify_dbaudit assigns deterministic categories and reason codes",
+        "index_dbaudit is serializable and queryable; no SQL, no db.py import, no schema change",
+        "python3 -m unittest tests.test_dbaudit_inventory -v passes"
+      ]
+    },
+    {
+      "id": "P04",
+      "title": "dbaudit compare, detect changes and correlate",
+      "objective": "Close comparar, detectar alterações and correlacionar between dbaudit exports.",
+      "files": [
+        "garbage_intel/dbaudit_compare.py",
+        "tests/test_dbaudit_compare.py",
+        "docs/dbaudit_COMPARE.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "compare_dbaudit reports added/removed/changed records by stable key",
+        "detect_dbaudit_changes returns before/after verdicts with reason codes and no guessed identities",
+        "correlate_dbaudit links records with provenance, never people",
+        "python3 -m unittest tests.test_dbaudit_compare -v passes"
+      ]
+    },
+    {
+      "id": "P05",
+      "title": "dbaudit validation and integrity",
+      "objective": "Close validar and verificar integridade for dbaudit exports.",
+      "files": [
+        "garbage_intel/dbaudit_integrity.py",
+        "tests/test_dbaudit_integrity.py",
+        "docs/dbaudit_INTEGRITY.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "validate_dbaudit reports per-record schema errors with stable reason codes and never raises on malformed data",
+        "verify_dbaudit_integrity compares declared digests and reports first_mismatch; no signature claim",
+        "python3 -m unittest tests.test_dbaudit_integrity -v passes"
+      ]
+    },
+    {
+      "id": "P06",
+      "title": "dbaudit explain, export, report and track",
+      "objective": "Close explicar, exportar, gerar relatório and acompanhar for dbaudit exports.",
+      "files": [
+        "garbage_intel/dbaudit_reporting.py",
+        "tests/test_dbaudit_reporting.py",
+        "docs/dbaudit_REPORTING.md"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "explain_dbaudit produces provenance statements with reason codes and no inferred causality",
+        "export_dbaudit supports JSON, JSON Lines, CSV, Markdown and HTML with escaping and deterministic ordering",
+        "dbaudit_report_sections composes validated sections; track_dbaudit compares supplied snapshots only, no scheduler/network",
+        "python3 -m unittest tests.test_dbaudit_reporting -v passes"
+      ]
+    },
+    {
+      "id": "P07",
+      "title": "Read-only dbaudit API wiring",
+      "objective": "Expose additive read-only routes under /api/dbaudit/* with unknown-field rejection.",
+      "files": [
+        "garbage_intel/api.py",
+        "tests/test_dbaudit_api.py"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005",
+        "T006"
+      ],
+      "priority": "high",
+      "criteria": [
+        "routes inventory, validate, compare, integrity, explain, export, report, index and track are read-only",
+        "unknown fields rejected; standard VALIDATION_ERROR code at the HTTP boundary; disabled module yields ModuleDisabledError; schema stays 20",
+        "each route registered exactly once",
+        "python3 -m unittest tests.test_dbaudit_api -v passes"
+      ]
+    },
+    {
+      "id": "P08",
+      "title": "dbaudit UI wiring",
+      "objective": "Add one vanilla-JS screen driving the read-only dbaudit routes.",
+      "files": [
+        "web/views-dbaudit.js",
+        "web/index.html",
+        "web/app.js"
+      ],
+      "depends_on": [
+        "T007"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "node --check web/views-dbaudit.js passes and tests.test_web_surface still passes",
+        "nav hidden when module disabled; escaped output; no eval; one script tag and one G.NAV item"
+      ]
+    },
+    {
+      "id": "P09",
+      "title": "dbaudit integration and negatives",
+      "objective": "Prove the dbaudit capabilities compose offline and fail closed.",
+      "files": [
+        "tests/test_dbaudit_integration.py"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005",
+        "T006",
+        "T007"
+      ],
+      "priority": "high",
+      "criteria": [
+        "one flow covers inventory, index, compare, validate, verify, classify, explain, export, report and track",
+        "negatives cover malformed input, oversized source, unknown API fields and a socket guard",
+        "python3 -m unittest tests.test_dbaudit_integration -v passes"
+      ]
+    },
+    {
+      "id": "P10",
+      "title": "dbaudit docs and status bookkeeping",
+      "objective": "Make closure of the Auditoria de banco capabilities auditable.",
+      "files": [
+        "docs/dbaudit.md",
+        "README.md",
+        "docs/implementation/FEATURE_STATUS.json",
+        "docs/implementation/MASTER_ROADMAP.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002",
+        "T003",
+        "T004",
+        "T005",
+        "T006",
+        "T007",
+        "T008",
+        "T009"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "all open 'Auditoria de banco' rows become existing with real function/test evidence",
+        "total stays 732 and all counts consistent; README gets one row and one doc bullet",
+        "json.tool and git diff --check clean"
+      ]
+    }
+  ]
+}

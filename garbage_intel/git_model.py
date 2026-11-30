@@ -141,7 +141,8 @@ def reason(text: str) -> str:
 class GitSource:
     """A bounded, in-memory view of one analyst-supplied Git source.
 
-    ``root`` is provenance metadata (an absolute path in filesystem mode), not
+    ``root`` is provenance metadata: in filesystem mode it is the resolved
+    (``realpath``) gitdir actually read, never a stale pointer path. It is not
     an instruction to open anything. ``objects`` maps object ids to raw byte
     payloads, ``refs`` maps ref names to their declared values, ``packed_refs``
     is the raw text of ``packed-refs`` when present, and ``packs`` maps pack
@@ -323,7 +324,10 @@ def coerce_source(source: Any) -> GitSource:
     A mapping is pure in-memory data: its ``root`` is provenance only and no
     file is opened. A string/:class:`os.PathLike` argument instead reads a
     ``.git`` directory (or a worktree pointing at one) without ever writing.
-    Every returned source is a fresh, bounded copy; the input is untouched.
+    Only targets inside the supplied tree are accepted: escaping ``gitdir:``
+    pointers and symlinked paths are refused with ``GITDIR_ESCAPE``. In
+    filesystem mode ``root`` records the resolved gitdir. Every returned
+    source is a fresh, bounded copy; the input is untouched.
     """
 
     if isinstance(source, (GitSource, Mapping)):
@@ -338,8 +342,32 @@ def coerce_source(source: Any) -> GitSource:
 # ---------------------------------------------------------------------------
 
 
-def _read_pointer(path: str, base: str) -> str:
-    """Read a ``gitdir:`` pointer file without following symlinks."""
+def _within_boundary(path: str, boundary: str) -> bool:
+    """Return whether ``path`` is the boundary itself or one of its children.
+
+    Both paths are resolved first, so ``..`` segments and symlinks cannot be
+    used to step outside the operator-supplied subtree.
+    """
+
+    resolved = os.path.realpath(path)
+    try:
+        return os.path.commonpath([boundary, resolved]) == boundary
+    except ValueError:
+        # Different drives (or mixed absolute/relative paths) never confine.
+        return False
+
+
+def _assert_within(path: str, boundary: str, label: str) -> str:
+    """Fail closed with a stable code when ``path`` escapes ``boundary``."""
+
+    resolved = os.path.realpath(path)
+    if not _within_boundary(resolved, boundary):
+        raise ValidationError(issue("GITDIR_ESCAPE", f"{label}: {resolved}"))
+    return resolved
+
+
+def _read_pointer(path: str, base: str, boundary: str) -> str:
+    """Read a confined ``gitdir:`` pointer file without following symlinks."""
 
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
@@ -357,21 +385,24 @@ def _read_pointer(path: str, base: str) -> str:
     target = line[0][len("gitdir:") :].strip()
     if not target:
         raise ValidationError(issue("INVALID_GITDIR_POINTER", path))
-    return os.path.abspath(os.path.join(base, target))
+    resolved = os.path.abspath(os.path.join(base, target))
+    # An absolute target replaces ``base`` in os.path.join; realpath also
+    # collapses ``..`` and symlinks before the containment check.
+    return _assert_within(resolved, boundary, "gitdir target")
 
 
-def _locate_git_dir(root: str) -> str:
+def _locate_git_dir(root: str, boundary: str) -> str:
     if os.path.isfile(root):
-        candidate = _read_pointer(root, os.path.dirname(root))
+        candidate = _read_pointer(root, os.path.dirname(root), boundary)
     elif os.path.isdir(root):
         if os.path.isdir(os.path.join(root, "objects")):
-            candidate = root
+            candidate = _assert_within(root, boundary, "gitdir")
         else:
             nested = os.path.join(root, ".git")
             if os.path.isdir(nested):
-                candidate = nested
+                candidate = _assert_within(nested, boundary, "gitdir")
             elif os.path.isfile(nested):
-                candidate = _read_pointer(nested, root)
+                candidate = _read_pointer(nested, root, boundary)
             else:
                 raise ValidationError(issue("ROOT_NOT_GIT", root))
     else:
@@ -453,10 +484,27 @@ def _from_path(path: Any) -> GitSource:
         raise TypeError("path must be a str or os.PathLike") from None
     if not isinstance(raw_path, str):
         raise TypeError("path must be a str or os.PathLike")
-    root = os.path.abspath(raw_path)
-    git_dir = _locate_git_dir(root)
+    supplied = os.path.abspath(raw_path)
+    # A pointer file authorises only the directory that contains it; a
+    # directory root authorises that directory (and its nested .git).
+    boundary = os.path.realpath(
+        os.path.dirname(supplied) if os.path.isfile(supplied) else supplied
+    )
+    git_dir = _locate_git_dir(supplied, boundary)
     objects_dir = os.path.join(git_dir, "objects")
     refs_dir = os.path.join(git_dir, "refs")
+    head_path = os.path.join(git_dir, "HEAD")
+    packed_refs_path = os.path.join(git_dir, "packed-refs")
+    # Defence in depth: even a resolved gitdir must not read through a
+    # symlinked objects/, refs/, HEAD or packed-refs outside the same tree.
+    for label, target in (
+        ("objects", objects_dir),
+        ("refs", refs_dir),
+        ("HEAD", head_path),
+        ("packed-refs", packed_refs_path),
+    ):
+        if os.path.lexists(target):
+            _assert_within(target, boundary, label)
 
     loose: list[tuple[str, str]] = []
     packs: list[tuple[str, str]] = []
@@ -476,11 +524,9 @@ def _from_path(path: Any) -> GitSource:
     if os.path.isdir(refs_dir):
         for relative, full in _walk_files(refs_dir, ""):
             named_refs.append((f"refs/{relative}", full))
-    head_path = os.path.join(git_dir, "HEAD")
     if os.path.isfile(head_path):
         named_refs.append(("HEAD", head_path))
     named_refs.sort(key=lambda item: item[0])
-    packed_refs_path = os.path.join(git_dir, "packed-refs")
 
     check_counts(len(loose), len(named_refs), len(packs))
     declared = 0
@@ -518,8 +564,10 @@ def _from_path(path: Any) -> GitSource:
         charge(len(data))
         loaded_packed_refs = data.decode("utf-8", errors="replace")
 
+    # Provenance points at the authoritative, resolved gitdir, not at the
+    # pointer file that merely directed us here.
     return GitSource(
-        root=root,
+        root=git_dir,
         objects=loaded_objects,
         refs=loaded_refs,
         packed_refs=loaded_packed_refs,

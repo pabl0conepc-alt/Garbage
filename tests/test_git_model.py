@@ -325,7 +325,7 @@ class FilesystemModeTests(unittest.TestCase):
         source = coerce_source(self.git_dir)
         after = tree_snapshot(self.base)
         self.assertEqual(before, after)
-        self.assertEqual(source.root, os.path.abspath(self.git_dir))
+        self.assertEqual(source.root, os.path.realpath(self.git_dir))
         self.assertEqual(source.objects, {self.oid: b"blob 3\x00abc"})
         self.assertEqual(source.refs["HEAD"], "ref: refs/heads/main")
         self.assertEqual(source.refs["refs/heads/main"], self.oid)
@@ -337,7 +337,7 @@ class FilesystemModeTests(unittest.TestCase):
         by_path = coerce_source(Path(self.git_dir))
         self.assertEqual(by_path.objects, coerce_source(self.git_dir).objects)
         from_worktree = coerce_source(self.base)
-        self.assertEqual(from_worktree.root, os.path.abspath(self.base))
+        self.assertEqual(from_worktree.root, os.path.realpath(self.git_dir))
         self.assertIn(self.oid, from_worktree.objects)
 
     def test_readonly_permissions_suffice(self):
@@ -386,6 +386,96 @@ class FilesystemModeTests(unittest.TestCase):
         with mock.patch.object(git_model, "MAX_REFS", 0):
             with self.assertRaises(GitLimitError):
                 coerce_source(self.git_dir)
+
+
+class PointerConfinementTests(unittest.TestCase):
+    """A `gitdir:` pointer must not authorise data outside the supplied tree."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = os.path.realpath(self.tmp.name)
+        self.scope = os.path.join(self.base, "scope")
+        os.makedirs(self.scope, exist_ok=True)
+
+    def _make_gitdir(self, path):
+        """Create a complete minimal Git directory layout under ``path``."""
+
+        oid = "c" * 40
+        objects = os.path.join(path, "objects")
+        # Loose objects live at objects/<2 hex>/<38 hex>: both levels must
+        # exist, otherwise the fixture is not a valid Git directory layout.
+        os.makedirs(os.path.join(objects, oid[:2]), exist_ok=True)
+        with open(os.path.join(objects, oid[:2], oid[2:]), "wb") as stream:
+            stream.write(b"outside-payload")
+        refs = os.path.join(path, "refs", "heads")
+        os.makedirs(refs, exist_ok=True)
+        with open(os.path.join(path, "HEAD"), "w", encoding="ascii") as stream:
+            stream.write("ref: refs/heads/main\n")
+        return oid
+
+    def _pointer(self, target, name=".git"):
+        path = os.path.join(self.scope, name)
+        with open(path, "w", encoding="ascii") as stream:
+            stream.write("gitdir: " + target + "\n")
+        return path
+
+    def _assert_escape(self, root, code="GITDIR_ESCAPE"):
+        before = tree_snapshot(self.base)
+        with self.assertRaises(ValidationError) as caught:
+            coerce_source(root)
+        self.assertEqual(reason(str(caught.exception)), code)
+        self.assertEqual(before, tree_snapshot(self.base))
+
+    def test_parent_traversal_pointer_is_refused(self):
+        outside = os.path.join(self.base, "outside-git")
+        oid = self._make_gitdir(outside)
+        self._pointer("../outside-git")
+        self._assert_escape(self.scope)
+        # The escape must also fail when the pointer file itself is supplied.
+        self._assert_escape(os.path.join(self.scope, ".git"))
+        self.assertIn(oid[2:], os.listdir(os.path.join(outside, "objects", "cc")))
+
+    def test_absolute_pointer_escape_is_refused(self):
+        outside = os.path.join(self.base, "outside-git")
+        self._make_gitdir(outside)
+        self._pointer(outside)
+        self._assert_escape(self.scope)
+        self._assert_escape(os.path.join(self.scope, ".git"))
+
+    def test_symlinked_gitdir_escape_is_refused(self):
+        outside = os.path.join(self.base, "outside-git")
+        self._make_gitdir(outside)
+        try:
+            os.symlink(outside, os.path.join(self.scope, ".git"))
+        except OSError:
+            self.skipTest("symlinks not supported")
+        self._assert_escape(self.scope)
+
+    def test_symlinked_objects_dir_escape_is_refused(self):
+        git_dir = os.path.join(self.scope, "case.git")
+        os.makedirs(git_dir, exist_ok=True)
+        outside_objects = os.path.join(self.base, "outside-objects")
+        self._make_gitdir(os.path.dirname(outside_objects))
+        os.rename(
+            os.path.join(os.path.dirname(outside_objects), "objects"),
+            outside_objects,
+        )
+        try:
+            os.symlink(outside_objects, os.path.join(git_dir, "objects"))
+        except OSError:
+            self.skipTest("symlinks not supported")
+        self._assert_escape(git_dir)
+
+    def test_in_scope_pointer_updates_provenance(self):
+        git_dir = os.path.join(self.scope, "meta", "git")
+        oid = self._make_gitdir(git_dir)
+        self._pointer("meta/git")
+        source = coerce_source(self.scope)
+        self.assertEqual(source.root, os.path.realpath(git_dir))
+        self.assertNotEqual(source.root, os.path.realpath(self.scope))
+        self.assertIn(oid, source.objects)
+        self.assertEqual(source.objects[oid], b"outside-payload")
 
 
 class ResultTests(unittest.TestCase):

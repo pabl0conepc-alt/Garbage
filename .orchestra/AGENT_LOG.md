@@ -65,3 +65,10 @@
 | 002 | A | 11 | T011 | done — P11 docs/status bookkeeping, 24 Git rows closed |
 | 002 | A | 09 | T009 | done — P09 Git UI wiring, node-check and web surface tests passing |
 | 002 | A | 08 | T008 | done — P08 read-only Git API, 14 tests passing after integration fixes |
+| 002 | B | D02 | — | done — duplicate __all__ fixed |
+| 002 | B | D07 | — | done — 2 security advisories |
+| 002 | B | D03 | — | done — G-1180 coverage fixed |
+| 002 | B | D05 | — | done — 9 logic bugs found |
+| 002 | B | D10 | — | done — no regressions |
+| 002 | B | D01 | — | done — ambiguous names fixed |
+| 002 | B | D08 | — | done — citations synced |

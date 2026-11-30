@@ -1,0 +1,227 @@
+{
+  "stage": "10",
+  "domain": "DAST",
+  "source_plan": ".orchestra/results/stage01/review-04.md",
+  "shared_contract": {
+    "module": "garbage_intel/dast_model.py",
+    "rules": [
+      "stdlib only, offline, no subprocess/network, no execution of input",
+      "caller-supplied data only; never mutate input",
+      "malformed data -> issues with stable reason codes; invalid types -> TypeError/ValueError",
+      "no people/username fields; read-only by default"
+    ]
+  },
+  "packages": [
+    {
+      "id": "P01",
+      "title": "dast shared model",
+      "objective": "Implement the shared dast source model, bounds, canonicalisation and Result contract.",
+      "files": [
+        "garbage_intel/dast_model.py",
+        "tests/test_dast_model.py",
+        "docs/dast_MODEL.md"
+      ],
+      "depends_on": [],
+      "priority": "high",
+      "criteria": [
+        "coerce_dast accepts the model, a dict, supplied data and a read-only filesystem path",
+        "canonical/stable_id stable across key orders; input never mutated; oversized input raises a limit error",
+        "invalid types raise TypeError/ValueError; no people/username fields",
+        "python3 -m unittest tests.test_dast_model -v passes with at least 10 tests"
+      ]
+    },
+    {
+      "id": "P02",
+      "title": "dast bounded reader",
+      "objective": "Read operator-supplied dast exports into the shared model with per-field provenance. offline HTTP response exports only; OWASP ZAP is inspiration, never invoked",
+      "files": [
+        "garbage_intel/dast_reader.py",
+        "tests/test_dast_reader.py",
+        "docs/dast_READER.md"
+      ],
+      "depends_on": [
+        "T001"
+      ],
+      "priority": "high",
+      "criteria": [
+        "read_dast parses the supplied export deterministically with provenance",
+        "malformed or truncated input becomes issues with stable reason codes; nesting and size bounded",
+        "no subprocess, no network, no execution of supplied bytes; input never mutated",
+        "python3 -m unittest tests.test_dast_reader -v passes"
+      ]
+    },
+    {
+      "id": "P03",
+      "title": "dast inventory, classify and index",
+      "objective": "Close inventariar, classificar and indexar over parsed dast data.",
+      "files": [
+        "garbage_intel/dast_inventory.py",
+        "tests/test_dast_inventory.py",
+        "docs/dast_INVENTORY.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "inventory_dast produces a stable deduplicated catalogue with provenance",
+        "classify_dast assigns deterministic categories and reason codes",
+        "index_dast is serializable and queryable; no SQL, no db.py import, no schema change",
+        "python3 -m unittest tests.test_dast_inventory -v passes"
+      ]
+    },
+    {
+      "id": "P04",
+      "title": "dast compare, detect changes and correlate",
+      "objective": "Close comparar, detectar alterações and correlacionar between dast exports.",
+      "files": [
+        "garbage_intel/dast_compare.py",
+        "tests/test_dast_compare.py",
+        "docs/dast_COMPARE.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "compare_dast reports added/removed/changed records by stable key",
+        "detect_dast_changes returns before/after verdicts with reason codes and no guessed identities",
+        "correlate_dast links records with provenance, never people",
+        "python3 -m unittest tests.test_dast_compare -v passes"
+      ]
+    },
+    {
+      "id": "P05",
+      "title": "dast validation and integrity",
+      "objective": "Close validar and verificar integridade for dast exports.",
+      "files": [
+        "garbage_intel/dast_integrity.py",
+        "tests/test_dast_integrity.py",
+        "docs/dast_INTEGRITY.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "validate_dast reports per-record schema errors with stable reason codes and never raises on malformed data",
+        "verify_dast_integrity compares declared digests and reports first_mismatch; no signature claim",
+        "python3 -m unittest tests.test_dast_integrity -v passes"
+      ]
+    },
+    {
+      "id": "P06",
+      "title": "dast explain, export, report and track",
+      "objective": "Close explicar, exportar, gerar relatório and acompanhar for dast exports.",
+      "files": [
+        "garbage_intel/dast_reporting.py",
+        "tests/test_dast_reporting.py",
+        "docs/dast_REPORTING.md"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "explain_dast produces provenance statements with reason codes and no inferred causality",
+        "export_dast supports JSON, JSON Lines, CSV, Markdown and HTML with escaping and deterministic ordering",
+        "dast_report_sections composes validated sections; track_dast compares supplied snapshots only, no scheduler/network",
+        "python3 -m unittest tests.test_dast_reporting -v passes"
+      ]
+    },
+    {
+      "id": "P07",
+      "title": "Read-only dast API wiring",
+      "objective": "Expose additive read-only routes under /api/dast/* with unknown-field rejection.",
+      "files": [
+        "garbage_intel/api.py",
+        "tests/test_dast_api.py"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005",
+        "T006"
+      ],
+      "priority": "high",
+      "criteria": [
+        "routes inventory, validate, compare, integrity, explain, export, report, index and track are read-only",
+        "unknown fields rejected; standard VALIDATION_ERROR code at the HTTP boundary; disabled module yields ModuleDisabledError; schema stays 20",
+        "each route registered exactly once",
+        "python3 -m unittest tests.test_dast_api -v passes"
+      ]
+    },
+    {
+      "id": "P08",
+      "title": "dast UI wiring",
+      "objective": "Add one vanilla-JS screen driving the read-only dast routes.",
+      "files": [
+        "web/views-dast.js",
+        "web/index.html",
+        "web/app.js"
+      ],
+      "depends_on": [
+        "T007"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "node --check web/views-dast.js passes and tests.test_web_surface still passes",
+        "nav hidden when module disabled; escaped output; no eval; one script tag and one G.NAV item"
+      ]
+    },
+    {
+      "id": "P09",
+      "title": "dast integration and negatives",
+      "objective": "Prove the dast capabilities compose offline and fail closed.",
+      "files": [
+        "tests/test_dast_integration.py"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005",
+        "T006",
+        "T007"
+      ],
+      "priority": "high",
+      "criteria": [
+        "one flow covers inventory, index, compare, validate, verify, classify, explain, export, report and track",
+        "negatives cover malformed input, oversized source, unknown API fields and a socket guard",
+        "python3 -m unittest tests.test_dast_integration -v passes"
+      ]
+    },
+    {
+      "id": "P10",
+      "title": "dast docs and status bookkeeping",
+      "objective": "Make closure of the DAST capabilities auditable.",
+      "files": [
+        "docs/dast.md",
+        "README.md",
+        "docs/implementation/FEATURE_STATUS.json",
+        "docs/implementation/MASTER_ROADMAP.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002",
+        "T003",
+        "T004",
+        "T005",
+        "T006",
+        "T007",
+        "T008",
+        "T009"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "all open 'DAST' rows become existing with real function/test evidence",
+        "total stays 732 and all counts consistent; README gets one row and one doc bullet",
+        "json.tool and git diff --check clean"
+      ]
+    }
+  ]
+}

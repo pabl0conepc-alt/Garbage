@@ -70,6 +70,19 @@ profundidade máxima configurável (`max_depth`, padrão 32) e detecta ciclos.
 Exceder o limite ou detectar um ciclo produz issue com código
 `DELTA_DEPTH_EXCEEDED` / `DELTA_CYCLE`; nenhuma exceção vaza para o chamador.
 
+Quando a base de um `REF_DELTA` está em outro pacote da mesma fonte, a
+resolução **não** reinicia o estado: o conjunto de visitados e o orçamento de
+profundidade são compartilhados entre pacotes (`_ResolutionContext`), e os
+deslocamentos são marcados com a identidade do pacote. Assim, dois pacotes que
+se referenciam ciclicamente geram `DELTA_CYCLE` em vez de `RecursionError`, e
+uma cadeia longa que atravessa pacotes ainda para em `DELTA_DEPTH_EXCEEDED`.
+
+Cada objeto é inflado apenas até o próximo deslocamento indexado (ou até o
+checksum do pack, para o último objeto). O cabeçalho do próximo objeto não é
+interpretado como dado trailing do objeto atual; notes de
+`*_TRAILING_COMPRESSED_DATA` só aparecem quando há bytes extras dentro da
+região real do objeto.
+
 ## Índice v2
 
 São aceitos apenas índices com magic `\xfftOc` e versão 2. A ordem das tabelas é:

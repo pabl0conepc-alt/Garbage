@@ -12,7 +12,7 @@ import zlib
 from unittest.mock import patch
 
 from garbage_intel import git_refs
-from garbage_intel.git_model import GitLimitError, GitSource, reason
+from garbage_intel.git_model import MAX_BYTES, GitLimitError, GitSource, reason
 
 
 def oid(char: str) -> str:
@@ -185,6 +185,40 @@ class PackedRefTests(unittest.TestCase):
         self.assertEqual(sorted(refs), ["refs/heads/main", "refs/tags/bad"])
         self.assertEqual(refs["refs/tags/bad"].kind, "invalid")
 
+    def test_skipped_packed_line_does_not_steal_the_next_peel_hint(self):
+        cases = (
+            oid("1")
+            + " refs/heads/keep\nbad-oid refs/tags/skipped\n^"
+            + oid("2")
+            + "\n",
+            oid("1")
+            + " refs/heads/keep\n"
+            + oid("3")
+            + " refs/heads/bad..name\n^"
+            + oid("2")
+            + "\n",
+        )
+        for packed in cases:
+            with self.subTest(packed=packed):
+                result = git_refs.read_refs(source(packed_refs=packed))
+                keep = by_name(result)["refs/heads/keep"]
+                self.assertIsNone(keep["peeled_oid"])
+                self.assertIsNone(keep["peel_source"])
+                self.assertTrue(
+                    any("orphan peel" in item for item in result.issues), result.issues
+                )
+
+
+def tag_chain_objects(count):
+    """Build `count` chained annotated tags ending at a commit object."""
+
+    objects = {}
+    for index in range(count):
+        target = oid("f") if index == count - 1 else oid(format(index + 1, "x"))
+        objects[oid(format(index, "x"))] = tag_object(target)
+    objects[oid("f")] = commit_object()
+    return objects
+
 
 class AnnotatedTagTests(unittest.TestCase):
     def test_annotated_tag_is_dereferenced_without_mutating_input(self):
@@ -217,6 +251,29 @@ class AnnotatedTagTests(unittest.TestCase):
         tag = by_name(result)["refs/tags/chain"]
         self.assertEqual(tag["tag_chain"], [oid("2"), oid("3")])
         self.assertEqual(tag["peeled_oid"], oid("3"))
+
+    def test_exactly_max_tag_depth_peels_and_one_more_is_rejected(self):
+        within = git_refs.read_refs(
+            source(
+                objects=tag_chain_objects(git_refs.MAX_TAG_DEPTH),
+                refs={"refs/tags/deep": oid("0")},
+            )
+        )
+        self.assertTrue(within.valid, within.issues)
+        record = by_name(within)["refs/tags/deep"]
+        self.assertEqual(len(record["tag_chain"]), git_refs.MAX_TAG_DEPTH)
+        self.assertEqual(record["peeled_oid"], oid("f"))
+        self.assertNotIn(git_refs.CODE_TAG_DEPTH, codes(within))
+
+        beyond = git_refs.read_refs(
+            source(
+                objects=tag_chain_objects(git_refs.MAX_TAG_DEPTH + 1),
+                refs={"refs/tags/deeper": oid("0")},
+            )
+        )
+        self.assertFalse(beyond.valid)
+        self.assertIn(git_refs.CODE_TAG_DEPTH, codes(beyond))
+        self.assertIsNone(by_name(beyond)["refs/tags/deeper"]["peeled_oid"])
 
     def test_tag_cycle_and_dangling_target_are_issues(self):
         cycle = source(
@@ -341,6 +398,35 @@ class IssueAndDeterminismTests(unittest.TestCase):
         self.assertEqual([item.name for item in git_refs.refs_of(result)], ["refs/heads/main"])
         self.assertTrue(all(isinstance(item, git_refs.RefRecord) for item in git_refs.refs_of(result)))
         self.assertIsInstance(result, git_refs.RefResult)
+
+
+class SecurityTests(unittest.TestCase):
+    def test_tag_object_inflation_is_bounded(self):
+        # ~10 MB of one byte compresses to a few KB: an unbounded
+        # zlib.decompress would allocate the whole stream here.
+        oversized_body = b"A" * (MAX_BYTES + 128)
+        declared_bomb = zlib.compress(
+            b"tag " + str(len(oversized_body)).encode() + b"\x00" + oversized_body, 9
+        )
+        # The header stays under the ceiling, but the stream still expands
+        # past it: the hard cap, not the declared-size pre-check, must fire.
+        hidden_bomb = zlib.compress(
+            b"tag " + str(MAX_BYTES - 1).encode() + b"\x00" + oversized_body, 9
+        )
+        self.assertLess(len(declared_bomb), 64 * 1024)
+        self.assertLess(len(hidden_bomb), 64 * 1024)
+
+        for payload in (declared_bomb, hidden_bomb):
+            with self.subTest(payload=len(payload)):
+                result = git_refs.read_refs(
+                    source(
+                        objects={oid("1"): payload},
+                        refs={"refs/tags/bomb": oid("1")},
+                    )
+                )
+                self.assertFalse(result.valid)
+                self.assertEqual(codes(result), {git_refs.CODE_TAG_INFLATE_LIMIT})
+                self.assertIsNone(by_name(result)["refs/tags/bomb"]["peeled_oid"])
 
 
 class BoundAndTypeTests(unittest.TestCase):

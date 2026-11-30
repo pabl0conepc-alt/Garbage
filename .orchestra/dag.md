@@ -2,7 +2,6 @@
 total_tasks: 11
 completed: 11
 failed: 0
-running
 ---
 
 ## Tasks

@@ -1347,11 +1347,9 @@ def index_from_templates() -> HuntIndex:
     return index
 
 
-HuntEvent = WorkbenchEvent  # compat alias for the pre-disambiguation name
-
 __all__ = [
     "VERSION", "WEEKDAYS", "HOURS", "DEFAULT_HIDDEN_FIELDS", "WorkbenchError",
-    "WorkbenchEvent", "HuntEvent", "HeatCell", "Heatmap", "build_heatmap",
+    "WorkbenchEvent", "HeatCell", "Heatmap", "build_heatmap",
     "DayComparison", "DayComparisonReport", "compare_equivalent_days",
     "ExportPolicy", "apply_export_policy", "export_hunt_records",
     "AggregateRow", "AggregateExport", "aggregate_export",

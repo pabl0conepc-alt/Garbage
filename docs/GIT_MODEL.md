@@ -24,7 +24,7 @@ Campos e tipos (exatamente estes, nesta ordem):
 
 | Campo | Tipo | Significado |
 | --- | --- | --- |
-| `root` | `str \| None` | caminho absoluto de proveniência no modo filesystem; `None` no modo memória |
+| `root` | `str \| None` | gitdir resolvido no modo filesystem; `None` no modo memória |
 | `objects` | `dict[str, bytes]` | id do objeto → payload bruto |
 | `refs` | `dict[str, str]` | nome da ref → valor declarado (OID ou `ref: ...`) |
 | `packed_refs` | `str \| None` | texto de `packed-refs`, quando existe |
@@ -51,12 +51,25 @@ Aceita três formas e sempre devolve uma **cópia nova e delimitada**:
 
 No modo filesystem, entradas são ordenadas, *symlinks* e arquivos especiais são
 ignorados, arquivos são abertos com `O_RDONLY | O_NOFOLLOW`, e contagens/tamanhos
-são verificados **antes** da leitura. A raiz informada é preservada em `root`,
-mesmo quando o `.git` real está aninhado. Nada é criado, modificado ou removido.
+são verificados **antes** da leitura. `root` registra o **gitdir resolvido**
+(`os.path.realpath`) que foi efetivamente lido — nunca o caminho do arquivo
+ponteiro — para que relatórios não mostrem proveniência obsoleta. Nada é criado,
+modificado ou removido.
+
+### Confinação da árvore fornecida
+
+O caminho informado define a única árvore autorizada: um diretório autoriza a
+si mesmo (incluindo um `.git/` aninhado); um arquivo ponteiro autoriza o
+diretório que o contém. Todo alvo de `gitdir:` é resolvido com `os.path.abspath`
+e `os.path.realpath` e aceito somente se estiver dentro dessa árvore
+(`os.path.commonpath`). Traversal com `..`, alvos absolutos fora da árvore e
+*symlinks* que saem dela são recusados com `ValidationError` e código estável
+`GITDIR_ESCAPE`. A mesma verificação protege `objects/`, `refs/`, `HEAD` e
+`packed-refs`, mesmo quando o gitdir em si está dentro da árvore.
 
 Erros de argumento: tipo inesperado → `TypeError`; caminho inexistente, não-Git
-ou ponteiro inválido → `ValidationError` (`ValueError`); excesso de limites →
-`GitLimitError`.
+ou ponteiro inválido → `ValidationError` (`ValueError`); escape da árvore →
+`ValidationError` com `GITDIR_ESCAPE`; excesso de limites → `GitLimitError`.
 
 ## Limites
 
@@ -107,6 +120,7 @@ monta cadeias estáveis `CODIGO: detalhe`; `reason()` extrai o código. Os módu
 seguintes reutilizam essa convenção para que CLI, API e relatórios contem
 achados sem depender de texto traduzido. Códigos usados neste módulo:
 `UNKNOWN_FIELD`, `ROOT_NOT_FOUND`, `ROOT_NOT_GIT`, `INVALID_GITDIR_POINTER`,
+`GITDIR_ESCAPE`,
 `UNREADABLE_DIR`, `UNREADABLE_FILE`, `INVALID_FILE_TYPE`, `FILE_CHANGED`.
 Limites não viram/issues silenciosos: eles lançam `GitLimitError` (falha
 fechada). `validate_source()` converte problemas de argumento em `Result`, mas

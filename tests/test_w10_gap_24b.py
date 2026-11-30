@@ -136,9 +136,13 @@ TEST_METHODS = {
         "test_changing_any_factor_misses_without_global_purge",
     ),
     "G-1179": ("test_invalidate_only_removes_the_exact_variant",),
+    # R02-N5 replaced the two former runner tests: the successful-boundary
+    # case became the two refusal cases below, and the errors/network case was
+    # renamed. All replacement tests keep asserting the same contract.
     "G-1180": (
-        "test_result_is_json_and_data_crosses_the_boundary",
-        "test_errors_and_network_are_contained",
+        "test_execution_is_never_available",
+        "test_execution_requires_explicit_approval",
+        "test_errors_and_network_are_never_reached",
         "test_arguments_are_validated",
     ),
     "G-1181": ("test_family_policy_and_overrides", "test_deadline_is_monotonic_and_checkable"),

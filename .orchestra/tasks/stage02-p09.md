@@ -24,9 +24,9 @@ context_repos: []
 context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/MASTER_ROADMAP.md"]
 
 ## Acceptance Criteria
-- [ ] node --check web/views-git.js passes and tests.test_web_surface still passes
-- [ ] nav entry hidden when the gating module is disabled; all rendered record content escaped
-- [ ] no eval, no people or username fields, exactly one script tag and one additive G.NAV item
+- [x] node --check web/views-git.js passes and tests.test_web_surface still passes
+- [x] nav entry hidden when the gating module is disabled; all rendered record content escaped
+- [x] no eval, no people or username fields, exactly one script tag and one additive G.NAV item
 
 ## Result
 summary: P09 Git UI wiring, node-check and web surface tests passing

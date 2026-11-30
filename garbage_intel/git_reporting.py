@@ -151,12 +151,32 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@")
 # ---------------------------------------------------------------------------
 
 
+def _canonical_text(value: Any) -> str:
+    """JSON text of the canonical form (no dependence on hash seed or key order)."""
+    return json.dumps(
+        _canonical(value), ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), default=str,
+    )
+
+
+def _ordered(values: Any) -> list[Any]:
+    """Turn a set/frozenset into a deterministically ordered list.
+
+    ``set`` iteration order depends on ``PYTHONHASHSEED``; sorting by the
+    canonical JSON text of each member makes the result reproducible across
+    processes. The sort key is itself canonical, so sets of sets are safe too.
+    """
+    return sorted(values, key=_canonical_text)
+
+
 def _canonical(value: Any) -> Any:
     """Return a JSON-canonical copy (sorted mapping keys, order kept for lists)."""
     if isinstance(value, Mapping):
         return {str(k): _canonical(value[k]) for k in sorted(value, key=str)}
     if isinstance(value, (list, tuple)):
         return [_canonical(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return [_canonical(item) for item in _ordered(value)]
     if isinstance(value, (bytes, bytearray, memoryview)):
         return {"__bytes__": bytes(value).hex()}
     if isinstance(value, (str, int, float, bool)) or value is None:
@@ -171,10 +191,7 @@ def canonical(value: Any) -> Any:
 
 def stable_id(value: Any) -> str:
     """Stable SHA-256 identifier for any JSON-serialisable value."""
-    encoded = json.dumps(
-        _canonical(value), ensure_ascii=False, sort_keys=True,
-        separators=(",", ":"), default=str,
-    ).encode("utf-8")
+    encoded = _canonical_text(value).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -205,6 +222,10 @@ def _coerce(value: Any) -> dict[str, Any]:
 
 
 def _clean_text(value: Any, limit: int = MAX_TEXT_CHARS) -> str:
+    if isinstance(value, (set, frozenset)):
+        # A raw repr()/str() of a set follows hash-seed-dependent iteration
+        # order; render its canonical JSON form instead.
+        value = _canonical_text(value)
     text = "" if value is None else str(value)
     text = _CONTROL_CHARS.sub(" ", text)
     if len(text) > limit:
@@ -226,6 +247,8 @@ def _scrub(value: Any) -> Any:
         return result
     if isinstance(value, (list, tuple)):
         return [_scrub(item) for item in list(value)[:MAX_ITEMS]]
+    if isinstance(value, (set, frozenset)):
+        return [_scrub(item) for item in _ordered(value)[:MAX_ITEMS]]
     if isinstance(value, (bytes, bytearray, memoryview)):
         return {"__bytes__": bytes(value).hex()}
     if isinstance(value, str):
@@ -321,8 +344,8 @@ def _statement(
         "value": _scrub(value),
         "reason_codes": codes,
         "provenance": {
-            "artifact": _clean_text(str(provenance.get("artifact", "")), 120),
-            "field": _clean_text(str(provenance.get("field", "")), 120),
+            "artifact": _clean_text(provenance.get("artifact", ""), 120),
+            "field": _clean_text(provenance.get("field", ""), 120),
             "stable_id": stable_id(provenance.get("stable_id", subject)),
         },
     }
@@ -443,7 +466,7 @@ def explain_git(
 
     for item in _issue_entries(data)[:MAX_ITEMS]:
         if not isinstance(item, Mapping):
-            issues.append(_issue("MALFORMED_INPUT", repr(item), "issue entry was not a mapping"))
+            issues.append(_issue("MALFORMED_INPUT", item, "issue entry was not a mapping"))
             continue
         code = str(item.get("code") or item.get("reason_code") or "MALFORMED_INPUT")
         subject = _clean_text(item.get("subject", ""), 200)
@@ -481,7 +504,7 @@ def explain_git(
 
     for item in (data.get("changes") or [])[:MAX_ITEMS] if isinstance(data.get("changes"), (list, tuple)) else []:
         if not isinstance(item, Mapping):
-            issues.append(_issue("MALFORMED_INPUT", repr(item), "change entry was not a mapping"))
+            issues.append(_issue("MALFORMED_INPUT", item, "change entry was not a mapping"))
             continue
         kind = _clean_text(item.get("kind", "change"), 80)
         artifact = _clean_text(item.get("artifact", ""), 80)
@@ -762,7 +785,7 @@ def git_report_sections(
                 "detail": _clean_text(item.get("detail", ""), 400),
             })
         else:
-            issue_rows.append({"reason_code": "MALFORMED_INPUT", "subject": stable_id(repr(item))})
+            issue_rows.append({"reason_code": "MALFORMED_INPUT", "subject": stable_id(item)})
 
     changes_raw = data.get("changes") if isinstance(data.get("changes"), (list, tuple)) else []
     changes, changes_truncated = _bounded(

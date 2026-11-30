@@ -24,10 +24,10 @@ context_repos: []
 context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/MASTER_ROADMAP.md"]
 
 ## Acceptance Criteria
-- [ ] explain_git produces provenance-carrying statements with reason codes and no inferred causality
-- [ ] export_git supports JSON, JSON Lines, CSV, Markdown and HTML with escaping, formula-safe CSV and deterministic ordering
-- [ ] git_report_sections composes validated sections with a generated method statement; track_git compares supplied snapshots only (no scheduler, no webhook, no network)
-- [ ] python3 -m unittest tests.test_git_reporting -v passes
+- [x] explain_git produces provenance-carrying statements with reason codes and no inferred causality
+- [x] export_git supports JSON, JSON Lines, CSV, Markdown and HTML with escaping, formula-safe CSV and deterministic ordering
+- [x] git_report_sections composes validated sections with a generated method statement; track_git compares supplied snapshots only (no scheduler, no webhook, no network)
+- [x] python3 -m unittest tests.test_git_reporting -v passes
 
 ## Result
 summary: P07 implemented explain/export/report/track verbs, 37 tests passing

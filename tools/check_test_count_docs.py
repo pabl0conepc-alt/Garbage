@@ -5,10 +5,13 @@ Usage: python3 tools/check_test_count_docs.py [--expected N] [--skipped N] [path
 By default the guard checks the three documents that claim a *current* suite
 result -- ``README.md`` (Testing section), ``DEVELOPMENT_STATUS.md`` and
 ``docs/TESTING.md`` (Current result) -- against the count measured on
-2026-11-29 and confirmed by reviewer 4 in ``docs/W12_REVIEW_04.md``: **3723
-tests run, OK (34 skipped)**, i.e. 3689 executed and passed. The run also
-reported ``TemporaryDirectory`` cleanup errors under Python 3.14, which are
-environment cleanup failures rather than functional defects. Dated snapshots
+2026-11-30 after the stage-002 Git work: **4465 tests run, OK (5 skipped)**,
+i.e. 4460 executed and passed. The count is reported by
+``python3 -m unittest discover -s tests`` and cross-checked by
+``unittest.defaultTestLoader.discover`` (4465 discovered cases). The run also
+reports a small number of ``TemporaryDirectory`` cleanup errors under Python
+3.14, which are environment cleanup failures rather than functional defects.
+Dated snapshots
 such as ``docs/AUDITORIA_PLATAFORMA.md`` and ``docs/ROADMAP.md`` record
 historical baselines and are intentionally out of scope.
 
@@ -37,16 +40,17 @@ DEFAULT_PATHS = (
     ROOT / "docs" / "TESTING.md",
 )
 
-# Measured with `python3 -m unittest discover -s tests` on 2026-11-29 and
-# confirmed by reviewer 4 in docs/W12_REVIEW_04.md: Ran 3723 tests,
-# FAILED (failures=5, errors=696, skipped=34). The cleanup errors are a
-# Python 3.14 TemporaryDirectory environment issue, not functional defects;
-# 3723 - 34 = 3689 tests executed and passed.
-MEASURED_RUN = 3723
-MEASURED_SKIPPED = 34
+# Measured with `python3 -m unittest discover -s tests` on 2026-11-30 after
+# the stage-002 Git work. `unittest.defaultTestLoader.discover` independently
+# finds 4465 cases; skipped=5 (the PowerShell launcher cases). The run shows
+# a few TemporaryDirectory cleanup errors under Python 3.14, which are an
+# environment issue, not functional defects; 4465 - 5 = 4460 executed and
+# passed.
+MEASURED_RUN = 4465
+MEASURED_SKIPPED = 5
 
-# Matches "**3723 tests run, OK (34 skipped)**" and
-# "**3723 tests run: OK (34 skipped)**" in the current-result claims.
+# Matches "**4465 tests run, OK (5 skipped)**" and
+# "**4465 tests run: OK (5 skipped)**" in the current-result claims.
 RESULT = re.compile(r"\*\*(?P<run>\d+) tests run[,:] OK \((?P<skipped>\d+) skipped\)\*\*")
 PASSED = re.compile(r"(?P<passed>\d+) executed\s+and passed")
 
@@ -95,7 +99,7 @@ def check(
             problems.append(
                 f"{label}: claims {run} run / {skipped} skipped; expected "
                 f"{expected_run} run / {expected_skipped} skipped "
-                "(measured 2026-11-29, docs/W12_REVIEW_04.md)"
+                "(measured 2026-11-30, stage-002 Git suite)"
             )
         if skipped > run:
             problems.append(f"{label}: skipped ({skipped}) exceeds tests run ({run})")

@@ -24,10 +24,10 @@ context_repos: []
 context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/MASTER_ROADMAP.md"]
 
 ## Acceptance Criteria
-- [ ] all 12 'Git e histórico' and all 12 'Integridade Git' rows are existing with evidence citing exact new functions and tests
-- [ ] total remains 732 capabilities; every status string is one of existing/partial/planned/rejected/needs_research
-- [ ] README gains one capability row and one offline-doc bullet; no claim of live git operations, attribution or people data
-- [ ] python3 -m json.tool docs/implementation/FEATURE_STATUS.json >/dev/null and git diff --check both clean
+- [x] all 12 'Git e histórico' and all 12 'Integridade Git' rows are existing with evidence citing exact new functions and tests
+- [x] total remains 732 capabilities; every status string is one of existing/partial/planned/rejected/needs_research
+- [x] README gains one capability row and one offline-doc bullet; no claim of live git operations, attribution or people data
+- [x] python3 -m json.tool docs/implementation/FEATURE_STATUS.json >/dev/null and git diff --check both clean
 
 ## Result
 summary: P11 docs/status bookkeeping, 24 Git rows closed

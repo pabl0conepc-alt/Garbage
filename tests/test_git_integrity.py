@@ -17,6 +17,7 @@ import sys
 import tempfile
 import types
 import unittest
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -126,7 +127,22 @@ from garbage_intel.git_integrity import (  # noqa: E402
     validate_git,
     verify_git_integrity,
 )
-from garbage_intel.git_model import GitSource  # noqa: E402
+from garbage_intel.git_model import GitSource, coerce_source  # noqa: E402
+
+
+def _git_dir_with_object(root: Path, payload: bytes) -> tuple[Path, str, bytes]:
+    """Build a minimal on-disk .git with one zlib-compressed loose object."""
+    raw = b"blob " + str(len(payload)).encode("ascii") + b"\0" + payload
+    oid = hashlib.sha1(raw).hexdigest()
+    git_dir = root / ".git"
+    loose_dir = git_dir / "objects" / oid[:2]
+    loose_dir.mkdir(parents=True)
+    (loose_dir / oid[2:]).write_bytes(zlib.compress(raw))
+    refs_dir = git_dir / "refs" / "heads"
+    refs_dir.mkdir(parents=True)
+    (refs_dir / "main").write_text(oid + "\n", encoding="utf-8")
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    return git_dir, oid, raw
 
 
 def _object(payload: bytes, algorithm: str = "sha1") -> tuple[str, bytes]:
@@ -267,6 +283,48 @@ class ValidateGitTests(unittest.TestCase):
         report = validate_git({"objects": huge, "refs": {}})
         self.assertFalse(report.valid)
         self.assertIn("object_count_exceeded", _reasons(report))
+
+
+    def test_bytes_like_payloads_are_accepted_without_mutation(self):
+        oid_a, raw_a = _object(b"first")
+        oid_b, raw_b = _object(b"second")
+        byte_value = bytearray(raw_a)
+        view_value = memoryview(raw_b)
+        pack_value = bytearray(b"pack-bytes")
+        source = {
+            "objects": {oid_a: byte_value, oid_b: view_value},
+            "refs": {"refs/heads/a": oid_a, "refs/heads/b": oid_b},
+            "packs": {"pack-1": pack_value},
+        }
+        report = validate_git(source)
+        self.assertTrue(report.valid, report.issues)
+        report = verify_git_integrity(
+            source, {oid_a: bytearray(b"sha256:" + hashlib.sha256(raw_a).hexdigest().encode())}
+        )
+        self.assertTrue(report.valid, report.issues)
+        self.assertEqual(report.totals["objects_verified"], 2)
+        self.assertEqual(report.totals["declared_verified"], 1)
+        self.assertEqual(byte_value, bytearray(raw_a))
+        self.assertEqual(bytes(view_value), raw_b)
+        self.assertEqual(pack_value, bytearray(b"pack-bytes"))
+
+        model = GitSource(objects={oid_a: bytearray(raw_a)}, refs={})
+        self.assertTrue(verify_git_integrity(model).valid)
+
+    def test_clipped_key_ties_are_order_independent(self):
+        name_a = "refs/heads/" + "a" * 300
+        name_b = name_a + "\n"  # same 256-char sort prefix, different reason
+        refs = {name_a: "bad-target", name_b: "0" * 40}
+        forward = validate_git({"objects": {}, "refs": refs})
+        backward = validate_git(
+            {"objects": {}, "refs": dict(reversed(list(refs.items())))}
+        )
+        self.assertEqual(forward.issues, backward.issues)
+        self.assertEqual(_reasons(forward), {"ref_name_invalid", "ref_target_invalid"})
+        self.assertEqual(len(forward.issues), 2)
+        # The two locators clip to the same text; ordering is decided by the
+        # stable id of the full key, not by dict insertion order.
+        self.assertEqual(forward.issues[0].split(":")[0], forward.issues[1].split(":")[0])
 
 
 class VerifyGitIntegrityTests(unittest.TestCase):
@@ -415,6 +473,45 @@ class VerifyGitIntegrityTests(unittest.TestCase):
         self.assertFalse(report.valid)
         self.assertIn("object_count_exceeded", _reasons(report))
         self.assertEqual(report.first_mismatch["reason"], "digest_mismatch")
+
+
+    def test_filesystem_compressed_objects_verify_with_bounded_inflater(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git_dir, oid, raw = _git_dir_with_object(Path(tmp), b"on disk")
+            self.assertTrue(validate_git(str(git_dir)).valid)
+            declared = {oid: "sha256:" + hashlib.sha256(raw).hexdigest()}
+            for source in (str(git_dir), coerce_source(git_dir)):
+                report = verify_git_integrity(source, declared)
+                self.assertTrue(report.valid, report.issues)
+                self.assertIsNone(report.first_mismatch)
+                self.assertEqual(report.totals["objects_verified"], 1)
+                self.assertEqual(report.totals["declared_verified"], 1)
+                self.assertEqual(report.totals["refs_verified"], 1)
+                self.assertTrue(any("Tamper evidence" in note for note in report.notes))
+
+    def test_filesystem_tampered_object_reports_digest_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git_dir, oid, _ = _git_dir_with_object(Path(tmp), b"original")
+            tampered = b"blob 8\0tampered"  # wrong body, same declared object id
+            (git_dir / "objects" / oid[:2] / oid[2:]).write_bytes(zlib.compress(tampered))
+            report = verify_git_integrity(str(git_dir))
+            self.assertFalse(report.valid)
+            self.assertIn("digest_mismatch", _reasons(report))
+            self.assertEqual(report.first_mismatch["scope"], "object")
+            self.assertEqual(report.first_mismatch["expected"], oid)
+            self.assertEqual(
+                report.first_mismatch["actual"], hashlib.sha1(tampered).hexdigest()
+            )
+
+    def test_filesystem_corrupt_zlib_stream_reports_decode_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git_dir, oid, _ = _git_dir_with_object(Path(tmp), b"payload")
+            (git_dir / "objects" / oid[:2] / oid[2:]).write_bytes(b"\x78\x9cnot-zlib")
+            report = verify_git_integrity(str(git_dir))
+            self.assertFalse(report.valid)
+            self.assertIn("object_decode_failed", _reasons(report))
+            self.assertEqual(report.first_mismatch["scope"], "object")
+            self.assertEqual(report.first_mismatch["reason"], "object_decode_failed")
 
 
 if __name__ == "__main__":

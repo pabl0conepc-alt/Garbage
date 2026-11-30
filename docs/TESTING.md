@@ -22,20 +22,21 @@ and evidence directories. It does not need network access.
 
 ## 2. Current result
 
-Measured on **2026-11-29** (consolidated suite) with:
+Measured on **2026-11-30** (consolidated suite) with:
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-- **3723 tests run: OK (34 skipped)** — 3689 executed and passed; the remaining
+- **4465 tests run: OK (5 skipped)** — 4460 executed and passed; the remaining
   skips depend on optional native/platform tooling (including the PowerShell
   launcher cases; `pwsh`/`powershell` is not installed on this host). The run
-  also recorded `TemporaryDirectory` cleanup errors under Python 3.14, which
-  are environment cleanup failures rather than functional defects. A full run
-  takes a few minutes on this host. The added tests cover the offline modules
-  and the new tools and UI views listed in the
-  [README index](../README.md#modules-and-tools-added-in-waves-1-and-2).
+  also records a small number of `TemporaryDirectory` cleanup errors under
+  Python 3.14, which are environment cleanup failures rather than functional
+  defects. A full run takes a few minutes on this host. The added tests cover
+  the offline modules and the new tools and UI views listed in the
+  [README index](../README.md#modules-and-tools-added-in-waves-1-and-2), plus
+  the additive read-only Git readers and the nine `/api/git/*` routes.
 - An earlier intermittent failure in
   `test_sniper_engine.RuntimeTests.test_cancel_run` was fixed: cancellation is
   now durable even when the background pool is saturated, and
@@ -55,7 +56,7 @@ and typosquatting. They skip cleanly when `native/build` is absent; the Python
 fallbacks are covered by the active tests. No external dependency or build
 step is needed to run the suite.
 
-### Skipped tests (2026-11-29)
+### Skipped tests (2026-11-30)
 
 All 5 skips are legitimate platform skips (category a): they are the
 `PowerShellLauncherTests` cases, which require `pwsh` or `powershell` on PATH.

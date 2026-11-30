@@ -818,6 +818,179 @@ def _source_for(source: Any) -> GitSource | None:
     return coerce_source(source)
 
 
+@dataclass(slots=True)
+class _ResolutionContext:
+    """State shared by every pack visited while resolving one object.
+
+    A REF_DELTA base may live in a different pack.  The visited set and the
+    depth counter must therefore survive that hop: recreating them per pack
+    would let two packs reference each other forever until Python raises
+    ``RecursionError``.  Pack identity is part of an offset marker because the
+    same numeric offset can denote different objects in different packs.
+    """
+
+    visited: set[tuple[str, Any]]
+    max_depth: int
+    bound: int
+    source: GitSource | None
+    issues: list[str]
+    notes: list[str]
+    packs: dict[int, tuple[PackIndex, bytes]] = field(default_factory=dict)
+
+
+def _object_boundary(index: PackIndex, pack: bytes, position: int, cursor: int) -> int:
+    """Return the end of the current object's byte region.
+
+    A pack stores objects back to back, so the next indexed offset (or the
+    pack trailer when this is the last object) is the true boundary of the
+    zlib stream.  Inflating all remaining pack bytes would make the next
+    object look like trailing garbage inside the current one.
+    """
+
+    trailer = len(pack) - index.hash_size
+    following = sorted(offset for offset in index.by_offset if offset > position)
+    end = following[0] if following else trailer
+    return max(cursor, min(end, trailer))
+
+
+def _resolve_pack_object(
+    index: PackIndex,
+    pack: bytes,
+    position: int,
+    depth: int,
+    ctx: _ResolutionContext,
+) -> tuple[str, bytes, str | None, int]:
+    """Resolve one pack object, following deltas with the shared budget."""
+
+    marker = ("offset", id(pack), position)
+    if marker in ctx.visited:
+        raise _Malformed("delta_cycle", offset=position)
+    if position < _PACK_HEADER_SIZE or position >= len(pack) - index.hash_size:
+        raise _Malformed("pack_offset_out_of_range", offset=position)
+    ctx.visited.add(marker)
+    try:
+        type_id, declared_size, cursor = _read_pack_header(pack, position, ctx.bound)
+        kind = _PACK_TYPES.get(type_id)
+        if kind is None:
+            raise _Malformed("unknown_pack_object_type", type=type_id)
+
+        if kind in ("ofs_delta", "ref_delta"):
+            if depth >= ctx.max_depth:
+                raise _Malformed("delta_depth_exceeded", depth=depth, limit=ctx.max_depth)
+            if kind == "ofs_delta":
+                base_offset, cursor = _read_ofs_base(pack, cursor, position)
+                boundary = _object_boundary(index, pack, position, cursor)
+                delta, _used, trailing = _inflate_bounded(
+                    pack[cursor:boundary], ctx.bound, "pack_delta"
+                )
+                if trailing:
+                    ctx.notes.append(_issue("delta_trailing_compressed_data", offset=position))
+                base_kind, base_body, _ref, base_depth = _resolve_pack_object(
+                    index, pack, base_offset, depth + 1, ctx
+                )
+                result, _base_size, _result_size, delta_notes = _apply_delta(
+                    base_body, delta, ctx.bound
+                )
+                ctx.notes.extend(delta_notes)
+                ctx.notes.append(
+                    _issue("delta_resolved", kind="ofs_delta", depth=depth, base=base_offset)
+                )
+                return base_kind, result, f"offset:{base_offset}", base_depth
+
+            if cursor + index.hash_size > len(pack):
+                raise _Malformed("pack_truncated", at=cursor)
+            base_name = pack[cursor : cursor + index.hash_size].hex()
+            cursor += index.hash_size
+            boundary = _object_boundary(index, pack, position, cursor)
+            delta, _used, trailing = _inflate_bounded(
+                pack[cursor:boundary], ctx.bound, "pack_delta"
+            )
+            if trailing:
+                ctx.notes.append(_issue("delta_trailing_compressed_data", offset=position))
+            base_kind, base_body, _ref, base_depth = _resolve_pack_base(
+                base_name, depth + 1, index, pack, ctx
+            )
+            result, _base_size, _result_size, delta_notes = _apply_delta(
+                base_body, delta, ctx.bound
+            )
+            ctx.notes.extend(delta_notes)
+            ctx.notes.append(
+                _issue("delta_resolved", kind="ref_delta", depth=depth, base=base_name)
+            )
+            return base_kind, result, f"oid:{base_name}", base_depth
+
+        boundary = _object_boundary(index, pack, position, cursor)
+        body, _used, trailing = _inflate_bounded(pack[cursor:boundary], ctx.bound, "pack_object")
+        if trailing:
+            ctx.notes.append(_issue("object_trailing_compressed_data", offset=position))
+        if len(body) != declared_size:
+            ctx.issues.append(
+                _issue(
+                    "pack_size_mismatch",
+                    offset=position,
+                    declared=declared_size,
+                    actual=len(body),
+                )
+            )
+        return kind, body, None, depth
+    finally:
+        ctx.visited.remove(marker)
+
+
+def _resolve_pack_base(
+    base_name: str,
+    depth: int,
+    index: PackIndex,
+    pack: bytes,
+    ctx: _ResolutionContext,
+) -> tuple[str, bytes, str | None, int]:
+    """Resolve a REF_DELTA base, crossing pack boundaries with shared state."""
+
+    marker = ("oid", base_name)
+    if marker in ctx.visited:
+        raise _Malformed("delta_cycle", oid=base_name)
+    ctx.visited.add(marker)
+    try:
+        row = index.by_oid.get(base_name)
+        if row is not None:
+            return _resolve_pack_object(index, pack, row.offset, depth, ctx)
+
+        if ctx.source is not None:
+            loose = ctx.source.objects.get(base_name)
+            if loose is not None:
+                decoded = read_loose_object(
+                    base_name, loose, hash_size=index.hash_size, max_bytes=ctx.bound
+                )
+                if not decoded.valid or decoded.kind is None:
+                    raise _Malformed("base_loose_object_invalid", oid=base_name)
+                ctx.notes.append(_issue("delta_base_from_loose", oid=base_name))
+                return decoded.kind, decoded.body, f"loose:{base_name}", depth
+
+            for name, index_bytes, pack_bytes in _pack_pairs(ctx.source.packs):
+                if pack_bytes == pack:
+                    continue
+                identity = id(pack_bytes)
+                if identity in ctx.packs:
+                    other_index, other_pack = ctx.packs[identity]
+                else:
+                    other_index = read_pack_index(
+                        index_bytes, hash_size=index.hash_size, max_bytes=ctx.bound
+                    )
+                    ctx.packs[identity] = (other_index, pack_bytes)
+                    other_pack = pack_bytes
+                other_row = other_index.by_oid.get(base_name)
+                if other_row is None:
+                    continue
+                resolved = _resolve_pack_object(
+                    other_index, other_pack, other_row.offset, depth, ctx
+                )
+                ctx.notes.append(_issue("delta_base_from_pack", oid=base_name, pack=name))
+                return resolved
+        raise _Malformed("missing_delta_base", oid=base_name)
+    finally:
+        ctx.visited.remove(marker)
+
+
 def read_pack_entry(
     index: Any,
     pack_data: Any,
@@ -935,100 +1108,19 @@ def read_pack_entry(
     else:
         notes.append(_issue("pack_checksum_verified", algorithm=_HASH_NAMES[parsed.hash_size]))
 
-    chain: set[tuple[str, str]] = set()
-
-    def resolve_at(position: int, depth: int) -> tuple[str, bytes, str | None, int]:
-        marker = ("offset", str(position))
-        if marker in chain:
-            raise _Malformed("delta_cycle", offset=position)
-        if position < _PACK_HEADER_SIZE or position >= len(pack) - parsed.hash_size:
-            raise _Malformed("pack_offset_out_of_range", offset=position)
-        chain.add(marker)
-        try:
-            type_id, declared_size, cursor = _read_pack_header(pack, position, bound)
-            kind = _PACK_TYPES.get(type_id)
-            if kind is None:
-                raise _Malformed("unknown_pack_object_type", type=type_id)
-            if kind == "ofs_delta":
-                if depth >= depth_limit:
-                    raise _Malformed("delta_depth_exceeded", depth=depth, limit=depth_limit)
-                base_offset, cursor = _read_ofs_base(pack, cursor, position)
-                delta, _used, trailing = _inflate_bounded(pack[cursor:], bound, "pack_delta")
-                if trailing:
-                    notes.append(_issue("delta_trailing_compressed_data", offset=position))
-                base_kind, base_body, _ref, base_depth = resolve_at(base_offset, depth + 1)
-                result, _base_size, _result_size, delta_notes = _apply_delta(base_body, delta, bound)
-                notes.extend(delta_notes)
-                notes.append(_issue("delta_resolved", kind="ofs_delta", depth=depth, base=base_offset))
-                return base_kind, result, f"offset:{base_offset}", base_depth
-            if kind == "ref_delta":
-                if depth >= depth_limit:
-                    raise _Malformed("delta_depth_exceeded", depth=depth, limit=depth_limit)
-                if cursor + parsed.hash_size > len(pack):
-                    raise _Malformed("pack_truncated", at=cursor)
-                base_name = pack[cursor : cursor + parsed.hash_size].hex()
-                cursor += parsed.hash_size
-                delta, _used, trailing = _inflate_bounded(pack[cursor:], bound, "pack_delta")
-                if trailing:
-                    notes.append(_issue("delta_trailing_compressed_data", offset=position))
-                base_kind, base_body, _ref, base_depth = resolve_base(base_name, depth + 1)
-                result, _base_size, _result_size, delta_notes = _apply_delta(base_body, delta, bound)
-                notes.extend(delta_notes)
-                notes.append(_issue("delta_resolved", kind="ref_delta", depth=depth, base=base_name))
-                return base_kind, result, f"oid:{base_name}", base_depth
-            body, _used, trailing = _inflate_bounded(pack[cursor:], bound, "pack_object")
-            if trailing:
-                notes.append(_issue("object_trailing_compressed_data", offset=position))
-            if len(body) != declared_size:
-                issues.append(
-                    _issue(
-                        "pack_size_mismatch",
-                        offset=position,
-                        declared=declared_size,
-                        actual=len(body),
-                    )
-                )
-            return kind, body, None, depth
-        finally:
-            chain.remove(marker)
-
-    def resolve_base(base_name: str, depth: int) -> tuple[str, bytes, str | None, int]:
-        base_marker = ("oid", base_name)
-        if base_marker in chain:
-            raise _Malformed("delta_cycle", oid=base_name)
-        row = parsed.by_oid.get(base_name)
-        if row is not None:
-            return resolve_at(row.offset, depth)
-        if src is not None:
-            loose = src.objects.get(base_name)
-            if loose is not None:
-                decoded = read_loose_object(base_name, loose, hash_size=parsed.hash_size, max_bytes=bound)
-                if not decoded.valid or decoded.kind is None or decoded.body is None:
-                    raise _Malformed("base_loose_object_invalid", oid=base_name)
-                notes.append(_issue("delta_base_from_loose", oid=base_name))
-                return decoded.kind, decoded.body, f"loose:{base_name}", depth
-            for _name, index_bytes, pack_bytes in _pack_pairs(src.packs):
-                other = read_pack_index(index_bytes, hash_size=parsed.hash_size, max_bytes=bound)
-                if not other.valid or base_name not in other.by_oid:
-                    continue
-                if pack_bytes == pack:
-                    continue
-                resolved = read_pack_entry(
-                    other,
-                    pack_bytes,
-                    oid=base_name,
-                    source=src,
-                    max_depth=depth_limit,
-                    max_bytes=bound,
-                )
-                if not resolved.valid or resolved.kind is None:
-                    raise _Malformed("base_packed_object_invalid", oid=base_name)
-                notes.append(_issue("delta_base_from_pack", oid=base_name))
-                return resolved.kind, resolved.body, f"pack:{base_name}", resolved.depth
-        raise _Malformed("missing_delta_base", oid=base_name)
+    ctx = _ResolutionContext(
+        visited=set(),
+        max_depth=depth_limit,
+        bound=bound,
+        source=src,
+        issues=issues,
+        notes=notes,
+    )
 
     try:
-        kind, body, base_ref, used_depth = resolve_at(requested_offset, 0)
+        kind, body, base_ref, used_depth = _resolve_pack_object(
+            parsed, pack, requested_offset, 0, ctx
+        )
     except _Malformed as exc:
         fields = dict(exc.fields)
         fields.pop("offset", None)

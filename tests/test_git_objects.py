@@ -538,6 +538,108 @@ class PackEntryTests(unittest.TestCase):
         short = read_pack_entry(index, b"PACK", oid=delta_oid.hex())
         self.assertTrue(any(code.startswith("PACK_TRUNCATED") for code in short.issues))
 
+    def test_multi_object_pack_has_no_spurious_trailing_data_notes(self):
+        # Each object is stored back-to-back; the next object's header is not
+        # trailing bytes of the current object's zlib stream (D07/B7).
+        bodies = [b"first", b"second object", b"third payload"]
+        records = [
+            (_pack_object_header(3, len(body)), zlib.compress(body)) for body in bodies
+        ]
+        pack, offsets = _build_pack(records)
+        oids = [bytes.fromhex(object_id("blob", body)) for body in bodies]
+        order = sorted(range(len(oids)), key=lambda i: oids[i])
+        index = _index_for([oids[i] for i in order], [offsets[i] for i in order])
+        entries = read_pack_entries(index, pack)
+        self.assertTrue(all(entry.valid for entry in entries), [e.issues for e in entries])
+        self.assertEqual([entry.body for entry in entries], [bodies[i] for i in order])
+        for entry in entries:
+            with self.subTest(offset=entry.offset):
+                self.assertFalse(
+                    any("TRAILING_COMPRESSED_DATA" in note for note in entry.notes),
+                    entry.notes,
+                )
+
+    def test_cross_pack_ref_delta_cycle_is_reported(self):
+        # Two packs referencing each other must fail closed through the
+        # shared visited set, never through RecursionError (D05/B1).
+        oid_a = "a" * 40
+        oid_b = "b" * 40
+        delta = _delta_insert(0, b"x")
+        header_a = _pack_object_header(7, len(delta)) + bytes.fromhex(oid_b)
+        header_b = _pack_object_header(7, len(delta)) + bytes.fromhex(oid_a)
+        pack_a, offsets_a = _build_pack([(header_a, zlib.compress(delta))])
+        pack_b, offsets_b = _build_pack([(header_b, zlib.compress(delta))])
+        index_a = _index_for([bytes.fromhex(oid_a)], offsets_a)
+        index_b = _index_for([bytes.fromhex(oid_b)], offsets_b)
+        source = _source(
+            {},
+            {"a.idx": index_a, "a.pack": pack_a, "b.idx": index_b, "b.pack": pack_b},
+        )
+        entry = read_pack_entry(index_a, pack_a, oid=oid_a, source=source)
+        self.assertFalse(entry.valid)
+        self.assertTrue(
+            any(code.startswith("DELTA_CYCLE") for code in entry.issues), entry.issues
+        )
+
+    def test_cross_pack_delta_depth_budget_is_shared(self):
+        count = 6
+        oids = [f"{index + 1:040x}" for index in range(count)]
+        packs: dict[str, bytes] = {}
+        first_index = None
+        first_pack = None
+        for group, (start, end) in enumerate(((0, 1), (2, 3), (4, 5))):
+            records: list[tuple[bytes, bytes]] = []
+            for index in range(start, end + 1):
+                if index == count - 1:
+                    header = _pack_object_header(3, len(b"terminal"))
+                    compressed = zlib.compress(b"terminal")
+                else:
+                    delta = _delta_insert(0, b"x")
+                    header = _pack_object_header(7, len(delta)) + bytes.fromhex(oids[index + 1])
+                    compressed = zlib.compress(delta)
+                records.append((header, compressed))
+            pack, offsets = _build_pack(records)
+            index_bytes = _index_for(
+                [bytes.fromhex(oids[i]) for i in range(start, end + 1)], offsets
+            )
+            packs[f"pack{group}.idx"] = index_bytes
+            packs[f"pack{group}.pack"] = pack
+            if group == 0:
+                first_index, first_pack = index_bytes, pack
+        source = _source({}, packs)
+        entry = read_pack_entry(
+            first_index, first_pack, oid=oids[0], source=source, max_depth=2
+        )
+        self.assertFalse(entry.valid)
+        self.assertTrue(
+            any(code.startswith("DELTA_DEPTH_EXCEEDED") for code in entry.issues),
+            entry.issues,
+        )
+
+    def test_cross_pack_ref_delta_base_still_resolves(self):
+        base = b"cross-pack-base"
+        result = b"resolved-across-packs"
+        base_oid = bytes.fromhex(object_id("blob", base))
+        delta = _delta_insert(len(base), result)
+        delta_oid = bytes.fromhex(object_id("blob", result))
+        base_pack, base_offsets = _build_pack(
+            [(_pack_object_header(3, len(base)), zlib.compress(base))]
+        )
+        delta_pack, delta_offsets = _build_pack(
+            [(_pack_object_header(7, len(delta)) + base_oid, zlib.compress(delta))]
+        )
+        index_b = _index_for([base_oid], base_offsets)
+        index_a = _index_for([delta_oid], delta_offsets)
+        source = _source(
+            {},
+            {"a.idx": index_a, "a.pack": delta_pack, "b.idx": index_b, "b.pack": base_pack},
+        )
+        entry = read_pack_entry(index_a, delta_pack, oid=delta_oid.hex(), source=source)
+        self.assertTrue(entry.valid, entry.issues)
+        self.assertEqual(entry.body, result)
+        self.assertTrue(entry.hash_verified)
+        self.assertTrue(any("DELTA_BASE_FROM_PACK" in note for note in entry.notes))
+
     def test_read_pack_entries_iterates_index(self):
         bodies = [b"alpha", b"beta"]
         records = [

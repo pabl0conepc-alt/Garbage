@@ -45,6 +45,9 @@ MAX_TAG_DEPTH = 8
 MAX_TAG_HEADER_LINES = 64
 MAX_TAG_HEADER_BYTES = 16384
 MAX_DETAIL_CHARS = 240
+# First inflation step: enough to read a loose-object header without
+# committing to the full output budget (a declared-size pre-check).
+_TAG_HEADER_PREFIX = 4096
 
 _HEX40 = re.compile(r"\A[0-9a-fA-F]{40}\Z")
 _HEX64 = re.compile(r"\A[0-9a-fA-F]{64}\Z")
@@ -67,6 +70,7 @@ CODE_TAG_MALFORMED = "TAG_MALFORMED"
 CODE_TAG_CYCLE = "TAG_CYCLE"
 CODE_TAG_DEPTH = "TAG_DEPTH"
 CODE_TAG_DANGLING = "TAG_DANGLING"
+CODE_TAG_INFLATE_LIMIT = "TAG_INFLATE_LIMIT"
 NOTE_HEAD_ABSENT = "HEAD_ABSENT"
 NOTE_OBJECTS_UNAVAILABLE = "OBJECTS_UNAVAILABLE"
 NOTE_TAG_MISMATCH = "TAG_PEEL_MISMATCH"
@@ -296,10 +300,12 @@ def _parse_packed_refs(data: object) -> tuple[list[PackedRef], list[str]]:
             parse_issues.append(
                 _issue(CODE_MALFORMED, None, f"expected oid and name on line {number}", "packed")
             )
+            previous = None
             continue
         oid_text, name = parts
         if not _valid_name(name):
             parse_issues.append(_issue(CODE_INVALID_NAME, name, "invalid ref name", "packed"))
+            previous = None
             continue
         normalised = _normalise_oid(oid_text)
         if normalised is None:
@@ -309,32 +315,134 @@ def _parse_packed_refs(data: object) -> tuple[list[PackedRef], list[str]]:
             value = RefValue("malformed", detail="bad object id")
         else:
             value = RefValue("direct", oid=normalised)
-        previous = PackedRef(name, value, line=number)
-        entries.append(previous)
+        entry = PackedRef(name, value, line=number)
+        entries.append(entry)
+        # Only a valid ref line may own the following ^ peel line; skipped
+        # lines must not leave a stale `previous` pointing at an earlier ref.
+        previous = entry if normalised is not None else None
     return entries, parse_issues
 
 
+class _InflateOverflow(ValueError):
+    """A zlib stream would produce more than the shared byte ceiling."""
+
+    def __init__(self, size: int, limit: int) -> None:
+        super().__init__(f"inflated size {size} exceeds limit {limit}")
+        self.size = size
+        self.limit = limit
+
+
+def _declared_size(header: bytes) -> int | None:
+    """Read the declared body size from a loose-object header."""
+
+    parts = header.split(b" ")
+    if len(parts) != 2 or not parts[1].isdigit():
+        return None
+    return int(parts[1])
+
+
+def _inflate_object(raw: bytes) -> bytes | None:
+    """Inflate a zlib stream with a hard ``MAX_BYTES`` output ceiling.
+
+    The first small step exposes the loose-object header, so an oversized
+    declared size is rejected before the body is inflated.  ``max_length`` is
+    always bounded by the remaining budget, so a decompression bomb can never
+    allocate more than ``MAX_BYTES + 1`` bytes.  ``None`` means a corrupt or
+    truncated stream; ``_InflateOverflow`` means the ceiling was exceeded.
+    """
+
+    decoder = zlib.decompressobj()
+    pieces: list[bytes] = []
+    total = 0
+    pending = raw
+    hard_cap = MAX_BYTES
+    # A loose object declares its body size; the soft cap catches a mismatch
+    # as malformed, while the hard cap catches a genuine decompression bomb.
+    soft_cap = hard_cap
+    header_checked = False
+
+    while True:
+        active_cap = soft_cap
+        budget = active_cap - total
+        if budget <= 0:
+            if active_cap >= hard_cap:
+                raise _InflateOverflow(total, hard_cap)
+            return None  # declared size disagrees with the stream
+        step = (min(budget, _TAG_HEADER_PREFIX) if not header_checked else budget) + 1
+        try:
+            chunk = decoder.decompress(pending, step)
+        except zlib.error:
+            return None
+        total += len(chunk)
+        if total > hard_cap:
+            raise _InflateOverflow(total, hard_cap)
+        if total > soft_cap:
+            return None
+        pieces.append(chunk)
+
+        if not header_checked:
+            joined = b"".join(pieces)
+            split = joined.find(b"\x00")
+            if split >= 0:
+                declared = _declared_size(joined[:split])
+                if declared is not None and declared > hard_cap:
+                    raise _InflateOverflow(declared, hard_cap)
+                if declared is not None:
+                    soft_cap = split + 1 + declared
+                    if total > soft_cap:
+                        return None
+                header_checked = True
+            elif total > _TAG_HEADER_PREFIX:
+                # A valid loose object always has a header; past this point
+                # treat the payload as a headerless body, still under the cap.
+                header_checked = True
+
+        if decoder.eof:
+            break
+        following = decoder.unconsumed_tail
+        if not following or following == pending:
+            return None
+        pending = following
+
+    try:
+        rest = decoder.flush()
+    except zlib.error:
+        return None
+    if rest:
+        total += len(rest)
+        if total > hard_cap:
+            raise _InflateOverflow(total, hard_cap)
+        if total > soft_cap:
+            return None
+        pieces.append(rest)
+    return b"".join(pieces)
+
+
 def _object_body(raw: bytes) -> tuple[str, bytes] | None:
-    """Return ``(type, body)`` for a loose object, decompressing if needed.
+    """Return ``(type, body)`` for a loose object, inflating it safely.
 
     ``git_model`` may hand us the on-disk (zlib) bytes or an already inflated
-    object; both are accepted.  Input bytes are only read.
+    object; both are accepted.  Input bytes are only read, never written.
+    Oversized declared sizes and oversized inflated streams raise
+    :class:`_InflateOverflow` so the caller can emit a stable issue code.
     """
 
     data = raw
     if data[:2] in (b"\x78\x01", b"\x78\x9c", b"\x78\xda"):
-        try:
-            data = zlib.decompress(data)
-        except zlib.error:
+        inflated = _inflate_object(data)
+        if inflated is None:
             return None
+        data = inflated
     split = data.find(b"\x00")
     if split < 0:
         return "", data
     header = data[:split]
-    parts = header.split(b" ")
-    if len(parts) != 2 or not parts[1].isdigit():
+    declared = _declared_size(header)
+    if declared is None:
         return None
-    return parts[0].decode("ascii", "replace"), data[split + 1 :]
+    if declared > MAX_BYTES:
+        raise _InflateOverflow(declared, MAX_BYTES)
+    return header.split(b" ", 1)[0].decode("ascii", "replace"), data[split + 1 :]
 
 
 def _tag_target(body: bytes) -> str | None:
@@ -368,20 +476,37 @@ def _peel_tag(
     current = oid
     seen = {oid}
     chain: list[str] = []
-    for _ in range(MAX_TAG_DEPTH):
+    # One extra iteration is needed to *inspect* the object after the last
+    # allowed hop: exactly MAX_TAG_DEPTH tag objects must peel successfully,
+    # and only a further tag object triggers TAG_DEPTH.
+    for hop in range(MAX_TAG_DEPTH + 1):
         raw = objects.get(current)
         if raw is None:
             return current, tuple(chain)
         if not isinstance(raw, (bytes, bytearray, memoryview)):
             issues.append(_issue(CODE_TAG_MALFORMED, name, "tag object is not bytes", "object"))
             return None, tuple(chain)
-        parsed = _object_body(bytes(raw))
+        try:
+            parsed = _object_body(bytes(raw))
+        except _InflateOverflow as exc:
+            issues.append(
+                _issue(
+                    CODE_TAG_INFLATE_LIMIT,
+                    name,
+                    f"inflated size {exc.size} exceeds limit {exc.limit}",
+                    "object",
+                )
+            )
+            return None, tuple(chain)
         if parsed is None:
             issues.append(_issue(CODE_TAG_MALFORMED, name, "unreadable object header", "object"))
             return None, tuple(chain)
         kind, body = parsed
         if kind != "tag":
             return current, tuple(chain)
+        if hop >= MAX_TAG_DEPTH:
+            issues.append(_issue(CODE_TAG_DEPTH, name, "tag chain exceeds bound", "object"))
+            return None, tuple(chain)
         target = _tag_target(body)
         if target is None:
             issues.append(_issue(CODE_TAG_MALFORMED, name, "tag has no object header", "object"))
@@ -653,6 +778,7 @@ __all__ = [
     "CODE_TAG_CYCLE",
     "CODE_TAG_DANGLING",
     "CODE_TAG_DEPTH",
+    "CODE_TAG_INFLATE_LIMIT",
     "CODE_TAG_MALFORMED",
     "NOTE_HEAD_ABSENT",
     "NOTE_OBJECTS_UNAVAILABLE",

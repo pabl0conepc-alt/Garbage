@@ -197,6 +197,29 @@ class GitApiTests(unittest.TestCase):
         self.assertEqual(status, 413)
         self.assertEqual(result["code"], "PAYLOAD_TOO_LARGE")
 
+    def test_oversized_source_uses_standard_413_on_every_route(self):
+        # 20,001 one-byte objects stay well below the 1 MiB body cap but
+        # exceed the shared Git object ceiling (20,000). Every verb must fail
+        # closed with the same code as an ordinary oversized body.
+        source = {"objects": {str(i): "YQ==" for i in range(20001)}, "refs": {}}
+        small = compact_source()
+        payloads = {
+            "/api/git/inventory": {"source": source},
+            "/api/git/validate": {"source": source},
+            "/api/git/compare": {"before": source, "after": small},
+            "/api/git/integrity": {"source": source},
+            "/api/git/explain": {"source": source},
+            "/api/git/export": {"source": source},
+            "/api/git/report": {"source": source},
+            "/api/git/index": {"source": source},
+            "/api/git/track": {"snapshots": [small, source]},
+        }
+        for path, payload in payloads.items():
+            with self.subTest(path=path):
+                status, result = self.post(path, payload)
+                self.assertEqual((status, result["code"]), (413, "PAYLOAD_TOO_LARGE"))
+                self.assertIn("objects limit exceeded", result["error"])
+
     # -- individual verbs ----------------------------------------------------
 
     def test_inventory_route_and_optional_classification(self):

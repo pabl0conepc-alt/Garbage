@@ -37,35 +37,35 @@ ETAPA 002/P11.
 
 | Verb | Function | Test |
 | --- | --- | --- |
-| acompanhar | `git_reporting.py:873` `track_git()` | `tests/test_git_reporting.py:226` `test_detects_added_removed_and_changed` |
+| acompanhar | `git_reporting.py:873` `track_git()` | `tests/test_git_reporting.py:230` `test_detects_added_removed_and_changed` |
 | classificar | `git_inventory.py:758` `classify_git()` | `tests/test_git_inventory.py:240` `test_classify_accepts_an_inventory_report` |
 | comparar | `git_compare.py:430` `compare_git_sources()` | `tests/test_git_compare.py:105` `test_reports_added_removed_and_changed_objects` |
 | correlacionar | `git_compare.py:630` `correlate_git_records()` | `tests/test_git_compare.py:280` `test_links_refs_to_objects_and_commits_with_provenance` |
 | detectar alterações | `git_compare.py:517` `detect_git_changes()` | `tests/test_git_compare.py:222` `test_flat_before_after_verdicts_with_reasons` |
-| explicar | `git_reporting.py:332` `explain_git()` | `tests/test_git_reporting.py:31` `test_statements_carry_reason_codes_and_provenance` |
-| exportar | `git_reporting.py:554` `export_git()` | `tests/test_git_reporting.py:98` `test_all_formats_supported` |
-| gerar relatório | `git_reporting.py:699` `git_report_sections()` | `tests/test_git_reporting.py:177` `test_sections_are_validated_and_ordered` |
+| explicar | `git_reporting.py:332` `explain_git()` | `tests/test_git_reporting.py:35` `test_statements_carry_reason_codes_and_provenance` |
+| exportar | `git_reporting.py:554` `export_git()` | `tests/test_git_reporting.py:102` `test_all_formats_supported` |
+| gerar relatório | `git_reporting.py:699` `git_report_sections()` | `tests/test_git_reporting.py:181` `test_sections_are_validated_and_ordered` |
 | indexar | `git_inventory.py:840` `index_git()`, `:921` `query_git_index()` | `tests/test_git_inventory.py:256` `test_index_is_serializable_and_queryable` |
 | inventariar | `git_inventory.py:518` `inventory_git()` | `tests/test_git_inventory.py:73` `test_catalog_is_stable_deduplicated_and_sorted`, `:90` `test_per_field_provenance_present` |
-| validar | `git_integrity.py:478` `validate_git()` | `tests/test_git_integrity.py:148` `test_accepts_well_formed_source` |
-| verificar integridade | `git_integrity.py:505` `verify_git_integrity()` | `tests/test_git_integrity.py:273` `test_matching_object_ids_and_declared_hashes` |
+| validar | `git_integrity.py:478` `validate_git()` | `tests/test_git_integrity.py:164` `test_accepts_well_formed_source` |
+| verificar integridade | `git_integrity.py:505` `verify_git_integrity()` | `tests/test_git_integrity.py:331` `test_matching_object_ids_and_declared_hashes` |
 
 ### Integridade Git — objects, refs and packs
 
 | Verb | Function | Test |
 | --- | --- | --- |
-| acompanhar | `git_reporting.py:873` `track_git()` | `tests/test_git_reporting.py:269` `test_issue_changes_are_tracked` |
+| acompanhar | `git_reporting.py:873` `track_git()` | `tests/test_git_reporting.py:273` `test_issue_changes_are_tracked` |
 | classificar | `git_inventory.py:758` `classify_git()` | `tests/test_git_inventory.py:210` `test_categories_and_reason_codes_are_deterministic` |
 | comparar | `git_compare.py:430` `compare_git_sources()` | `tests/test_git_compare.py:138` `test_compares_packs_by_stable_key` |
 | correlacionar | `git_compare.py:630` `correlate_git_records()` | `tests/test_git_compare.py:314` `test_links_commit_to_tree_and_parents` |
 | detectar alterações | `git_compare.py:517` `detect_git_changes()` | `tests/test_git_compare.py:251` `test_verdict_totals_use_full_data_even_when_output_is_capped` |
-| explicar | `git_reporting.py:332` `explain_git()` | `tests/test_git_reporting.py:61` `test_malformed_entries_become_issues_with_reason_codes` |
-| exportar | `git_reporting.py:554` `export_git()` | `tests/test_git_reporting.py:141` `test_people_fields_omitted` |
-| gerar relatório | `git_reporting.py:699` `git_report_sections()` | `tests/test_git_reporting.py:191` `test_method_statement_is_generated_from_supplied_data` |
+| explicar | `git_reporting.py:332` `explain_git()` | `tests/test_git_reporting.py:65` `test_malformed_entries_become_issues_with_reason_codes` |
+| exportar | `git_reporting.py:554` `export_git()` | `tests/test_git_reporting.py:145` `test_people_fields_omitted` |
+| gerar relatório | `git_reporting.py:699` `git_report_sections()` | `tests/test_git_reporting.py:195` `test_method_statement_is_generated_from_supplied_data` |
 | indexar | `git_inventory.py:840` `index_git()`, `:921` `query_git_index()` | `tests/test_git_inventory.py:282` `test_index_links_objects_to_ref_targets` |
 | inventariar | `git_inventory.py:518` `inventory_git()` | `tests/test_git_inventory.py:141` `test_pack_index_objects_are_linked_to_loose_objects` |
-| validar | `git_integrity.py:478` `validate_git()` | `tests/test_git_integrity.py:170` `test_reports_per_record_schema_errors_with_stable_codes` |
-| verificar integridade | `git_integrity.py:505` `verify_git_integrity()` | `tests/test_git_integrity.py:289` `test_tampered_object_reports_first_mismatch` |
+| validar | `git_integrity.py:478` `validate_git()` | `tests/test_git_integrity.py:186` `test_reports_per_record_schema_errors_with_stable_codes` |
+| verificar integridade | `git_integrity.py:505` `verify_git_integrity()` | `tests/test_git_integrity.py:347` `test_tampered_object_reports_first_mismatch` |
 
 The two families share the same verb functions because the verbs are defined
 once over the shared snapshot shape; the tests above are distinct and cover

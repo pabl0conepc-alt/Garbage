@@ -1286,6 +1286,54 @@ def timeout_policy_report(
 # G-1180: parser isolation without subprocesses
 # ---------------------------------------------------------------------------
 
+# Historical runner source, retained only as a static contract record: it
+# documents that the disabled runner blocked every network entry point. It is
+# never compiled, imported or executed; isolated_parse() refuses all execution
+# on every path (R02-N5 / I2).
+_RUNNER_SOURCE = r'''
+import base64
+import json
+import os
+import sys
+
+_fd = os.dup(1)
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+try:
+    import socket
+
+    def _blocked(*args, **kwargs):
+        raise PermissionError("network disabled in isolated parser")
+
+    socket.socket = _blocked
+    socket.create_connection = _blocked
+except Exception:
+    pass
+
+module_path = sys.argv[1]
+function_name = sys.argv[2]
+limit = int(sys.argv[3])
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(module_path)))
+    name = os.path.splitext(os.path.basename(module_path))[0]
+    module = __import__(name)
+    function = getattr(module, function_name)
+    payload = base64.b64decode(sys.stdin.buffer.read().strip() or b"")
+    result = function(payload)
+    text = json.dumps({"ok": True, "result": result}, ensure_ascii=False, default=str)
+except BaseException as exc:
+    text = json.dumps(
+        {"ok": False, "error": type(exc).__name__ + ": " + str(exc)[:200]},
+        ensure_ascii=False,
+    )
+raw = text.encode("utf-8", "replace")
+if len(raw) > limit:
+    raw = b'{"ok": false, "error": "output limit exceeded"}'
+os.write(_fd, raw)
+os.close(_fd)
+'''
+
+
 def isolated_parse(
     module_path: str | os.PathLike[str],
     function: str,

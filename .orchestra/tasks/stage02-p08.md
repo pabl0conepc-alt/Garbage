@@ -24,10 +24,10 @@ context_repos: []
 context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/MASTER_ROADMAP.md"]
 
 ## Acceptance Criteria
-- [ ] routes inventory, validate, compare, integrity, explain, export, report, index and track are read-only and reject unknown fields
-- [ ] disabled module yields the existing ModuleDisabledError path; existing body caps respected
-- [ ] _STATIC_FILES contains views-git.js; schema version remains 20 and no migration is added
-- [ ] python3 -m unittest tests.test_git_api -v passes
+- [x] routes inventory, validate, compare, integrity, explain, export, report, index and track are read-only and reject unknown fields
+- [x] disabled module yields the existing ModuleDisabledError path; existing body caps respected
+- [x] _STATIC_FILES contains views-git.js; schema version remains 20 and no migration is added
+- [x] python3 -m unittest tests.test_git_api -v passes
 
 ## Result
 summary: P08 read-only Git API, 14 tests passing after integration fixes

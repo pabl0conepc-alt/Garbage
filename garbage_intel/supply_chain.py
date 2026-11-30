@@ -2368,7 +2368,6 @@ class SbomDependency(_Record__w3_14b):
     source: str
     raw_spec: str
     extra: dict[str, Any] = field(default_factory=dict)
-Dependency = SbomDependency  # compat alias for the pre-disambiguation public name
 
 def _dep(name: Any, version: Any, ecosystem: str, scope: str, source: str,
          spec: Any, **extra: Any) -> SbomDependency:
@@ -3740,7 +3739,6 @@ __all__ = ["SbomDependencyNode", "DependencyNode",
     'ManifestFile',
     'ManifestImport',
     'import_dependency_manifests',
-    'Dependency',
     'DependencyChange',
     'LockfileDiff',
     'diff_lockfiles',
