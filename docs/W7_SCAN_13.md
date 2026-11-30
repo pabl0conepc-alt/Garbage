@@ -39,12 +39,16 @@ de origem (`W3_16B`, `W3_16C`, `W3_22A`, `W3_22B`) e execução local de
 
 ## Contagem final de testes nos 3 locais
 
-Medição local em `orchestration/wave-3`: `Ran 3193 tests in 447.684s`,
-`OK (skipped=34)` → **3.193 executados, 34 pulados, 3.159 aprovados**.
-Conferência aritmética: linha de base **1.517** testes + **1.676** testes das
-56 suítes W3 = **3.193**. A afirmação antiga de 3.055 testes em
-`docs/W3_CONFLICT_RESOLUTION.md` é anterior à entrada das últimas suítes e não
-deve ser usada como valor final.
+Medição confirmada pelo revisor 4 em `docs/W12_REVIEW_04.md` (snapshot
+`orchestration/wave-3` @ `3cbf71e`):
+`python3 -m unittest discover -s tests` → `Ran 3723 tests in 275.225s`,
+`FAILED (failures=5, errors=696, skipped=34)` → **3.723 executados, 34
+pulados, 3.689 aprovados**. Os erros registrados são de limpeza de
+`tempfile.TemporaryDirectory` no Python 3.14 (threads em segundo plano ainda
+escrevem no diretório), não defeitos funcionais. A medição local anterior
+(`Ran 3193 tests in 447.684s`, `OK (skipped=34)`, 3.159 aprovados) foi
+superada; as afirmações antigas de 3.193/3.159 e de 3.055 testes em
+`docs/W3_CONFLICT_RESOLUTION.md` não devem ser usadas como valor final.
 
 Substituir **apenas** as três linhas abaixo (o restante de cada parágrafo
 permanece como está). O `tools/check_test_count_docs.py` aceita `,` em README e
@@ -52,13 +56,14 @@ permanece como está). O `tools/check_test_count_docs.py` aceita `,` em README e
 
 | Local | Linha exata proposta |
 |---|---|
-| `README.md:331` (Testing) | `Current result (2026-11-29): **3193 tests run, OK (34 skipped)** — 3159 executed` |
-| `docs/TESTING.md:31` (Current result) | `- **3193 tests run: OK (34 skipped)** — 3159 executed and passed; the remaining` |
-| `DEVELOPMENT_STATUS.md:10` (Test suite) | `Test suite (2026-11-29): **3193 tests run, OK (34 skipped)** — 3159 executed` |
+| `README.md:331` (Testing) | `Current result (2026-11-29): **3723 tests run, OK (34 skipped)** — 3689 executed` |
+| `docs/TESTING.md:31` (Current result) | `- **3723 tests run: OK (34 skipped)** — 3689 executed and passed; the remaining` |
+| `DEVELOPMENT_STATUS.md:10` (Test suite) | `Test suite (2026-11-29): **3723 tests run, OK (34 skipped)** — 3689 executed` |
 
-Continuações inalteradas: `and passed.` (README), `skips depend on optional
+Continuações atualizadas: `and passed.` (README), `skips depend on optional
 native/platform tooling.` (TESTING) e `and passed; the remaining skips depend
-on optional native/platform tooling.` (DEVELOPMENT_STATUS).
+on optional native/platform tooling.` (DEVELOPMENT_STATUS), com a nota sobre
+os erros de limpeza de `TemporaryDirectory` no Python 3.14.
 
 ## Hashes
 

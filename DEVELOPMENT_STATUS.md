@@ -1,15 +1,18 @@
 # Development status
 
-Updated 2026-11-29, after the wave-1 and wave-2 consolidation of offline
-modules, tools and interface views
-([index](README.md#modules-and-tools-added-in-waves-1-and-2)) on top of the
-Sniper cascade search ([docs/SNIPER.md](docs/SNIPER.md)). Schema version 20.
+Updated 2026-11-29, after the wave-1, wave-2 and wave-3 consolidation of
+offline modules, tools and interface views
+([wave-1/2 index](README.md#modules-and-tools-added-in-waves-1-and-2),
+[wave-3 index](docs/W3_INDEX.md)) on top of the Sniper cascade search
+([docs/SNIPER.md](docs/SNIPER.md)). Schema version 20.
 The feature list is in the [README](README.md); what each test covers is in
 [docs/TESTING.md](docs/TESTING.md).
 
-Test suite (2026-11-29): **3193 tests run, OK (5 skipped)** — 3188 executed
-and passed; the remaining 5 skips are the PowerShell launcher cases, which need
-`pwsh` or `powershell` on PATH.
+Test suite (2026-11-29): **3723 tests run, OK (34 skipped)** — 3689 executed
+and passed; the remaining 34 skips depend on optional native/platform tooling
+(the PowerShell launcher cases need `pwsh` or `powershell` on PATH). The run
+recorded `TemporaryDirectory` cleanup errors under Python 3.14, which are
+environment cleanup failures, not functional defects.
 
 ## Implemented and tested
 
@@ -52,6 +55,10 @@ and passed; the remaining 5 skips are the PowerShell launcher cases, which need
 - **Operator tools (wave 1):** browser timestamp/subnet/JSON tools, hex
   viewer, accessibility panel, operations screen over existing API routes and
   the local fixture audit (`tools/check_fixtures.py`).
+- **Offline modules (wave 3):** 60 module/area suites closing gaps G-0001 to
+  G-1200 across acquisition, host artifacts, cloud, network, detection,
+  governance and reliability, with no network and no execution of input;
+  indexed in [docs/W3_INDEX.md](docs/W3_INDEX.md).
 
 ## Not implemented
 

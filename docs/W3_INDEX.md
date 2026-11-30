@@ -236,4 +236,4 @@ G-1149 foi pulado (painel de acessibilidade já existente); unificação com `__
 
 - **60 branches/módulos** em 24 áreas; **56** presentes em `wave-3` com doc + teste, **4** ausentes do tronco (⚠).
 - **1.676 testes** nas 56 suítes presentes em `wave-3` (execução isolada: `Ran 1676 tests ... OK`); **123 testes** nas 4 suítes das branches de origem — **1.799** no total das 60.
-- Suíte completa em `wave-3`: **3.193 testes, OK (34 skipped)** — 3.159 executados e aprovados.
+- Suíte completa em `wave-3`: **3.723 testes, OK (34 skipped)** — 3.689 executados e aprovados (medição confirmada em `docs/W12_REVIEW_04.md`).

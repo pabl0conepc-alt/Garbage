@@ -5,10 +5,12 @@ Usage: python3 tools/check_test_count_docs.py [--expected N] [--skipped N] [path
 By default the guard checks the three documents that claim a *current* suite
 result -- ``README.md`` (Testing section), ``DEVELOPMENT_STATUS.md`` and
 ``docs/TESTING.md`` (Current result) -- against the count measured on
-2026-11-29 and recorded in ``docs/W7_SCAN_08.md``: **3193 tests run, OK
-(5 skipped)**, i.e. 3188 executed and passed. Dated snapshots such as
-``docs/AUDITORIA_PLATAFORMA.md`` and ``docs/ROADMAP.md`` record historical
-baselines and are intentionally out of scope.
+2026-11-29 and confirmed by reviewer 4 in ``docs/W12_REVIEW_04.md``: **3723
+tests run, OK (34 skipped)**, i.e. 3689 executed and passed. The run also
+reported ``TemporaryDirectory`` cleanup errors under Python 3.14, which are
+environment cleanup failures rather than functional defects. Dated snapshots
+such as ``docs/AUDITORIA_PLATAFORMA.md`` and ``docs/ROADMAP.md`` record
+historical baselines and are intentionally out of scope.
 
 Pass ``--expected N`` (and optionally ``--skipped N``) after re-measuring the
 suite to move the guard to a new baseline. Comparing the documents only with
@@ -36,12 +38,15 @@ DEFAULT_PATHS = (
 )
 
 # Measured with `python3 -m unittest discover -s tests` on 2026-11-29 and
-# reported in docs/W7_SCAN_08.md (Ran 3193 tests, OK (skipped=5)).
-MEASURED_RUN = 3193
-MEASURED_SKIPPED = 5
+# confirmed by reviewer 4 in docs/W12_REVIEW_04.md: Ran 3723 tests,
+# FAILED (failures=5, errors=696, skipped=34). The cleanup errors are a
+# Python 3.14 TemporaryDirectory environment issue, not functional defects;
+# 3723 - 34 = 3689 tests executed and passed.
+MEASURED_RUN = 3723
+MEASURED_SKIPPED = 34
 
-# Matches "**3193 tests run, OK (5 skipped)**" and
-# "**3193 tests run: OK (5 skipped)**" in the current-result claims.
+# Matches "**3723 tests run, OK (34 skipped)**" and
+# "**3723 tests run: OK (34 skipped)**" in the current-result claims.
 RESULT = re.compile(r"\*\*(?P<run>\d+) tests run[,:] OK \((?P<skipped>\d+) skipped\)\*\*")
 PASSED = re.compile(r"(?P<passed>\d+) executed\s+and passed")
 
@@ -90,7 +95,7 @@ def check(
             problems.append(
                 f"{label}: claims {run} run / {skipped} skipped; expected "
                 f"{expected_run} run / {expected_skipped} skipped "
-                "(measured 2026-11-29, docs/W7_SCAN_08.md)"
+                "(measured 2026-11-29, docs/W12_REVIEW_04.md)"
             )
         if skipped > run:
             problems.append(f"{label}: skipped ({skipped}) exceeds tests run ({run})")

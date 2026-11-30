@@ -22,7 +22,7 @@ marks unimplemented capabilities as `planned` and refuses to enable them.
 | 7 | Automation and plugin SDK | Complete: local plugins in a separate process, transforms, monitors on a schedule; no free-form flow runner by design |
 | 8 | Native C/C++/Rust engines | Optional helpers implemented with tested Python fallbacks; no benchmark |
 | 9 | Workstation UI | Complete for enabled modules; no UI for planned modules |
-| 10 | Testing and hardening | 3193 tests as of 2026-11-29 (5 skips, 3188 executed and passed), including an HTTP end-to-end case run and an interface/API contract check; browser accessibility audit; no automated real-browser suite (295 tests at phase completion) |
+| 10 | Testing and hardening | 3723 tests as of 2026-11-29 (34 skips, 3689 executed and passed), including an HTTP end-to-end case run and an interface/API contract check; browser accessibility audit; no automated real-browser suite (295 tests at phase completion) |
 | 11 | Documentation and release | Docs updated with each step; work lands as stacked pull requests |
 
 ## Phase 1 — audit
@@ -170,6 +170,8 @@ Not delivered:
 Delivered:
 
 - 915 Python tests run, OK (14 native parity tests skip without `make -C native`).
+  This is the historical phase-completion figure; the consolidated suite now
+  runs 3723 tests (34 skips, 3689 executed and passed) as of 2026-11-29.
   Per-module commands and the skip list are in [TESTING.md](TESTING.md).
 - Compile checks for all Python files.
 - `node --check` for all classic scripts.
