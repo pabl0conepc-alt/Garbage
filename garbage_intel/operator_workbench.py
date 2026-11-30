@@ -1976,7 +1976,13 @@ def render_exam_report(
         if section.snippet_id and snippets is not None:
             snippet = snippets.get(section.snippet_id)
             if snippet is not None:
-                rendered = render_snippet(snippet, values)
+                # Snippet values are report text: flatten newlines and escape
+                # pipes before substitution so a value cannot add Markdown
+                # structure that the section fields already refuse.
+                snippet_values = {
+                    key: _inline__w3_23b(_as_text(value)) for key, value in values.items()
+                }
+                rendered = render_snippet(snippet, snippet_values)
                 if rendered.text:
                     lines.extend(("", rendered.text))
                 for name in rendered.missing:
@@ -2910,6 +2916,24 @@ class ExportResult:
     truncated: bool
     digest: str = ""
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def _export_csv_cell(value: object) -> str:
+    """Keep a CSV/TSV cell inert when a spreadsheet opens the export."""
+    text = str(value)
+    return "'" + text if text.lstrip()[:1] in _FORMULA_PREFIXES else text
+
+
+def _export_truncate(text: str, size_limit: int) -> str:
+    """Cut at a complete line boundary so the remaining CSV/TSV stays valid."""
+    if len(text) <= size_limit:
+        return text
+    cut = text[: size_limit - 1]
+    boundary = cut.rfind("\n")
+    return (cut[: boundary + 1] if boundary >= 0 else cut) + "…"
+
+
 def export_table(
     rows: Sequence[Mapping[str, Any]],
     columns: Sequence[ColumnSpec],
@@ -2937,10 +2961,13 @@ def export_table(
             buffer, delimiter="," if fmt == "csv" else "\t",
             lineterminator="\n", quoting=csv.QUOTE_MINIMAL,
         )
-        writer.writerow([column.label for column in visible])
+        writer.writerow([_export_csv_cell(column.label) for column in visible])
         for row in selected:
             if isinstance(row, Mapping):
-                writer.writerow([_cell_text(row.get(column.key), column.kind) for column in visible])
+                writer.writerow([
+                    _export_csv_cell(_cell_text(row.get(column.key), column.kind))
+                    for column in visible
+                ])
         text = buffer.getvalue()
     else:
         payload = [
@@ -2952,7 +2979,7 @@ def export_table(
         ]
         text = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
     if len(text) > size_limit:
-        text = text[: size_limit - 1] + "…"
+        text = _export_truncate(text, size_limit)
         truncated = True
     columns = tuple(column.key for column in visible)
     row_count = min(len(selected), limit)
