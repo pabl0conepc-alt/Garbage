@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import posixpath
 import re
 import zipfile
+from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
@@ -43,6 +45,13 @@ def as_bytes(value: Any, *, label: str = "data", maximum: int = MAX_INPUT_BYTES)
     if len(data) > maximum:
         raise ValidationError(f"{label} exceeds {maximum} bytes")
     return data
+
+
+def as_path(value: Any, *, label: str = "path") -> Path:
+    """Return a Path for a path-like value, or raise ValidationError."""
+    if isinstance(value, (str, os.PathLike)):
+        return Path(value)
+    raise ValidationError(f"{label} must be a path-like value")
 
 
 def as_text(value: Any, *, label: str = "text", maximum: int = MAX_INPUT_BYTES) -> tuple[str, list[str]]:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import sqlite3
 import struct
 import tempfile
@@ -16,6 +17,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
+import garbage_intel.container_formats as formats
 from garbage_intel.container_formats import detect_format, support_matrix
 from garbage_intel.container_formats.calendar_cards import analyse_ical, analyse_vcard
 from garbage_intel.container_formats.columnar import analyse_arrow_ipc, analyse_parquet
@@ -34,6 +36,7 @@ from garbage_intel.container_formats.mailboxes import (
 from garbage_intel.container_formats.odf_epub import (
     analyse_epub,
     analyse_odf_scripts,
+    classify_identifier,
     epub_external_resources,
     epub_navigation,
     epub_opf_metadata,
@@ -44,6 +47,7 @@ from garbage_intel.container_formats.tabular import (
     spreadsheet_external_connections,
     spreadsheet_external_formulas,
 )
+from garbage_intel.errors import ValidationError
 
 
 def make_zip(files: dict[str, bytes | str]) -> bytes:
@@ -123,6 +127,35 @@ def make_epub() -> bytes:
     })
 
 
+def make_epub2() -> bytes:
+    opf = """<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="pub-id">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:identifier id="pub-id">urn:uuid:550e8400-e29b-41d4-a716-446655440000</dc:identifier>
+  <dc:title>Relatorio antigo</dc:title><dc:language>pt-BR</dc:language>
+ </metadata>
+ <manifest>
+  <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+  <item id="c1" href="Text/chap01.xhtml" media-type="application/xhtml+xml"/>
+ </manifest>
+ <spine toc="ncx"><itemref idref="c1"/></spine>
+</package>"""
+    ncx = """<?xml version="1.0"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2.0">
+ <navMap>
+  <navPoint id="n1"><content src="Text/chap01.xhtml"/></navPoint>
+  <navPoint id="n2"><content src="Text/missing.xhtml"/></navPoint>
+ </navMap>
+</ncx>"""
+    return make_zip({
+        "mimetype": "application/epub+zip",
+        "META-INF/container.xml": EPUB_CONTAINER,
+        "EPUB/package.opf": opf,
+        "EPUB/toc.ncx": ncx,
+        "EPUB/Text/chap01.xhtml": "<html><body>capitulo</body></html>",
+    })
+
+
 class OdfEpubTests(unittest.TestCase):
     def test_g0376_odf_scripts_are_declared_only(self):
         raw = make_zip({
@@ -179,6 +212,32 @@ class OdfEpubTests(unittest.TestCase):
         self.assertEqual(report["format"], "epub")
         self.assertIn("epub_navigation", report)
         self.assertIn("epub_opf_metadata", report)
+
+    def test_g0377_epub2_ncx_navigation(self):
+        report = epub_navigation(make_epub2())
+        self.assertEqual(report["idea"], "G-0377")
+        self.assertEqual(report["navigation"], "epub2-ncx")
+        self.assertEqual(report["ncx_path"], "EPUB/toc.ncx")
+        self.assertEqual(report["counts"]["references"], 2)
+        self.assertEqual(report["missing_targets"], ["EPUB/Text/missing.xhtml"])
+
+    def test_g0380_uuid_and_doi_identifiers(self):
+        for value in (
+            "550e8400-e29b-41d4-a716-446655440000",
+            "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
+            "URN:UUID:550E8400-E29B-41D4-A716-446655440000",
+            "UUID:550e8400-e29b-41d4-a716-446655440000",
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(classify_identifier(value), ("uuid", True))
+        self.assertEqual(classify_identifier("550e8400-e29b-41d4-a716-44665544000g"), ("other", None))
+        for value in ("10.1000/xyz123", "doi:10.1000/xyz123", "DOI:10.1000/xyz123"):
+            with self.subTest(value=value):
+                self.assertEqual(classify_identifier(value), ("doi", True))
+        report = epub_opf_metadata(make_epub2())
+        self.assertEqual(report["identifiers"][0]["kind"], "uuid")
+        self.assertTrue(report["identifiers"][0]["checksum_valid"])
+        self.assertEqual(report["issues"], [])
 
 
 class MailTests(unittest.TestCase):
@@ -244,6 +303,20 @@ class MailTests(unittest.TestCase):
         self.assertEqual(leaf["declared_bytes"], 99)
         self.assertTrue(any("declared 99 bytes" in problem for problem in leaf["problems"]))
 
+    def test_g0384_quoted_printable_escape_check(self):
+        good = (
+            b"Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n"
+            b"linha=20com=20escape\n"
+        )
+        bad = (
+            b"Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n"
+            b"escape=ZZ invalido\n"
+        )
+        self.assertEqual(mime_attachment_encodings(good)["issues"], [])
+        self.assertTrue(
+            any("malformed quoted-printable escape" in problem for problem in mime_attachment_encodings(bad)["issues"])
+        )
+
     def test_g0385_header_anomalies(self):
         raw = (
             b"From: a@example.org\nSubject: um\nSubject: dois\nBogus sem dois pontos\n"
@@ -307,6 +380,19 @@ class CalendarCardTests(unittest.TestCase):
         self.assertIn("invalid-rule-number", codes)
         self.assertEqual(report["timezones"][0]["tzid"], "America/Sao_Paulo")
         self.assertEqual(report["component_types"]["VEVENT"], 1)
+
+    def test_g0390_duration_and_timezone_validation(self):
+        raw = (
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+            b"BEGIN:VEVENT\r\nUID:ok\r\nDTSTART:20260101T120000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n"
+            b"BEGIN:VTODO\r\nUID:bad\r\nDUE:20260102T120000Z\r\nDURATION:P0D\r\n"
+            b"DTSTART;TZID=Weird TZ:20260101T120000\r\nEND:VTODO\r\n"
+            b"END:VCALENDAR\r\n"
+        )
+        codes = {item["code"] for item in analyse_ical(raw)["issues"]}
+        self.assertIn("nonpositive-duration", codes)
+        self.assertIn("invalid-tzid", codes)
+        self.assertNotIn("invalid-duration", codes)
 
     def test_g0391_vcard_structure_without_personal_values(self):
         raw = (
@@ -569,6 +655,13 @@ class GeoCadTests(unittest.TestCase):
         self.assertEqual(step["schema"], "CONFIG_CONTROL_DESIGN")
         self.assertEqual(analyse_cad(b"random bytes")["cad_format"], "unknown")
 
+    def test_g0399_iges_signature(self):
+        report = analyse_cad(b"S*X,,T,...\nGLOBAL\n1,1\n")
+        self.assertEqual(report["idea"], "G-0399")
+        self.assertEqual(report["cad_format"], "iges")
+        self.assertTrue(report["start_line"].startswith("S*"))
+        self.assertTrue(any("IGES" in text for text in report["notes"]))
+
 
 class SupportMatrixTests(unittest.TestCase):
     def test_g0400_matrix_covers_every_idea(self):
@@ -589,6 +682,44 @@ class SupportMatrixTests(unittest.TestCase):
         self.assertTrue(pst["external"])
         self.assertEqual(detect_format(b"BEGIN:VCALENDAR\nVERSION:2.0\n")["format"], "ical")
         self.assertEqual(detect_format(b"nothing here")["format"], "unknown")
+
+
+class GapRegressionTests(unittest.TestCase):
+    """Regressions for the W10 gap-closing pass over G-0376..G-0400."""
+
+    def test_path_entrypoints_reject_invalid_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "ausente"
+            for inspector in (analyse_maildir, analyse_geopackage, analyse_shapefiles):
+                with self.subTest(inspector=inspector.__name__, case="type"):
+                    with self.assertRaises(ValidationError):
+                        inspector(object())
+                with self.subTest(inspector=inspector.__name__, case="missing"):
+                    with self.assertRaises(ValidationError):
+                        inspector(missing)
+
+    def test_zip_members_with_doctype_are_reported_not_parsed(self):
+        odf = make_zip({
+            "mimetype": "application/vnd.oasis.opendocument.text",
+            "content.xml": '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY y "z">]><office:document-content/>',
+        })
+        report = analyse_odf_scripts(odf)
+        self.assertTrue(any("doctype or entity" in text for text in report["notes"]))
+        self.assertEqual(report["counts"]["declared_modules"], 0)
+
+        epub = make_zip({
+            "mimetype": "application/epub+zip",
+            "META-INF/container.xml": EPUB_CONTAINER,
+            "EPUB/package.opf": '<?xml version="1.0"?><!DOCTYPE package [<!ENTITY x "y">]><package version="3.0"/>',
+        })
+        self.assertTrue(any("doctype or entity" in text for text in epub_opf_metadata(epub)["notes"]))
+
+    def test_package_stays_free_of_network_and_execution_primitives(self):
+        forbidden = re.compile(r"\burllib\.request\b|\bsocket\b|\brequests\b|\bsubprocess\b|\beval\s*\(|\bexec\s*\(")
+        package = Path(formats.__file__).parent
+        for source in sorted(package.glob("*.py")):
+            with self.subTest(module=source.name):
+                self.assertIsNone(forbidden.search(source.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

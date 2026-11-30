@@ -59,7 +59,13 @@ def _href(element: ET.Element) -> str:
 
 
 def _checksum(value: str, kind: str) -> bool | None:
-    text = re.sub(r"[\s-]", "", value)
+    text = value.strip()
+    if kind == "uuid":
+        # UUIDs have no check digit: validate the canonical 8-4-4-4-12 form
+        # and tolerate the common urn:uuid:/UUID: prefixes, case-insensitively.
+        candidate = re.sub(r"^(?:urn:uuid:|uuid:)", "", text, flags=re.IGNORECASE)
+        return bool(_UUID_RE.fullmatch(candidate))
+    text = re.sub(r"[\s-]", "", text)
     if kind == "isbn":
         if not _ISBN_RE.match(text):
             return False
@@ -73,8 +79,6 @@ def _checksum(value: str, kind: str) -> bool | None:
             return False
         digits = [10 if char in "Xx" else int(char) for char in text]
         return sum((8 - index) * digit for index, digit in enumerate(digits)) % 11 == 0
-    if kind == "uuid":
-        return bool(_UUID_RE.match(text.removeprefix("urn:uuid:").removeprefix("UUID:")))
     if kind == "doi":
         return bool(_DOI_RE.match(text))
     return None
@@ -84,10 +88,10 @@ def classify_identifier(value: str) -> tuple[str, bool | None]:
     """Return (kind, valid) for a publication identifier as declared."""
     text = value.strip()
     lowered = text.casefold()
-    if lowered.startswith("urn:uuid:") or _UUID_RE.match(text):
+    if lowered.startswith(("urn:uuid:", "uuid:")) or _UUID_RE.match(text):
         return "uuid", _checksum(text, "uuid")
     if lowered.startswith("doi:") or _DOI_RE.match(text):
-        return "doi", _checksum(text.removeprefix("doi:"), "doi")
+        return "doi", _checksum(re.sub(r"^doi:", "", text, flags=re.IGNORECASE), "doi")
     digits = re.sub(r"[\s-]", "", text)
     if _ISBN_RE.match(digits):
         return "isbn", _checksum(digits, "isbn")
@@ -314,7 +318,9 @@ def epub_navigation(data: bytes) -> dict[str, Any]:
         nav_path = resolve_href(epub.opf_path, epub.manifest[nav_id]["href"])
     candidates = [name for name in names if posixpath.basename(name).casefold() in ("nav.xhtml", "navigation.xhtml", "toc.ncx")]
     if nav_path not in names:
-        nav_path = next((name for name in candidates if name not in ("toc.ncx",)), "")
+        nav_path = next(
+            (name for name in candidates if posixpath.basename(name).casefold() != "toc.ncx"), ""
+        )
     ncx_path = next((name for name in names if posixpath.basename(name).casefold() == "toc.ncx"), "")
     kind = "epub3-nav" if nav_path and nav_path in names else ("epub2-ncx" if ncx_path else "none")
     payload["navigation"] = kind

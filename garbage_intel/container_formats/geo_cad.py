@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import ValidationError
-from ._common import MAX_ITEMS, as_bytes, clean, limit, note, result
+from ._common import MAX_ITEMS, as_bytes, as_path, clean, limit, note, result
 
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_SAMPLE = 200
@@ -51,7 +51,7 @@ def _ident(identifier: str) -> str:
 def analyse_geopackage(path: str | Path) -> dict[str, Any]:
     """Validate a GeoPackage and the integrity of its declared spatial tables."""
     payload = result("gpkg", "G-0397")
-    database = Path(path)
+    database = as_path(path, label="GeoPackage path")
     if database.is_symlink() or not database.is_file():
         raise ValidationError("GeoPackage path must be a regular file")
     payload["path"] = str(database)
@@ -283,9 +283,11 @@ def _dbf_fields(raw: bytes, payload: dict[str, Any]) -> dict[str, Any]:
 def analyse_shapefiles(path: str | Path) -> dict[str, Any]:
     """Check SHP/SHX/DBF/PRJ consistency without modifying any component."""
     payload = result("shapefile", "G-0398")
-    candidate = Path(path)
+    candidate = as_path(path, label="shapefile path")
     if candidate.is_symlink():
         raise ValidationError("shapefile path must not be a symbolic link")
+    if not candidate.exists():
+        raise ValidationError("shapefile path must exist")
     base = candidate.parent / candidate.stem if candidate.suffix.lower() in (".shp", ".shx", ".dbf", ".prj") else candidate
     payload["base"] = str(base)
     files = {ext: _read(base.with_suffix(ext), payload, ext) for ext in (".shp", ".shx", ".dbf", ".prj")}

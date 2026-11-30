@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..errors import ValidationError
-from ._common import MAX_ITEMS, as_bytes, clean, digest, limit, note, result
+from ._common import MAX_ITEMS, as_bytes, as_path, clean, digest, limit, note, result
 
 MAX_MESSAGES = 2000
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
@@ -111,7 +111,7 @@ def analyse_mbox(data: bytes) -> dict[str, Any]:
 def analyse_maildir(path: str | Path) -> dict[str, Any]:
     """Validate a Maildir tree and report message flags without touching it."""
     payload = result("maildir", "G-0382")
-    directory = Path(path)
+    directory = as_path(path, label="maildir path")
     if not directory.is_dir():
         raise ValidationError("maildir path must be an existing directory")
     payload["path"] = str(directory)
