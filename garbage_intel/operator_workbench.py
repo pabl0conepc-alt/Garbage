@@ -258,7 +258,7 @@ def _hex_preview(data: bytes, limit: int) -> str:
 
 @dataclass(frozen=True)
 class BinaryHunk:
-    """One aligned row of a binary comparison; offsets are absolute bytes."""
+    """(G-1101) One aligned row of a binary comparison; offsets are absolute bytes."""
 
     kind: str  # equal, changed, left_only, right_only
     left_offset: int
@@ -286,7 +286,7 @@ def compare_binary(
     block_bytes: int = 256,
     preview_bytes: int = 16,
 ) -> dict[str, Any]:
-    """Compare two byte strings in fixed blocks, preserving both alignments.
+    """(G-1101) Compare two byte strings in fixed blocks, preserving both alignments.
 
     Blocks are matched by their SHA-256 digests with ``SequenceMatcher``; a
     changed block is refined by stripping its common leading/trailing bytes, so
@@ -386,7 +386,7 @@ def diff_text(
     context: int = 3,
     encoding: str = "utf-8",
 ) -> dict[str, Any]:
-    """Line diff with configurable context and byte offsets per side.
+    """(G-1102) Line diff with configurable context and byte offsets per side.
 
     Arrays of lines are never reordered: an equal line is only paired when it
     really occurs at the corresponding position in both inputs.  ``offset`` is
@@ -491,7 +491,7 @@ def diff_text(
 
 @dataclass(frozen=True)
 class Bookmark:
-    """A labelled note anchored to a byte range of one evidence reference."""
+    """(G-1103) A labelled note anchored to a byte range of one evidence reference."""
 
     id: str
     case_id: str
@@ -551,7 +551,7 @@ def make_bookmark(
     at: Any = None,
     identifier: Any = None,
 ) -> Bookmark:
-    """Validate operator input and build one bookmark (no storage involved)."""
+    """(G-1103) Validate operator input and build one bookmark (no storage involved)."""
     start = _offset(start_offset, "start_offset")
     end = _offset(end_offset, "end_offset")
     if end < start:
@@ -570,7 +570,7 @@ def make_bookmark(
     )
 
 class BookmarkCollection:
-    """Bookmarks for exactly one case; imports from other cases are refused."""
+    """(G-1103/G-1104) Bookmarks for exactly one case; imports from other cases are refused."""
 
     def __init__(self, case_id: Any) -> None:
         self.case_id = _token(case_id, "case_id")
@@ -627,7 +627,7 @@ class BookmarkCollection:
         return collection
 
 def merge_bookmark_collections(collections: Sequence[BookmarkCollection]) -> BookmarkCollection:
-    """Merge collections only when every one belongs to the same case."""
+    """(G-1104) Merge collections only when every one belongs to the same case."""
     if not collections:
         raise ValidationError("at least one collection is required")
     case_id = collections[0].case_id
@@ -648,6 +648,8 @@ def merge_bookmark_collections(collections: Sequence[BookmarkCollection]) -> Boo
 
 @dataclass(frozen=True)
 class RecentItem:
+    """(G-1105) One bounded, deduplicated 'recently examined' entry."""
+
     ref: str
     module: str
     label: str
@@ -679,7 +681,7 @@ class RecentItem:
         )
 
 class RecentExaminations:
-    """Bounded, deduplicated 'recently examined' list (newest first)."""
+    """(G-1105) Bounded, deduplicated 'recently examined' list (newest first)."""
 
     def __init__(self) -> None:
         self._items: dict[tuple[str, str], RecentItem] = {}
@@ -737,7 +739,10 @@ class RecentExaminations:
     @classmethod
     def from_json(cls, raw: str | bytes | bytearray) -> "RecentExaminations":
         result = cls()
-        for value in _sequence(_loads(raw).get("items", []), "items"):
+        values = _sequence(_loads(raw).get("items", []), "items")
+        if len(values) > MAX_RECENT:
+            raise PayloadTooLargeError(f"payload exceeds {MAX_RECENT} recent items")
+        for value in values:
             item = RecentItem.from_dict(value)
             result._items[(item.module, item.ref)] = item
         return result
@@ -751,6 +756,8 @@ class RecentExaminations:
 
 @dataclass(frozen=True)
 class HistoryEntry:
+    """(G-1106) One local navigation-history entry (evidence, source or result)."""
+
     kind: str
     ref: str
     label: str
@@ -775,7 +782,7 @@ class HistoryEntry:
         )
 
 class NavigationHistory:
-    """A private browser-like trail over evidence, sources and results."""
+    """(G-1106) A private browser-like trail over evidence, sources and results."""
 
     def __init__(self) -> None:
         self._entries: list[HistoryEntry] = []
@@ -844,7 +851,10 @@ class NavigationHistory:
     def from_json(cls, raw: str | bytes | bytearray) -> "NavigationHistory":
         payload = _loads(raw)
         result = cls()
-        result._entries = [HistoryEntry.from_dict(item) for item in _sequence(payload.get("entries", []), "entries")]
+        values = _sequence(payload.get("entries", []), "entries")
+        if len(values) > MAX_HISTORY:
+            raise PayloadTooLargeError(f"payload exceeds {MAX_HISTORY} history entries")
+        result._entries = [HistoryEntry.from_dict(item) for item in values]
         cursor = bounded_int(payload.get("cursor", -1), "cursor", -1, len(result._entries) - 1, -1)
         result._cursor = cursor
         return result
@@ -858,6 +868,8 @@ class NavigationHistory:
 
 @dataclass(frozen=True)
 class InvestigationTab:
+    """(G-1107) One independent investigation tab with its own view and state."""
+
     id: str
     investigation_id: str
     label: str
@@ -900,7 +912,7 @@ def _state_map(value: Any, field: str) -> dict[str, Any]:
     return result
 
 class TabWorkspace:
-    """At most two investigation tabs, each with its own view and filters."""
+    """(G-1107) At most two investigation tabs, each with its own view and filters."""
 
     def __init__(self) -> None:
         self._tabs: dict[str, InvestigationTab] = {}
@@ -996,6 +1008,8 @@ class TabWorkspace:
             tab = InvestigationTab.from_dict(value)
             if len(result._tabs) >= MAX_TABS:
                 raise PayloadTooLargeError(f"payload exceeds {MAX_TABS} tabs")
+            if any(existing.investigation_id == tab.investigation_id for existing in result._tabs.values()):
+                raise ValidationError("payload contains duplicate investigations")
             result._tabs[tab.id] = tab
         active = payload.get("active")
         if active is not None:
@@ -1037,7 +1051,7 @@ def _evidence_key(value: Any, label: str) -> str:
     return key
 
 def compare_cases(case_a: Any, case_b: Any) -> dict[str, Any]:
-    """Compare two case snapshots supplied by the caller.
+    """(G-1108) Compare two case snapshots supplied by the caller.
 
     A snapshot is ``{"id": ..., "name": ..., "entities": [...], "evidence": [...]}``.
     Entities are matched by id/name; evidence by SHA-256 when present, otherwise
@@ -1087,6 +1101,8 @@ def compare_cases(case_a: Any, case_b: Any) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class PanelState:
+    """(G-1109/G-1110) Position, side and dimensions of one workbench panel."""
+
     name: str
     pinned: bool
     side: str
@@ -1126,6 +1142,8 @@ def _panels(value: Any) -> tuple[PanelState, ...]:
 
 @dataclass(frozen=True)
 class SavedLayout:
+    """(G-1109) A saved, task-indexed layout of panel positions."""
+
     name: str
     task: str
     panels: tuple[PanelState, ...]
@@ -1150,7 +1168,7 @@ class SavedLayout:
         )
 
 class LayoutLibrary:
-    """Named panel layouts, indexed by analysis task."""
+    """(G-1109) Named panel layouts, indexed by analysis task."""
 
     def __init__(self) -> None:
         self._items: dict[str, SavedLayout] = {}
@@ -1186,13 +1204,16 @@ class LayoutLibrary:
     @classmethod
     def from_json(cls, raw: str | bytes | bytearray) -> "LayoutLibrary":
         result = cls()
-        for value in _sequence(_loads(raw).get("layouts", []), "layouts"):
+        values = _sequence(_loads(raw).get("layouts", []), "layouts")
+        if len(values) > MAX_LAYOUTS:
+            raise PayloadTooLargeError(f"payload exceeds {MAX_LAYOUTS} layouts")
+        for value in values:
             layout = SavedLayout.from_dict(value)
             result._items[layout.name] = layout
         return result
 
 class WorkspacePanels:
-    """Pinned/moved panels kept per workspace and restorable from a layout."""
+    """(G-1110) Pinned/moved panels kept per workspace and restorable from a layout."""
 
     def __init__(self) -> None:
         self._workspaces: dict[str, dict[str, PanelState]] = {}
@@ -1205,9 +1226,15 @@ class WorkspacePanels:
             self._workspaces[key] = {}
         return self._workspaces[key]
 
+    @staticmethod
+    def _check_panel_capacity(panels: dict[str, PanelState], name: str) -> None:
+        if name not in panels and len(panels) >= MAX_PANELS:
+            raise PayloadTooLargeError(f"workspace exceeds {MAX_PANELS} panels")
+
     def pin(self, workspace_id: Any, panel: Any, *, pinned: bool = True) -> dict[str, Any]:
         panels = self._workspace(workspace_id)
         name = _token(panel, "panel")
+        self._check_panel_capacity(panels, name)
         previous = panels.get(name, PanelState(name=name, pinned=False, side="left", order=0, width=None, height=None))
         panels[name] = PanelState(name, bool(pinned), previous.side, previous.order, previous.width, previous.height)
         return panels[name].to_dict()
@@ -1224,6 +1251,7 @@ class WorkspacePanels:
     ) -> dict[str, Any]:
         panels = self._workspace(workspace_id)
         name = _token(panel, "panel")
+        self._check_panel_capacity(panels, name)
         previous = panels.get(name, PanelState(name=name, pinned=False, side="left", order=0, width=None, height=None))
         next_side = clean_text(side, "side", max_length=20) if side is not None else previous.side
         if next_side not in _SIDES:
@@ -1262,7 +1290,10 @@ class WorkspacePanels:
         result = cls()
         for key, values in _mapping(payload.get("workspaces", {}), "workspaces").items():
             panels = result._workspace(key)
-            for panel in _sequence(values, "workspaces"):
+            payload_panels = _sequence(values, "workspaces")
+            if len(payload_panels) > MAX_PANELS:
+                raise PayloadTooLargeError(f"payload exceeds {MAX_PANELS} panels")
+            for panel in payload_panels:
                 state = PanelState.from_dict(panel)
                 if state.name in panels:
                     raise ValidationError("duplicate panel in workspace")
@@ -1278,6 +1309,8 @@ class WorkspacePanels:
 
 @dataclass(frozen=True)
 class JsonDifference:
+    """(G-1116) One ordered structural difference between two JSON values."""
+
     path: str
     kind: str  # added, removed, value_changed, type_changed, array_length
     left: Any
@@ -1304,7 +1337,7 @@ def _json_value(value: Any) -> Any:
     return value
 
 def compare_json(left: Any, right: Any) -> dict[str, Any]:
-    """Recursive structural diff; arrays are indexed, never sorted.
+    """(G-1116) Recursive structural diff; arrays are indexed, never sorted.
 
     Object keys are visited in insertion order (right-only keys afterwards), so
     a reordering of object members is visible in the output order while sets of
@@ -1372,6 +1405,8 @@ def compare_json(left: Any, right: Any) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class MarkdownPreview:
+    """(G-1117) Inert HTML preview generated locally from a Markdown note."""
+
     html: str
     blocks: int
     warnings: tuple[str, ...]
@@ -1417,21 +1452,24 @@ def _inline(text: str, warnings: list[str]) -> str:
     return escaped
 
 def render_markdown(text: Any) -> MarkdownPreview:
-    """Render a small, safe Markdown subset to HTML without external packages.
+    """(G-1117) Render a small, safe Markdown subset to HTML without external packages.
 
     Headings, lists, blockquotes, fenced code, horizontal rules, paragraphs,
     inline code, emphasis and http/https/file/note links are supported.  Raw
     HTML is escaped and shown as text; images, scripts and data/javascript URLs
-    are never emitted.  No file is read and no network request is made.
+    are never emitted.  Control characters are rejected so an operator cannot
+    forge the internal placeholders used for safe inline markup.  No file is
+    read and no network request is made.
     """
     if not isinstance(text, str):
         raise ValidationError("note must be a string")
     if len(text) > MAX_NOTE_CHARS:
         raise PayloadTooLargeError(f"note exceeds {MAX_NOTE_CHARS} characters")
+    note = clean_text(text, "note", max_length=MAX_NOTE_CHARS)
     warnings: list[str] = []
-    if _RAW_HTML.search(text):
+    if _RAW_HTML.search(note):
         warnings.append("HTML bruto foi exibido como texto")
-    lines = text.splitlines()
+    lines = note.splitlines()
     blocks: list[str] = []
     index = 0
     while index < len(lines):
@@ -1503,7 +1541,7 @@ def render_markdown(text: Any) -> MarkdownPreview:
 
 @dataclass(frozen=True)
 class MarkdownNote:
-    """An operator-authored note; the preview is generated locally on demand."""
+    """(G-1117) An operator-authored note; the preview is generated locally on demand."""
 
     body: str
     updated_at: str
