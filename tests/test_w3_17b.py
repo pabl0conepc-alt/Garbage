@@ -1,13 +1,19 @@
 """Synthetic static-triage fixtures: no sample, person or network is involved."""
 
+import ast
+import base64
 import io
 import json
 import struct
 import unittest
+import uuid
 import zipfile
 import zlib
+from pathlib import Path
 
+import garbage_intel.static_triage as triage
 from garbage_intel.errors import ValidationError
+from tests.builders import compound_file
 from garbage_intel.static_triage import (
     certificate_provenance,
     declared_attachments,
@@ -206,6 +212,46 @@ def der_certificate(common_name, issuer=None):
     return der_tlv(0x30, tbs + algorithm + der_tlv(0x03, b"\x00" + b"\x30\x03\x02\x01\x01"))
 
 
+def elf64_with_signature():
+    """Minimal ELF64 whose section table declares a ``.sig`` section."""
+
+    shstr = b"\x00.shstrtab\x00.sig\x00"
+    signature = b"\x01" * 8
+    offset = 64 + len(shstr) + len(signature)
+    ident = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\x00" * 8
+    header = struct.pack(
+        "<16sHHIQQQIHHHHHH", ident, 3, 62, 1, 0, 0, offset, 0, 64, 0, 0, 64, 3, 1
+    )
+    sections = [
+        (0, 0, 0, 0),
+        (1, 3, len(shstr), 64),                       # .shstrtab
+        (11, 3, len(signature), 64 + len(shstr)),     # .sig
+    ]
+    table = b"".join(
+        struct.pack("<IIQQQQIIQQ", name, kind, 0, 0, data_offset, size, 0, 0, 8, 0)
+        for name, kind, size, data_offset in sections
+    )
+    return header + shstr + signature + table
+
+
+def pe32_with_forward():
+    """PE export whose first entry is a forwarder string inside the export directory."""
+
+    raw = bytearray(pe32())
+    forward = b"other.dll.Export\x00"
+    raw[0x440 : 0x440 + len(forward)] = forward   # RVA 0x2040, inside the export directory
+    struct.pack_into("<I", raw, 0x510, 0x2040)    # first function table entry
+    return bytes(raw)
+
+
+def pe32_with_bad_certificate():
+    """PE whose WIN_CERTIFICATE length contradicts its declared table."""
+
+    raw = bytearray(pe32())
+    struct.pack_into("<I", raw, 0x1200, 4)
+    return bytes(raw)
+
+
 class ElfTriageTests(unittest.TestCase):
     def test_dependencies_and_routines_are_catalogued(self):
         result = elf_dynamic_dependencies(elf64())
@@ -237,6 +283,18 @@ class ElfTriageTests(unittest.TestCase):
     def test_unknown_format_returns_a_note(self):
         self.assertEqual(elf_dynamic_dependencies(b"not an elf")["format"], "not-elf")
         self.assertEqual(exported_symbols(b"not a binary")["count"], 0)
+
+    def test_routine_definitions_are_kept_separate(self):
+        result = elf_dynamic_dependencies(elf64())
+        definitions = {item["name"]: item["definition"] for item in result["routines"]}
+        self.assertEqual(definitions["socket"], "imported")
+        self.assertEqual(definitions["connect"], "defined")
+
+    def test_pe_forwarded_exports_are_named(self):
+        result = exported_symbols(pe32_with_forward())
+        forwarded = next(item for item in result["symbols"] if item["name"] == "CreateFileW")
+        self.assertEqual(forwarded["forwarded_to"], "other.dll.Export")
+        self.assertEqual(result["execution"], "none")
 
 
 class ResourceAndSignatureTests(unittest.TestCase):
@@ -303,6 +361,41 @@ class ResourceAndSignatureTests(unittest.TestCase):
         self.assertEqual(chain["depth"], 2)
         self.assertTrue(chain["ends_at_self_issued_anchor"])
 
+    def test_elf_signature_section_is_inventoried(self):
+        result = signature_inventory(elf64_with_signature())
+        check = next(item for item in result["checks"] if item["kind"] == "elf-signature-section")
+        self.assertEqual(check["status"], "declared")
+        self.assertIn(".sig", check["detail"])
+        self.assertEqual(result["status"], "present-unverified")
+        self.assertFalse(result["verified"])
+
+    def test_malformed_certificate_table_is_reported(self):
+        result = signature_inventory(pe32_with_bad_certificate())
+        check = next(item for item in result["checks"] if item["kind"] == "authenticode")
+        self.assertEqual(check["status"], "malformed")
+        self.assertEqual(result["status"], "malformed")
+        self.assertFalse(result["verified"])
+
+    def test_all_timestamp_policies_remain_explicit(self):
+        for policy in ("embedded-only", "local-trust-anchor", "external-tsa"):
+            with self.subTest(policy=policy):
+                result = signature_timestamp_review(
+                    {"declared_timestamp": "2024-01-01T00:00:00Z"}, trust_policy=policy
+                )
+                self.assertEqual(result["trust_policy"], policy)
+                self.assertTrue(result["policy_note"])
+                checks = {item["name"]: item["result"] for item in result["checks"]}
+                self.assertEqual(checks["cryptographic-verification"], "not-performed")
+                self.assertEqual(checks["trust-decision"], "not-performed")
+
+    def test_pem_certificate_is_decoded_without_verification(self):
+        cert = der_certificate("Root")
+        pem = b"-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(cert) + b"-----END CERTIFICATE-----\n"
+        result = embedded_certificate_chains(pem)
+        self.assertEqual(result["counts"]["certificates"], 1)
+        self.assertEqual(result["certificates"][0]["source"], "pem")
+        self.assertTrue(result["chains"][0]["ends_at_self_issued_anchor"])
+
 
 class ContainerTests(unittest.TestCase):
     def test_attachments_are_listed_without_extraction(self):
@@ -343,6 +436,39 @@ class ContainerTests(unittest.TestCase):
         result = header_size_consistency(elf64())
         self.assertTrue(result["checks"])
         self.assertFalse(result["inconsistencies"])
+
+    def test_tar_and_ole_attachments_are_listed_without_extraction(self):
+        tar = declared_attachments(tar_bytes("x/y.txt", 4))
+        self.assertEqual(tar["attachments"][0]["path"], "x/y.txt")
+        self.assertEqual(tar["attachments"][0]["declared_size_bytes"], 4)
+        self.assertEqual(tar["extraction"], "none")
+        ole = declared_attachments(compound_file({"Dir/a.bin": b"abc"}))
+        self.assertEqual(ole["attachments"][0]["container"], "ole")
+        self.assertEqual(ole["attachments"][0]["declared_size_bytes"], 3)
+
+    def test_tar_tree_and_node_limit_are_reported(self):
+        tar = package_tree(tar_bytes("x/y.txt", 4))
+        self.assertEqual(tar["stats"]["directories"], 1)
+        self.assertEqual(tar["stats"]["files"], 1)
+        limited = package_tree(zip_bytes(), max_nodes=2)
+        self.assertGreater(limited["stats"]["omitted"], 0)
+        self.assertTrue(limited["omitted"])
+
+    def test_depth_limit_is_flagged_in_expansion_budget(self):
+        result = expansion_budget(tar_bytes("a/b/c/d.zip", 8), max_depth=2)
+        reasons = [reason for item in result["flagged"] for reason in item["reasons"]]
+        self.assertIn("path depth exceeds the limit", reasons)
+        self.assertIn("nested archive declared by name", reasons)
+        self.assertEqual(result["extraction"], "none")
+
+    def test_tar_and_pe_header_checks_are_recorded(self):
+        tar = header_size_consistency(tar_bytes())
+        counted = next(item for item in tar["checks"] if item["field"] == "members checked")
+        self.assertEqual(counted["declared"], counted["observed"])
+        self.assertFalse(tar["inconsistencies"])
+        pe = header_size_consistency(pe32())
+        self.assertTrue(pe["checks"])
+        self.assertEqual(pe["counts"]["checks"], len(pe["checks"]))
 
 
 class DocumentTriageTests(unittest.TestCase):
@@ -423,6 +549,106 @@ class DocumentTriageTests(unittest.TestCase):
         self.assertEqual(result["scripts"][0]["line"], 2)
         self.assertTrue(result["active_elements"])
 
+    def test_json_string_report_is_parsed_as_structured(self):
+        report = {
+            "files": [
+                {
+                    "stream": "VBA/Module1",
+                    "analysis": [
+                        {"keyword": "AutoOpen", "description": "runs on open", "line": 1}
+                    ],
+                }
+            ]
+        }
+        result = import_olevba_report(json.dumps(report))
+        self.assertEqual(result["format"], "json")
+        self.assertEqual(result["streams"], ["VBA/Module1"])
+        self.assertEqual(result["total"], 1)
+
+    def test_ole_objects_are_inventoried_without_instantiation(self):
+        clsid = "0002081000000000c000000000000046"
+        compobj = struct.pack("<HHI", 1, 2, 0) + uuid.UUID(clsid).bytes_le + b"\x00" * 40
+        native = struct.pack("<I", 1234) + b"payload"
+        ole = compound_file(
+            {
+                "Obj/\x01Ole10Native": native,
+                "Obj/\x01CompObj": compobj,
+                "Link/\x01Link": b"link",
+                "ObjectPool/1/\x01Ole": b"object",
+            }
+        )
+        result = ole_object_inventory(ole)
+        self.assertEqual(result["format"], "ole")
+        self.assertEqual(result["counts"]["linked"], 1)
+        self.assertEqual(result["counts"]["embedded"], 3)
+        paths = {item["path"] for item in result["objects"]}
+        self.assertIn("Obj/\x01Ole10Native", paths)
+        self.assertIn("Link/\x01Link", paths)
+        self.assertIn("ObjectPool/1/\x01Ole", paths)
+        self.assertNotIn("ObjectPool", paths)  # storages are not objects
+        native_item = next(item for item in result["objects"] if item["stream_name"] == "\x01Ole10Native")
+        self.assertEqual(native_item["declared_native_size_bytes"], 1234)
+        comp = next(item for item in result["objects"] if item["stream_name"] == "\x01CompObj")
+        self.assertEqual(comp["clsid"].replace("-", "").lower(), clsid)
+        self.assertEqual(comp["clsid_label"], "Excel workbook")
+        self.assertEqual(result["execution"], "none")
+        self.assertEqual(result["extraction"], "none")
+
+    def test_field_update_and_ole_dde_text_are_reported(self):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr(
+                "word/document.xml",
+                '<w:document><w:settings><w:updateFields w:val="true"/></w:settings></w:document>',
+            )
+        kinds = {item["kind"] for item in office_external_references(buffer.getvalue())["findings"]}
+        self.assertIn("field-update-setting", kinds)
+        ole = compound_file({"WordDocument": b"DDEAUTO c:\\x.exe"})
+        findings = office_external_references(ole)["findings"]
+        self.assertTrue(any(item["kind"] == "ole-field-text" for item in findings))
+
+    def test_pdf_standard_filters_and_actions_are_catalogued(self):
+        code = b"app.alert(1);"
+        hex_stream = code.hex().encode() + b">"
+        pdf = (
+            b"%PDF-1.7\n"
+            b"1 0 obj << /AA << /O 2 0 R >> >> endobj\n"
+            b"2 0 obj << /S /JavaScript /JS 3 0 R >> endobj\n"
+            b"3 0 obj << /Length 0 /Filter /ASCIIHexDecode >> stream\n"
+            + hex_stream
+            + b"\nendstream endobj\n%%EOF\n"
+        )
+        result = pdf_javascript_catalog(pdf)
+        self.assertEqual(result["counts"]["script_objects"], 1)
+        self.assertEqual(result["counts"]["action_objects"], 1)
+        self.assertIn("app.alert", result["scripts"][0]["snippet"])
+        self.assertEqual(result["scripts"][0]["filters"], ["ASCIIHexDecode"])
+        a85 = base64.a85encode(code) + b"~>"
+        pdf85 = (
+            b"%PDF-1.7\n"
+            b"1 0 obj << /OpenAction 2 0 R >> endobj\n"
+            b"2 0 obj << /S /JavaScript /JS 3 0 R >> endobj\n"
+            b"3 0 obj << /Length 0 /Filter /ASCII85Decode >> stream\n"
+            + a85
+            + b"\nendstream endobj\n%%EOF\n"
+        )
+        decoded = pdf_javascript_catalog(pdf85)["scripts"][0]
+        self.assertEqual(decoded["filters"], ["ASCII85Decode"])
+        self.assertEqual(decoded["snippet"], "app.alert(1);")
+
+    def test_svg_active_elements_and_javascript_urls_are_catalogued(self):
+        svg = (
+            b'<svg xmlns="http://www.w3.org/2000/svg">'
+            b"<foreignObject/><animate attributeName=\"x\"/>"
+            b'<a xlink:href="javascript:alert(1)">x</a></svg>'
+        )
+        result = svg_script_catalog(svg)
+        elements = {item["element"] for item in result["active_elements"]}
+        self.assertTrue({"foreignObject", "animate", "a"} <= elements)
+        link = next(item for item in result["active_elements"] if item["element"] == "a")
+        self.assertIn("javascript", link["attributes"]["xlink:href"])
+        self.assertEqual(result["execution"], "none")
+
     def test_inputs_are_bounded(self):
         with self.assertRaises(ValidationError):
             declared_attachments("not bytes")
@@ -430,6 +656,64 @@ class DocumentTriageTests(unittest.TestCase):
             package_tree(zip_bytes(), max_depth=-1)
         with self.assertRaises(ValidationError):
             import_olevba_report(object())
+
+
+class CatalogueCoverageTests(unittest.TestCase):
+    """Close the documentation/export/offline gaps across the whole block."""
+
+    CASES = (
+        ("G-0818", elf_dynamic_dependencies, lambda: elf_dynamic_dependencies(b"")),
+        ("G-0819", exported_symbols, lambda: exported_symbols(b"")),
+        ("G-0820", high_entropy_resources, lambda: high_entropy_resources(b"")),
+        ("G-0821", signature_inventory, lambda: signature_inventory(b"")),
+        ("G-0822", certificate_provenance, lambda: certificate_provenance([])),
+        ("G-0823", signature_timestamp_review,
+         lambda: signature_timestamp_review({}, trust_policy="embedded-only")),
+        ("G-0824", embedded_certificate_chains, lambda: embedded_certificate_chains(b"")),
+        ("G-0825", declared_attachments, lambda: declared_attachments(b"")),
+        ("G-0826", package_tree, lambda: package_tree(b"")),
+        ("G-0827", expansion_budget, lambda: expansion_budget(b"")),
+        ("G-0828", header_size_consistency, lambda: header_size_consistency(b"")),
+        ("G-0830", import_olevba_report, lambda: import_olevba_report([])),
+        ("G-0831", ole_object_inventory, lambda: ole_object_inventory(b"")),
+        ("G-0832", office_external_references, lambda: office_external_references(b"")),
+        ("G-0833", pdf_javascript_catalog, lambda: pdf_javascript_catalog(b"")),
+        ("G-0834", svg_script_catalog, lambda: svg_script_catalog(b"")),
+    )
+
+    def test_every_id_is_implemented_documented_and_offline(self):
+        doc = (Path(__file__).resolve().parents[1] / "docs" / "W3_17B.md").read_text(encoding="utf-8")
+        for idea, function, call in self.CASES:
+            with self.subTest(idea=idea):
+                self.assertIn(idea, doc)
+                self.assertIn(function.__name__, triage.__all__)
+                result = call()
+                self.assertEqual(result["idea"], idea)
+                self.assertEqual(result["execution"], "none")
+                self.assertEqual(result["extraction"], "none")
+                self.assertIsInstance(result["source"], str)
+                self.assertTrue(result["source"])
+                self.assertTrue(result["limitations"])
+        self.assertIn("G-0829", doc)  # intentional non-duplication is documented
+
+    def test_no_catalogue_function_executes_or_reaches_out(self):
+        forbidden = {
+            "open", "exec", "eval", "compile", "system", "popen", "Popen", "run",
+            "urlopen", "request", "connect", "remove", "unlink", "makedirs",
+        }
+        source = Path(triage.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        wanted = {function.__name__ for _idea, function, _call in self.CASES}
+        seen = set()
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in wanted:
+                seen.add(node.name)
+                for call in ast.walk(node):
+                    if not isinstance(call, ast.Call):
+                        continue
+                    name = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", "")
+                    self.assertNotIn(name, forbidden, f"{node.name} calls {name}")
+        self.assertEqual(seen, wanted)
 
 
 if __name__ == "__main__":
