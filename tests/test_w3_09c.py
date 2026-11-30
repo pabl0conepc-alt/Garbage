@@ -534,5 +534,67 @@ class G449G450DemoAndDocumentationTests(unittest.TestCase):
         self.assertTrue(cp.REQUIRED_CLOUD_APIS)
 
 
+class W10GapRegressionTests(unittest.TestCase):
+    """W10: lacunas do bloco G-0435..G-0450 fechadas neste commit."""
+
+    def test_g0440_unreferenced_disclaimer_is_part_of_the_result(self):
+        result = cp.find_orphan_resources([{"id": "a", "type": "ec2"}])
+        self.assertEqual(result["counts"]["unreferenced"], 1)
+        self.assertIn("note", result)
+        self.assertIn("incomplete export", result["note"])
+        self.assertIn("not proven orphaned", result["note"])
+
+    def test_g0441_manifest_named_evidence_keeps_original_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "manifest.json"
+            original = b'{"export": "original"}'
+            source.write_bytes(original)
+            out = root / "package"
+            manifest = cp.build_evidence_package([source], output_dir=out)
+            entry = manifest["files"][0]
+            self.assertEqual(entry["stored_as"], "manifest.json-2")
+            self.assertEqual((out / entry["stored_as"]).read_bytes(), original)
+            self.assertEqual(entry["sha256"], hashlib.sha256(original).hexdigest())
+            written = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(written["files"], manifest["files"])
+            self.assertEqual(written["package_sha256"], manifest["package_sha256"])
+
+    def test_g0442_generic_control_keeps_cis_controls_benchmark(self):
+        finding = {"id": "f", "provider": "aws", "description": "MFA is not enabled"}
+        for profile in ("auto", "gcp"):
+            controls = cp.map_cis_controls([finding], profile=profile)["findings"][0]["controls"]
+            generic = [item for item in controls if item["control"] == "5"]
+            self.assertEqual(len(generic), 1)
+            self.assertEqual(generic[0]["benchmark"], "CIS Controls v8")
+        note = cp.map_cis_controls([])["note"]
+        self.assertIn("not a claim of full coverage", note)
+        self.assertIn("not confirmation", note)
+
+    def test_g0448_filters_report_applied_limit(self):
+        events = [{"eventName": "GetObject", "eventTime": "2026-11-27T10:00:00Z"}] * 3
+        limited = cp.query_audit_trail(events, limit=2)
+        self.assertEqual(limited["filters"]["limit"], 2)
+        self.assertTrue(limited["truncated"])
+        unlimited = cp.query_audit_trail([])
+        self.assertEqual(unlimited["filters"]["limit"], cp._MAX_QUERY_RESULTS)
+
+    def test_g0449_demo_exercises_oci_audit_loader_in_memory(self):
+        with mock.patch("socket.socket", side_effect=AssertionError("network used")), \
+             mock.patch("subprocess.Popen", side_effect=AssertionError("subprocess used")):
+            report = cp.run_demo()
+        self.assertEqual(report["oci_audit_loaded"], len(cp.demo_exports()["oci_audit_events"]))
+        self.assertFalse(report["network_used"])
+
+    def test_docs_cover_every_id_and_reference_gap_report(self):
+        root = Path(__file__).resolve().parents[1]
+        block_doc = (root / "docs" / "W3_09C.md").read_text(encoding="utf-8")
+        gap_doc = (root / "docs" / "W10_GAP_09C.md").read_text(encoding="utf-8")
+        for number in range(435, 451):
+            identifier = f"G-{number:04d}"
+            self.assertIn(identifier, block_doc, identifier)
+            self.assertIn(identifier, gap_doc, identifier)
+
+
 if __name__ == "__main__":
     unittest.main()
