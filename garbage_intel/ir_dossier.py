@@ -1069,6 +1069,22 @@ def log_preservation_checklist(
     return result
 
 
+def _retention_snapshot(window: RetentionWindow) -> dict[str, Any]:
+    """Snapshot the current declaration without its own ``history``.
+
+    ``RetentionWindow.to_dict()`` uses ``asdict`` and therefore embeds the whole
+    history.  Appending that dict to the history made every snapshot contain all
+    previous ones (2^n growth).  Only the four declared fields belong in a
+    history entry.
+    """
+    return {
+        "start": window.start,
+        "end": window.end,
+        "reason": window.reason,
+        "declared_at": window.declared_at,
+    }
+
+
 def set_retention_window(
     dossier: IRDossier,
     *,
@@ -1087,8 +1103,11 @@ def set_retention_window(
         declared_at=declared_at,
         history=dossier.retention.history,
     )
-    if dossier.retention.to_dict() != RetentionWindow().to_dict():
-        window.history = [*dossier.retention.history, dossier.retention.to_dict()]
+    if _retention_snapshot(dossier.retention) != _retention_snapshot(RetentionWindow()):
+        window.history = [
+            *dossier.retention.history,
+            _retention_snapshot(dossier.retention),
+        ]
     if len(window.history) > 100:
         raise ValidationError("retention history exceeds the 100-change limit")
     dossier.retention = window

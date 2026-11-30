@@ -559,8 +559,11 @@ def build_recovery_order(entries: object) -> dict[str, Any]:
     """
     matrix = _loads(Dependency, entries, "entries")
     services = {entry.service: entry for entry in matrix}
+    # Count every declared dependency, including ones with no declared service:
+    # an undeclared dependency can never be satisfied, so its dependent must
+    # stay in ``blocked`` instead of entering the recovery order.
     indegree = {
-        name: len([dep for dep in entry.depends_on if dep in services])
+        name: len(entry.depends_on)
         for name, entry in services.items()
     }
     dependents: dict[str, list[str]] = {name: [] for name in services}

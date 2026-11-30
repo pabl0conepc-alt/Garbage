@@ -1289,6 +1289,40 @@ def diff_conversion(
         ),
     }
 
+def _eval_rendered_clause(clause: dict[str, Any], event: dict[str, Any]) -> bool:
+    """Evaluate one clause as it was actually rendered by ``convert_rule``.
+
+    ``convert_rule`` stores the backend field in ``field`` and the rule field in
+    ``original_field``; fixtures are written in rule-space fields, so the lookup
+    must use the original name.  A clause whose rendering was dropped (no
+    ``expression``) is absent from the emitted query and contributes no match.
+    """
+    expression = clause.get("expression")
+    if not isinstance(expression, str) or not expression:
+        return False
+    field = _text(clause.get("original_field")) or _text(clause.get("field"))
+    probe = {
+        "field": field,
+        "modifiers": [str(item).lower() for item in clause.get("modifiers", [])],
+        "values": clause.get("values", []),
+    }
+    return _eval_clause(probe, event)
+
+
+def _eval_rendered_selection(
+    groups: list[dict[str, Any]], event: dict[str, Any]
+) -> bool:
+    """Evaluate the rendered alternatives of one selection against a fixture."""
+    return any(
+        bool(group)
+        and all(
+            isinstance(clause, dict) and _eval_rendered_clause(clause, event)
+            for clause in group
+        )
+        for group in groups
+    )
+
+
 def validate_conversion(
     rule: Any, conversion: Any, events: Any
 ) -> dict[str, Any]:
@@ -1315,7 +1349,7 @@ def validate_conversion(
             groups = predicate.get("groups")
             if not isinstance(groups, list):
                 groups = []
-            selection_results[name] = _eval_selection(groups, event)
+            selection_results[name] = _eval_rendered_selection(groups, event)
         converted_match = _eval_ast(ast, selection_results)
         same = rule_match == converted_match
         equivalent += int(same)

@@ -864,7 +864,8 @@ def add_query_version(
     """G-0945: append one immutable version; earlier versions stay readable.
 
     ``fixture_digest`` pins the bytes this version is expected to replay on.
-    When omitted, the first replay adopts the digest it actually saw.
+    When omitted, the first replay adopts the digest it actually saw and writes
+    it back into the stored version, so later replays keep the same expectation.
     """
     if not isinstance(store, VersionedQuery):
         raise TypeError("store must be a VersionedQuery")
@@ -979,6 +980,20 @@ def replay_on_fixture(
         if expected_digest is not None
         else (recorded.fixture_digest or fixture.sha256)
     )
+    if expected_digest is None and not recorded.fixture_digest:
+        # The version is immutable, but the store is not: persist the digest
+        # the first replay actually saw so it cannot be recalculated later.
+        pinned = QueryVersion(
+            recorded.query_id,
+            recorded.version,
+            recorded.statement,
+            recorded.digest,
+            recorded.note,
+            recorded.created_at,
+            fixture.sha256,
+        )
+        store.versions[recorded.version - 1] = pinned
+        recorded = pinned
     replay_id = hashlib.sha256(
         f"{recorded.digest}|{fixture.sha256}|{recorded.version}".encode("utf-8")
     ).hexdigest()[:24]
