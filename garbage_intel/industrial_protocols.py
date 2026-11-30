@@ -212,7 +212,10 @@ def _modbus_function(code: int) -> tuple[str, str, int]:
 
 
 def parse_modbus_tcp(payload: object) -> dict[str, Any] | None:
-    """Decode Modbus TCP MBAP/PDU metadata without generating commands."""
+    """Decode Modbus TCP MBAP/PDU metadata without generating commands.
+
+    Catalogue item G-0566 (area 12).
+    """
     if isinstance(payload, Mapping) and "function_code" in payload:
         code = _to_int(payload["function_code"])
         name, category, base = _modbus_function(code)
@@ -267,7 +270,10 @@ def parse_modbus_tcp(payload: object) -> dict[str, Any] | None:
 
 
 def catalog_modbus_functions(codes: object = None) -> list[dict[str, Any]]:
-    """List known Modbus function codes; no request/test frames are produced."""
+    """List known Modbus function codes; no request/test frames are produced.
+
+    Catalogue item G-0567 (area 12).
+    """
     selected: Iterable[int]
     if codes is None:
         selected = sorted(_MODBUS_FUNCTIONS)
@@ -287,7 +293,10 @@ def catalog_modbus_functions(codes: object = None) -> list[dict[str, Any]]:
 
 
 def summarize_modbus_units(messages: object) -> list[dict[str, Any]]:
-    """Group observed Modbus units, functions and register address ranges."""
+    """Group observed Modbus units, functions and register address ranges.
+
+    Catalogue item G-0568 (area 12).
+    """
     units: dict[int, list[dict[str, Any]]] = {}
     for parsed in _parsed_or_bytes(messages, parse_modbus_tcp):
         units.setdefault(_to_int(parsed.get("unit_id")), []).append(parsed)
@@ -312,7 +321,10 @@ def summarize_modbus_units(messages: object) -> list[dict[str, Any]]:
 
 
 def parse_dnp3(payload: object) -> dict[str, Any] | None:
-    """Read DNP3 link-control and application function metadata passively."""
+    """Read DNP3 link-control and application function metadata passively.
+
+    Catalogue item G-0569 (area 12).
+    """
     if isinstance(payload, Mapping) and "link_function" in payload:
         return {
             "protocol": "DNP3", "link_function": str(payload["link_function"]),
@@ -370,7 +382,10 @@ def parse_dnp3(payload: object) -> dict[str, Any] | None:
 
 
 def find_dnp3_gaps(messages: object, max_gap_seconds: float = 1.0) -> dict[str, Any]:
-    """Report incomplete DNP3 fragments, missing sequence numbers and capture gaps."""
+    """Report incomplete DNP3 fragments, missing sequence numbers and capture gaps.
+
+    Catalogue item G-0570 (area 12).
+    """
     if not 0 < max_gap_seconds <= 86400:
         raise ValueError("max_gap_seconds must be between 0 and 86400")
     frames = [parsed for parsed in _parsed_or_bytes(messages, parse_dnp3)]
@@ -465,7 +480,10 @@ def _opcua_string(data: bytes, offset: int) -> tuple[str | None, int]:
 
 
 def parse_opcua(payload: object) -> dict[str, Any] | None:
-    """Read OPC UA TCP message headers, HEL fields and SecureChannel IDs."""
+    """Read OPC UA TCP message headers, HEL fields and SecureChannel IDs.
+
+    Catalogue item G-0571 (area 12).
+    """
     if isinstance(payload, Mapping) and "message_type" in payload:
         message_type = str(payload["message_type"]).upper()
         result: dict[str, Any] = {
@@ -515,8 +533,13 @@ def parse_opcua(payload: object) -> dict[str, Any] | None:
             if offset + 4 <= len(data):
                 certificate_length = struct.unpack_from("<i", data, offset)[0]
                 result["certificate_present"] = certificate_length > 0
-            if offset + 12 <= len(data):
-                sequence, request = struct.unpack_from("<II", data, offset + 4)
+            # An OPN message ends with its SequenceHeader (SequenceNumber and
+            # RequestId), after the variable-length SenderCertificate and
+            # ReceiverCertificateThumbprint ByteStrings.  Reading those two
+            # fields at a fixed offset mistook certificate bytes for the
+            # sequence/request IDs whenever a certificate was present.
+            if result["complete"] and len(data) >= 8:
+                sequence, request = struct.unpack_from("<II", data, len(data) - 8)
                 result.update({"sequence_number": sequence, "request_id": request})
         elif message_type in {"MSG", "CLO"} and len(data) >= 24:
             token, sequence, request = struct.unpack_from("<III", data, 12)
@@ -527,7 +550,10 @@ def parse_opcua(payload: object) -> dict[str, Any] | None:
 
 
 def group_opcua_sessions(messages: object) -> list[dict[str, Any]]:
-    """Group OPC UA messages by SecureChannel/session identifiers only."""
+    """Group OPC UA messages by SecureChannel/session identifiers only.
+
+    Catalogue item G-0571 (area 12).
+    """
     groups: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
     for value in _records(messages):
         parsed = parse_opcua(value)
@@ -550,7 +576,10 @@ def group_opcua_sessions(messages: object) -> list[dict[str, Any]]:
 
 
 def describe_opcua_security(messages: object) -> list[dict[str, Any]]:
-    """List declared OPC UA security modes/policies seen in negotiation."""
+    """List declared OPC UA security modes/policies seen in negotiation.
+
+    Catalogue item G-0572 (area 12).
+    """
     seen: dict[tuple[Any, Any, Any], int] = {}
     for value in _records(messages):
         parsed = parse_opcua(value)
@@ -591,7 +620,10 @@ def describe_opcua_security(messages: object) -> list[dict[str, Any]]:
 
 
 def parse_bacnet(payload: object) -> dict[str, Any] | None:
-    """Read BACnet/IP BVLC and NPDU headers from a passive frame."""
+    """Read BACnet/IP BVLC and NPDU headers from a passive frame.
+
+    Catalogue item G-0573 (area 12).
+    """
     if isinstance(payload, Mapping) and "bvlc_function" in payload:
         return {
             "protocol": "BACnet/IP",
@@ -652,7 +684,10 @@ def parse_bacnet(payload: object) -> dict[str, Any] | None:
 
 
 def list_bacnet_services(messages: object) -> list[dict[str, Any]]:
-    """Count BACnet services announced in captured frames (no discovery sent)."""
+    """Count BACnet services announced in captured frames (no discovery sent).
+
+    Catalogue item G-0574 (area 12).
+    """
     counts: Counter[tuple[str, str]] = Counter()
     for value in _records(messages):
         parsed = parse_bacnet(value)
@@ -672,7 +707,10 @@ def list_bacnet_services(messages: object) -> list[dict[str, Any]]:
 
 
 def parse_s7comm(payload: object) -> dict[str, Any] | None:
-    """Read S7comm message type, function and item metadata (never values)."""
+    """Read S7comm message type, function and item metadata (never values).
+
+    Catalogue item G-0575 (area 12).
+    """
     if isinstance(payload, Mapping) and "message_type" in payload:
         message_type = str(payload["message_type"]).upper()
         function = str(payload.get("function") or "").upper()

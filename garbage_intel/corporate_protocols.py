@@ -417,12 +417,19 @@ def _rpc_message(data: bytes) -> dict[str, Any] | None:
                 common["complete"] = False
             else:
                 flavor, length = struct.unpack_from(">II", message, offset)
-                offset += 8 + length
-                if length > len(message) - offset or offset + 4 > len(message):
+                offset += 8
+                # Check the verifier against the bytes that remain *before*
+                # advancing past it; otherwise a long verifier is rejected
+                # even though the whole reply was captured.
+                if length > len(message) - offset:
                     common["complete"] = False
                 else:
-                    accept_stat = struct.unpack_from(">I", message, offset)[0]
-                    offset += 4
+                    offset += length
+                    if offset + 4 > len(message):
+                        common["complete"] = False
+                    else:
+                        accept_stat = struct.unpack_from(">I", message, offset)[0]
+                        offset += 4
         if not common["complete"]:
             return None
         common.update({
@@ -434,7 +441,10 @@ def _rpc_message(data: bytes) -> dict[str, Any] | None:
 
 
 def parse_nfs3(payload: object) -> dict[str, Any] | None:
-    """Summarise an NFSv3 RPC call/reply without reconstructing file data."""
+    """Summarise an NFSv3 RPC call/reply without reconstructing file data.
+
+    Catalogue item G-0554 (area 12).
+    """
     if isinstance(payload, Mapping) and "operation" in payload and "program" not in payload:
         procedure = _to_int(_first(payload, ("procedure", "procedure_id", "operation_code")))
         if procedure == 0 and str(payload["operation"]).isdigit():
@@ -486,6 +496,8 @@ def parse_nfs4(payload: object) -> dict[str, Any] | None:
     exporter or a synthetic capture); otherwise ``operations_source`` says so.
     Callers may pass a mapping with an ``operations`` list to label operations
     decoded by their own tool.
+
+    Catalogue item G-0555 (area 12).
     """
     supplied: list[Any] | None = None
     if isinstance(payload, Mapping):
@@ -575,7 +587,10 @@ def _nfs4_operation_name(value: object) -> str:
 
 
 def parse_kerberos(payload: object) -> dict[str, Any] | None:
-    """Read public Kerberos AS/TGS request/reply metadata from DER bytes."""
+    """Read public Kerberos AS/TGS request/reply metadata from DER bytes.
+
+    Catalogue item G-0556 (area 12).
+    """
     data = _payload(payload)
     if data is None:
         if not isinstance(payload, Mapping):
@@ -639,7 +654,10 @@ def parse_kerberos(payload: object) -> dict[str, Any] | None:
 
 
 def parse_ldap(payload: object) -> dict[str, Any] | None:
-    """Read an LDAPMessage's ID, protocolOp and public result/filter metadata."""
+    """Read an LDAPMessage's ID, protocolOp and public result/filter metadata.
+
+    Catalogue item G-0557 / G-0558 (area 12).
+    """
     data = _payload(payload)
     if data is None:
         if not isinstance(payload, Mapping) or "operation" not in payload:
@@ -691,7 +709,10 @@ def parse_ldap(payload: object) -> dict[str, Any] | None:
 
 
 def group_ldap_transactions(messages: object) -> list[dict[str, Any]]:
-    """Group LDAP messages by message ID (no values or DNs retained)."""
+    """Group LDAP messages by message ID (no values or DNs retained).
+
+    Catalogue item G-0557 (area 12).
+    """
     groups: dict[int, list[dict[str, Any]]] = {}
     for value in _records(messages):
         parsed = parse_ldap(value)
@@ -711,7 +732,10 @@ def group_ldap_transactions(messages: object) -> list[dict[str, Any]]:
 
 
 def classify_ldap_operations(messages: object) -> dict[str, Any]:
-    """Count LDAP queries, modifications, authentication and other operations."""
+    """Count LDAP queries, modifications, authentication and other operations.
+
+    Catalogue item G-0558 (area 12).
+    """
     counts: Counter[str] = Counter()
     details: list[dict[str, Any]] = []
     for value in _records(messages):
@@ -732,7 +756,10 @@ def classify_ldap_operations(messages: object) -> dict[str, Any]:
 
 
 def parse_rdp_negotiation(payload: object) -> dict[str, Any] | None:
-    """Summarise an RDP Negotiation Request/Response or Failure packet."""
+    """Summarise an RDP Negotiation Request/Response or Failure packet.
+
+    Catalogue item G-0559 (area 12).
+    """
     data = _payload(payload)
     if data is None:
         if not isinstance(payload, Mapping) or "stage" not in payload:
@@ -774,9 +801,13 @@ def parse_rdp_negotiation(payload: object) -> dict[str, Any] | None:
         "decrypted": False,
     }
     if packet_type == 1:
-        result["requested_protocols"] = [
-            name for bit, name in _RDP_PROTOCOLS.items() if value & bit
-        ] or [f"0x{value:08X}"]
+        # RDP4 is represented by a zero bitmask: a plain ``value & bit`` test
+        # can never select it.  Name it explicitly instead of emitting an
+        # opaque "0x00000000" label.
+        result["requested_protocols"] = (
+            ["RDP4"] if value == 0 else
+            [name for bit, name in _RDP_PROTOCOLS.items() if bit and value & bit]
+        ) or [f"0x{value:08X}"]
     elif packet_type == 2:
         result["selected_protocols"] = [_RDP_PROTOCOLS.get(value, f"0x{value:08X}")]
     else:
@@ -793,7 +824,10 @@ _SSH_BANNER = re.compile(rb"^SSH-(?P<version>\d+\.\d+)-(?P<software>[^\s]+)(?:\s
 
 
 def parse_ssh_banner(payload: object) -> dict[str, Any] | None:
-    """Read the cleartext SSH identification string (no host/user data)."""
+    """Read the cleartext SSH identification string (no host/user data).
+
+    Catalogue item G-0560 (area 12).
+    """
     if isinstance(payload, Mapping):
         version = str(payload.get("protocol_version") or "")
         if not version:
@@ -829,7 +863,10 @@ _SSH_KEX_FIELDS = (
 
 
 def parse_ssh_algorithms(payload: object) -> dict[str, Any] | None:
-    """Read a cleartext SSH KEXINIT packet's announced algorithm name-lists."""
+    """Read a cleartext SSH KEXINIT packet's announced algorithm name-lists.
+
+    Catalogue item G-0560 (area 12).
+    """
     if isinstance(payload, Mapping):
         fields = {
             name: [str(item) for item in payload.get(name, ())]
@@ -880,7 +917,10 @@ _FTP_VERSION = re.compile(
 
 
 def inventory_ftp(messages: object) -> dict[str, Any] | None:
-    """Inventory FTP versions and cleartext command names (never arguments)."""
+    """Inventory FTP versions and cleartext command names (never arguments).
+
+    Catalogue item G-0561 (area 12).
+    """
     lines = _lines(messages)
     if not lines:
         return None
@@ -908,7 +948,10 @@ def inventory_ftp(messages: object) -> dict[str, Any] | None:
 
 
 def detect_ftps(messages: object) -> dict[str, Any] | None:
-    """Recognise explicit/implicit FTPS from negotiation only; never decrypt."""
+    """Recognise explicit/implicit FTPS from negotiation only; never decrypt.
+
+    Catalogue item G-0562 (area 12).
+    """
     lines = _lines(messages)
     auth_commands: set[str] = set()
     protection: set[str] = set()
@@ -954,7 +997,10 @@ def detect_ftps(messages: object) -> dict[str, Any] | None:
 
 
 def parse_smtp_ehlo(messages: object) -> dict[str, Any] | None:
-    """Read SMTP EHLO/HELO capabilities advertised in a captured dialogue."""
+    """Read SMTP EHLO/HELO capabilities advertised in a captured dialogue.
+
+    Catalogue item G-0563 (area 12).
+    """
     lines = _lines(messages)
     if not lines:
         return None
@@ -1008,7 +1054,10 @@ _STARTTLS_SUCCESS = {"SMTP": "220", "POP3": "+OK"}
 
 
 def parse_starttls(messages: object) -> dict[str, Any] | None:
-    """Summarise an observed STARTTLS/STLS negotiation (no TLS is executed)."""
+    """Summarise an observed STARTTLS/STLS negotiation (no TLS is executed).
+
+    Catalogue item G-0564 (area 12).
+    """
     if isinstance(messages, Mapping):
         protocol = str(messages.get("protocol") or "").upper()
         response = str(messages.get("response") or "")
@@ -1068,7 +1117,6 @@ _LEGACY_SIGNATURES: tuple[tuple[str, bytes], ...] = (
     ("Telnet", b"\xff\xfe"),
     ("VNC-RFB", b"RFB 003."),
     ("VNC-RFB", b"RFB 004."),
-    ("HTTP/1.0", b" HTTP/1.0\r\n"),
 )
 
 _LEGACY_LINE = (
@@ -1078,11 +1126,18 @@ _LEGACY_LINE = (
     ("IMAP4", re.compile(rb"(?m)^\* (?:OK|PREAUTH)[ \r\n]")),
     ("NNTP", re.compile(rb"(?m)^200[ \r\n]")),
     ("Finger", re.compile(rb"(?m)^Login: ")),
+    # A request line ("GET / HTTP/1.0") and a status line
+    # ("HTTP/1.0 200 OK") are both passive HTTP/1.0 evidence.  A plain
+    # substring required a leading space, so only request lines matched.
+    ("HTTP/1.0", re.compile(rb"(?m)^(?:[A-Z]+\s+\S+\s+)?HTTP/1\.0[ \r\n]")),
 )
 
 
 def detect_legacy_plaintext(payload: object) -> list[dict[str, Any]]:
-    """Match passive signatures of cleartext legacy protocols in supplied bytes."""
+    """Match passive signatures of cleartext legacy protocols in supplied bytes.
+
+    Catalogue item G-0565 (area 12).
+    """
     data = _payload(payload)
     if data is None:
         text = _text(payload)
