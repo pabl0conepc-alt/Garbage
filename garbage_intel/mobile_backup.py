@@ -460,7 +460,11 @@ def import_backup_readonly(root: str | Path) -> dict[str, Any]:
 
 
 def compare_backups(left: Any, right: Any) -> dict[str, Any]:
-    """G-0327: diff two authorized backup indexes by path, size and hash."""
+    """G-0327: diff two authorized backup indexes by path, size and hash.
+
+    Only indexed metadata is compared: no file content is read and no device or
+    network endpoint is contacted.
+    """
     old, new = _index_files(left), _index_files(right)
     added = sorted(set(new) - set(old))
     removed = sorted(set(old) - set(new))
@@ -488,6 +492,8 @@ def compare_backups(left: Any, right: Any) -> dict[str, Any]:
         "changed_count": len(changed),
         "left_count": len(old),
         "right_count": len(new),
+        "content_read": False,
+        "read_only": True,
     }
 
 
@@ -689,7 +695,11 @@ def parse_mdm_log(text: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def parse_app_inventory(data: Any) -> dict[str, Any]:
-    """G-0331: interpret managed/unmanaged app inventories when separated."""
+    """G-0331: interpret managed/unmanaged app inventories when separated.
+
+    Only package identifiers and versions are returned: personal content is
+    never inferred from an inventory entry.
+    """
     if isinstance(data, str):
         stripped = data.strip()
         if stripped.startswith(("[", "{")):
@@ -780,6 +790,8 @@ def parse_app_inventory(data: Any) -> dict[str, Any]:
         "managed_count": len(groups["managed"]),
         "unmanaged_count": len(groups["unmanaged"]),
         "package_count": sum(len(group) for group in groups.values()),
+        "personal_content_returned": False,
+        "read_only": True,
     }
 
 
@@ -795,7 +807,11 @@ def _policy_leaves(data: Any) -> dict[str, Any]:
 
 
 def compare_mdm_policies(older: Any, newer: Any) -> dict[str, Any]:
-    """G-0332: compare declared MDM policies between two export dates."""
+    """G-0332: compare declared MDM policies between two export dates.
+
+    Only declared values are diffed: no policy is applied, installed or
+    enforced on a device.
+    """
     before, after = _policy_leaves(older), _policy_leaves(newer)
     added, removed, changed = [], [], []
     for path in sorted(set(before) | set(after)):
@@ -815,6 +831,8 @@ def compare_mdm_policies(older: Any, newer: Any) -> dict[str, Any]:
         "unchanged_count": len(set(before) & set(after)) - len(changed),
         "older_leaf_count": len(before),
         "newer_leaf_count": len(after),
+        "policies_applied": False,
+        "read_only": True,
     }
 
 
@@ -885,6 +903,9 @@ def validate_mobileconfig(data: Any) -> dict[str, Any]:
         ),
         "identifier_digest": identifier_digest,
         "signed": bool(source.get("signature")),
+        # Presence of a signature blob is not cryptographic verification: the
+        # documented non-goal is that no external trust material is consulted.
+        "signature_verified": False,
         "removal_disallowed": bool(source.get("payloadremovaldisallowed", False)),
         "certificate_payload_count": sum(
             1 for item in payloads if isinstance(item, Mapping) and "certificate" in _key(item.get("payloadtype"))
