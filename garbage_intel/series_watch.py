@@ -511,8 +511,17 @@ def _validate_state(state: Any) -> None:
         _interval(state["interval_minutes"])
     if state.get("status") not in (None, "baseline", "unchanged", "changed"):
         raise ValidationError("watch state status is malformed")
+    if state.get("run_count") is not None:
+        try:
+            _bounded("run_count", state["run_count"], 0, 1_000_000)
+        except TypeError as exc:
+            raise ValidationError("watch state run_count is malformed") from exc
+    # A seal that is absent, blank or not a digest string must not silently
+    # disable tamper detection: dropping the seal is itself a tamper.
     declared = state.get("state_seal")
-    if isinstance(declared, str) and declared and declared != _digest(history):
+    if not isinstance(declared, str) or not re.fullmatch(r"[0-9a-f]{64}", declared):
+        raise ValidationError("watch state seal is missing or malformed")
+    if declared != _digest(history):
         raise ValidationError("watch state seal mismatch")
 
 

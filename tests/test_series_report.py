@@ -151,6 +151,22 @@ class SeriesReportTests(unittest.TestCase):
             ("inventory", "classification"),
         )
 
+    def test_parse_sections_accepts_any_bounded_iterable(self):
+        selected = (name for name in ("integrity", "inventory"))
+        report = sr.series_report_sections(_events(), selected)
+        self.assertEqual(report["order"], ["inventory", "integrity"])
+        with self.assertRaises(ValidationError):
+            sr.parse_sections({"inventory": True})
+
+    def test_unbounded_section_iterable_is_rejected_not_hung(self):
+        def endless():
+            yield "inventory"
+            while True:
+                yield "unknown"
+
+        with self.assertRaises(ValidationError):
+            sr.parse_sections(endless())
+
     def test_unknown_section_raises_validation_error(self):
         with self.assertRaises(ValidationError):
             sr.series_report_sections(_events(), "inventory,people")
@@ -210,6 +226,52 @@ class SeriesReportTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;", blob)
         self.assertNotIn("\x00", blob)
         self.assertIn("a|b", blob)  # safe in structured JSON
+
+    def test_people_field_variants_are_dropped(self):
+        def inventory(events):
+            return {
+                "series": [{
+                    "series_id": "s1",
+                    " author ": "SPACED_AUTHOR",
+                    "Author Name": "COMPOUND_AUTHOR",
+                    " EMAIL ": "SPACED_EMAIL",
+                    "token": "SECRET_TOKEN",
+                    "user\u200bname": "ZERO_WIDTH_USER",
+                    "value": events[0]["value"],
+                }],
+                "totals": {}, "issues": [], "notes": [], "valid": True,
+            }
+
+        with patch.object(sr, "inventory_series", inventory):
+            report = sr.series_report_sections(_events(), "inventory")
+        blob = json.dumps(report, ensure_ascii=False)
+        for value in ("SPACED_AUTHOR", "COMPOUND_AUTHOR", "SPACED_EMAIL",
+                      "SECRET_TOKEN", "ZERO_WIDTH_USER"):
+            self.assertNotIn(value, blob)
+        self.assertIn("value", blob)
+
+    def test_opaque_object_values_are_deterministic(self):
+        class Opaque:
+            def __init__(self, value):
+                self.value = value
+
+        def inventory(events):
+            return {
+                "series": [{
+                    "series_id": "s1",
+                    "opaque": Opaque(1),
+                    "tags": {Opaque(1), Opaque(2)},
+                }],
+                "totals": {}, "issues": [], "notes": [], "valid": True,
+            }
+
+        with patch.object(sr, "inventory_series", inventory):
+            first = sr.series_report_sections(_events(), "inventory")
+            second = sr.series_report_sections(_events(), "inventory")
+        self.assertEqual(first, second)
+        blob = json.dumps(first, ensure_ascii=False)
+        self.assertNotIn("0x", blob)  # default repr leaks a memory address
+        self.assertIn("&lt;Opaque&gt;", blob)  # escaped stable type token
 
     def test_section_payloads_carry_reason_codes_and_totals(self):
         report = sr.series_report_sections(_events())
@@ -293,12 +355,45 @@ class SeriesReportTests(unittest.TestCase):
         self.assertNotIn("<script>", content)
         self.assertIn("section,key,value", content)
 
+    def test_csv_formula_guard_covers_leading_whitespace(self):
+        def validation(events):
+            return {
+                "valid": True,
+                "issues": [],
+                "notes": ['  =HYPERLINK("http://evil")', "\t@SUM(A1,A2)", "  +2+2"],
+                "totals": {},
+            }
+
+        with patch.object(sr, "validate_series", validation):
+            content = sr.render_series_report(
+                _events(), sections="validation", format="csv"
+            )
+        self.assertIn("'  =HYPERLINK", content)
+        self.assertIn("'\t@SUM", content)
+        self.assertIn("'  +2+2", content)
+
     def test_markdown_escapes_pipe_and_record_content(self):
         content = sr.render_series_report(_events(), format="markdown")
         self.assertIn("# Series report", content)
         self.assertIn("a&#124;b", content)
         self.assertNotIn("<script>", content)
         self.assertIn("&lt;script&gt;", content)
+
+    def test_record_values_cannot_inject_markdown_lines(self):
+        def classified(events):
+            return {
+                "class": "flat\n## FAKE SECTION\n[click](http://evil)",
+                "reason_codes": [], "totals": {},
+            }
+
+        with patch.object(sr, "classify_series", classified):
+            report = sr.series_report_sections(_events(), "classification")
+            content = sr.render_series_report(format="markdown", report=report)
+        lines = content.splitlines()
+        self.assertFalse(any(line.startswith("## FAKE SECTION") for line in lines))
+        self.assertFalse(any(line.startswith("[click]") for line in lines))
+        self.assertIn("flat ## FAKE SECTION", content)
+        self.assertNotIn("\n", report["method_statement"])
 
     def test_render_prefers_upstream_export_serializer(self):
         def exporter(payload):

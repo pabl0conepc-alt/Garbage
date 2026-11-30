@@ -62,6 +62,7 @@ MAX_SERIES = getattr(_common, "MAX_SERIES", 500)
 MAX_TEXT = getattr(_common, "MAX_TEXT", 100_000)
 
 coerce_events = getattr(_common, "coerce_events", None)
+validate_events = getattr(_common, "validate_events", None)
 series_id = getattr(_common, "series_id", None) or getattr(_common, "series_key", None)
 Result = getattr(_common, "Result", None)
 
@@ -427,21 +428,47 @@ def classify_series(
     issues: list[str] = []
     notes = list(_NOTES)
     declared_total = 0
-    if isinstance(events, (list, tuple)):
-        declared_total = len(events)
-    elif isinstance(events, Mapping):
-        for key in _NESTED_KEYS:
-            nested = events.get(key)
-            if isinstance(nested, (list, tuple)):
-                declared_total = len(nested)
-                break
-        else:
-            declared_total = 1
-    if declared_total > len(records):
-        skipped = declared_total - len(records)
-        issues.append(_issue("MALFORMED_ENTRY_SKIPPED", f"{skipped} non-mapping entry/entries skipped"))
-    if declared_total > MAX_EVENTS:
-        issues.append(_issue("INPUT_TRUNCATED", f"{declared_total} entries reduced to {len(records)}"))
+    skipped = 0
+    truncated = False
+    # The shared validator reports input_entries/skipped/truncated for every
+    # documented source shape, including JSON text and bytes. Deriving them
+    # from the Python source type alone under-reports (or mislabels) records
+    # skipped/truncated during coercion on those paths.
+    if validate_events is not None:
+        try:
+            report = validate_events(events)
+        except (ValidationError, SeriesLimitError, TypeError, ValueError):
+            report = None
+        totals = getattr(report, "totals", None) if report is not None else None
+        if isinstance(totals, Mapping):
+            observed = totals.get("input_entries", 0)
+            counted = totals.get("skipped", 0)
+            if isinstance(observed, int) and not isinstance(observed, bool):
+                declared_total = observed
+            if isinstance(counted, int) and not isinstance(counted, bool):
+                skipped = counted
+            truncated = bool(totals.get("truncated"))
+    if not declared_total:
+        if isinstance(events, (list, tuple)):
+            declared_total = len(events)
+        elif isinstance(events, Mapping):
+            for key in _NESTED_KEYS:
+                nested = events.get(key)
+                if isinstance(nested, (list, tuple)):
+                    declared_total = len(nested)
+                    break
+            else:
+                declared_total = 1
+        if not skipped:
+            skipped = max(0, declared_total - len(records))
+    if skipped:
+        issues.append(
+            _issue("MALFORMED_ENTRY_SKIPPED", f"{skipped} non-mapping entry/entries skipped")
+        )
+    if truncated or declared_total > MAX_EVENTS:
+        issues.append(
+            _issue("INPUT_TRUNCATED", f"{declared_total} entries reduced to {len(records)}")
+        )
 
     moments: list[tuple[int, datetime]] = []
     undated = 0
@@ -458,7 +485,7 @@ def classify_series(
         "events": len(records),
         "dated": len(moments),
         "undated": undated,
-        "skipped": max(0, declared_total - len(records)),
+        "skipped": skipped,
         "buckets": 0,
         "spikes": 0,
         "drops": 0,

@@ -34,8 +34,8 @@ is used; the public API does not change.
 
 Return the chain head as `sha256:<64 lowercase hex>`. The same events with
 different dict key order produce the same head. Bad argument types raise
-`TypeError`/`ValueError`; malformed JSON text raises `ValidationError`.
-Use `seal_series` when a result with issues and notes is preferred.
+`TypeError`/`ValueError`; malformed JSON text and malformed records are data
+issues, never exceptions here (use `seal_series` to see those issues).
 
 ### `seal_series(events, *, algorithm="sha256") -> IntegrityResult`
 
@@ -63,9 +63,12 @@ may be the object returned by `seal_series`, its `as_dict()` mapping (so JSON
 round-trips work), or a bare digest string for head-only verification.
 `declared_digest` optionally overrides the declared head.
 
-A declared-digest mismatch, a malformed declaration and an unsupported
-algorithm are **issues, not exceptions**: `valid` becomes `False` and the
-reason code is recorded. Only unsupported argument *types* raise `TypeError`.
+A declared-digest mismatch, a malformed declaration (including a seal without
+a declared head) and an unsupported algorithm are **issues, not exceptions**:
+`valid` becomes `False` and the reason code is recorded. Only unsupported
+argument *types* raise `TypeError`. A bad `algorithm` field does not suppress
+the other comparisons: if a chain is declared, `first_mismatch_index` still
+points at the first divergent record.
 
 When a chain is available, verification stops at the first divergent index:
 
@@ -110,7 +113,7 @@ are documented in `SERIES_COMMON.md`.
 | `RECORD_SKIPPED` | non-mapping or otherwise malformed record skipped |
 | `EVENTS_COERCION_FAILED` | shared coercion rejected the supplied data |
 | `ALGORITHM_INVALID` | declared algorithm is not `sha256` |
-| `HEAD_INVALID` | declared head is not `sha256:<64 hex>` |
+| `HEAD_INVALID` | declared head is missing or is not `sha256:<64 hex>` |
 | `HEAD_MISMATCH` | declared head differs from the recomputed head |
 | `DECLARED_DIGEST_INVALID` | `declared_digest` argument is not a valid digest |
 | `CHAIN_INVALID` | declared chain is not a list of valid digests |

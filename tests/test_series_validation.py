@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import unittest
+from unittest.mock import patch
 
 from garbage_intel import series_validation as sv
 from garbage_intel.series_validation import (
@@ -268,6 +269,47 @@ class ValidateSeriesTests(unittest.TestCase):
         report = validate_series(events, max_issues=5)
         self.assertEqual(len(report.issues), 5)
         self.assertTrue(any("issue_limit_reached" in note for note in report.notes))
+
+    def test_reason_counts_read_the_first_code_not_text_in_details(self):
+        events = [
+            {
+                "event_id": "e-1",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "x reason=evil": "v",
+            }
+        ]
+        report = series_schema_report(events)
+        self.assertIn(UNKNOWN_FIELD, report["reason_counts"])
+        self.assertNotIn("evil", report["reason_counts"])
+        self.assertEqual(sum(report["reason_counts"].values()), len(report["issues"]))
+        for code in report["reason_counts"]:
+            self.assertIn(code, REASON_CODES)
+
+    def test_hostile_key_objects_never_abort_validation(self):
+        class Broken:
+            def __str__(self):
+                raise RuntimeError("boom")
+
+        events = [
+            {Broken(): "v", "event_id": "e-1", "timestamp": "2026-01-01T00:00:00Z"}
+        ]
+        report = validate_series(events)
+        self.assertFalse(report.valid)
+        self.assertIn(UNKNOWN_FIELD, _codes(report))
+        self.assertNotIn("boom", json.dumps(report.as_dict()))
+
+    def test_malformed_timezone_review_becomes_a_note(self):
+        broken = {
+            "reviewed_sources": "not-a-number",
+            "divergences": None,
+            "unresolved": None,
+        }
+        with patch.object(
+            sv.temporal_hunt, "review_timezone_divergence", return_value=broken
+        ):
+            report = validate_series(_events())
+        self.assertEqual(report.issues, [])
+        self.assertTrue(any("timezone_review_failed" in note for note in report.notes))
 
 
 class SeriesSchemaReportTests(unittest.TestCase):

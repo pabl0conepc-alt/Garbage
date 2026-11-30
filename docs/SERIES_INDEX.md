@@ -26,9 +26,18 @@ canonical payload and is deliberately independent of provenance and native
 ids, so the same content from two systems forms one series with two provenance
 entries. Provenance systems are kept as separate, sorted values — never fused.
 
-A matching signature is **content identity**, not authenticity: it does not
-prove who produced an event, when, or why. No person or attribution field is
-inferred.
+`series_id` is derived from the same normalised payload (through the shared
+`series_common.series_id` primitive when available), so it is independent of
+provenance and native ids: the same content arriving from two systems keeps one
+series identity. A matching signature is **content identity**, not authenticity:
+it does not prove who produced an event, when, or why. No person or attribution
+field is inferred.
+
+Determinism is enforced in the payload itself: set/frozenset values are sorted
+by their canonical form, so hash randomisation cannot change a signature between
+rebuilds or between separate processes. Caller objects with a broken `__str__`
+are rendered as a stable `<unserialisable:<type>>` marker; malformed entries are
+counted in `totals['skipped']` instead of aborting the batch.
 
 ## Document format
 
@@ -67,7 +76,8 @@ bytes.
 ### `build_series_index(events) -> IndexResult`
 
 Accepts a list/tuple, a `{"events": ...}` wrapper, JSON text or UTF-8/ASCII
-bytes. `result.value` is the index document. Malformed entries are counted in
+bytes. `result.value` is the index document. Malformed entries — including
+hostile mappings and values that cannot be stringified — are counted in
 `totals['skipped']`; wrong source *types* raise `TypeError`; input beyond the
 shared `MAX_EVENTS` bound is truncated and reported in `totals['truncated']`.
 The document is validated against `MAX_INDEX_BYTES` before it is returned.
@@ -84,14 +94,20 @@ The document is validated against `MAX_INDEX_BYTES` before it is returned.
 
 Results are sorted by `series_id` and capped at `limit` (clamped to
 `MAX_QUERY_LIMIT = 1000`). `totals` reports `matched`, `returned`, `limit` and
-the total `series` count. Invalid filter arguments raise `ValidationError`.
+the total `series` count. Both sides of a time comparison are normalised to the
+canonical UTC form, so a valid non-canonical declaration in the index (for
+example `+00:00` instead of `Z`) is compared correctly. Invalid filter arguments
+— zero/negative limits, a non-string signature, a bad provenance value, bad
+timestamps or an inverted window — raise `ValidationError`.
 
 ### `write_index(index, path, directory) -> IndexResult`
 
 Serialises and persists the document. `directory` is the caller-supplied
 containment root; `path` may be relative to it or absolute inside it. Any path
 resolving outside the directory — including `..` escapes and symlinks — is
-refused with `ValidationError`. The write uses a temporary file in the same
+refused with `ValidationError`; hostile paths (embedded NUL bytes, symlink
+loops) fail closed with the same error instead of leaking a raw OS exception.
+The write uses a temporary file in the same
 directory plus `os.replace`, with `fsync` and cleanup on failure, so readers
 never observe a partially written index. `value` is the resolved path string;
 `totals['bytes']` is the byte count written.
@@ -102,9 +118,11 @@ Applies the same containment check, then rejects with `ValidationError`:
 
 * files larger than `MAX_INDEX_BYTES` (10 MiB) — checked from `stat()` before
   reading and again after reading;
-* missing files, symlinks and unreadable files;
+* missing files, symlinks (checked on the unresolved path components, including
+  links that point back inside the directory) and unreadable files;
 * non-UTF-8 bytes, invalid JSON, schema/field mismatches, duplicate series ids,
-  invalid timestamps/counts and canonical re-serialisation above the byte cap.
+  invalid or reversed timestamps, invalid counts and canonical re-serialisation
+  above the byte cap.
 
 Oversize failures raise `SeriesLimitError`, a `ValidationError` subclass, so
 callers can catch either. A valid file returns the parsed document in `value`.
@@ -130,8 +148,10 @@ check byte stability without touching the filesystem.
 python3 -m unittest tests.test_series_index -v
 ```
 
-The 24 tests cover byte-identical round-trips, input-order independence,
-non-mutation, skipped/truncated accounting, all query filters and limits,
-atomic `os.replace` writes, directory containment (absolute paths, `..` and
-symlinks), oversize/malformed rejection and the absence of database or SQL
-usage.
+The 32 tests cover byte-identical round-trips (including set-valued payloads
+across processes), input-order independence, provenance-independent series ids,
+non-mutation, skipped/truncated accounting and hostile values, all query filters
+and limits (including non-canonical timestamp forms), atomic `os.replace`
+writes, directory containment (absolute paths, `..`, symlinks and NUL bytes),
+oversize/malformed/reversed-timestamp rejection and the absence of database or
+SQL usage.

@@ -56922,7 +56922,7 @@
       ],
       "status": "existing",
       "evidence": "Real, tested offline functions that track event streams: `garbage_intel/temporal_hunt.py:543` `detect_frequency_shifts` (bucket counts, spikes/drops; G-0918) and `:921` `telemetry_gaps` (G-0924); `garbage_intel/hunt_timeline.py:1128` `sliding_window_counts` (G-0917) and `:468` `render_timeline` (G-0907). Tests: `tests/test_w3_19b.py:22`, `tests/test_w3_19a.py:357`. Docs: `docs/W3_19B.md:21`, `:27`; `docs/W3_19A.md:18`, `:28`.",
-      "notes": "Library-level implementation (pure, stdlib, operator-supplied events; no people profiling). Caveat: the HTTP/UI W3 route is a projection stub — `garbage_intel/api.py:1015` `_w3_analyze` returns counts/digests with `\"status\": \"projected\"` and never calls these functions.",
+      "notes": "Library-level implementation (pure, stdlib, operator-supplied events; no people profiling). Caveat: the HTTP/UI W3 route is a projection stub — `garbage_intel/api.py:1198` `_w3_analyze` returns counts/digests with `\"status\": \"projected\"` and never calls these functions.",
       "source": "agent-33-classification.md",
       "proposal_count": 81
     },

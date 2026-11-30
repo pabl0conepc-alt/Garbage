@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import subprocess
+import sys
 import unittest
 
 from garbage_intel import series_common, series_explain, temporal_hunt
@@ -278,6 +281,113 @@ class SeriesExplainTests(unittest.TestCase):
         self.assertTrue(issubclass(series_explain.ExplanationResult, Result))
         self.assertIs(series_explain.coerce_events, series_common.coerce_events)
         self.assertIs(series_explain.series_id, series_common.series_id)
+
+
+class AdversarialRegressionTests(unittest.TestCase):
+    """Bugs found by trying to break the explanation contract."""
+
+    _CAUSAL = (
+        "caused by", "caused the", "led to", "triggered by", "triggered the",
+        "because of", "responsible for", "as a result of", "proves that",
+    )
+
+    def test_caller_text_cannot_emit_causal_claims(self):
+        # An event_id is caller-controlled and lands in an EVENT_NOT_FOUND
+        # issue detail. It must not turn a statement into an attribution.
+        hostile = "attacker caused by magic led to disaster because of luck"
+        result = series_explain.explicar(_events(), annotations=[{
+            "event_id": hostile, "category": "review",
+            "reason": "Declared.", "evidence_ref": "ref-x",
+        }])
+        emitted = [s["text"].lower() for s in result.statements]
+        emitted += [item.lower() for item in result.issues]
+        emitted += [item.lower() for item in result.notes]
+        for text in emitted:
+            for phrase in self._CAUSAL:
+                self.assertNotIn(phrase, text, text)
+        self.assertTrue(any("declared alongside" in text for text in emitted))
+
+    def test_people_fields_and_non_json_values_are_not_copied(self):
+        events = _events()
+        events[0].update({
+            "user": "alice", "email": "a@example.test", "author": "Bob",
+            "tags": {"b", "a", "c"}, "blob": b"abc",
+            "provenance": {"author": "Carol", "system": "edr"},
+        })
+        annotations = [{
+            "event_id": "e1", "category": "review", "reason": "ok",
+            "evidence_ref": "r1", "provenance": {"labels": {"y", "x"}},
+        }]
+        result = series_explain.explicar(events, annotations=annotations)
+        payload = json.dumps(result.as_dict(), sort_keys=True, ensure_ascii=True)
+        for token in ("alice", "a@example.test", "Bob", "Carol", '"user"',
+                      '"email"', '"author"'):
+            self.assertNotIn(token, payload)
+        self.assertIn("edr", payload)  # declared, non-people provenance survives
+        # Sets and bytes are normalised so as_dict() is truly JSON-ready.
+        self.assertIsInstance(json.loads(payload), dict)
+        annotated_event = result.annotated_events[0]["event"]
+        self.assertEqual(["a", "b", "c"], annotated_event["tags"])
+        self.assertEqual({"__series_common_bytes__": "616263"}, annotated_event["blob"])
+
+    def test_deterministic_under_hash_seed(self):
+        script = (
+            "import hashlib, json\n"
+            "from garbage_intel import series_explain as se\n"
+            "events=[{'event_id':'e1','timestamp':'2026-01-01T00:00:00Z',"
+            "'source':'h','timezone':'UTC','tags':{'b','a','c','d','e'},"
+            "'blob':b'xy'}]\n"
+            "r=se.explicar(events, annotations=[{'event_id':'e1',"
+            "'category':'review','reason':{'tags':{'d','c','b','a'}},"
+            "'evidence_ref':{'labels':{'z','y','x'}},"
+            "'provenance':{'labels':{'z','y','x'}}}])\n"
+            "payload=json.dumps(r.as_dict(), sort_keys=True, ensure_ascii=True)\n"
+            "print(hashlib.sha256(payload.encode()).hexdigest())\n"
+        )
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        digests = []
+        for seed in ("1", "2"):
+            env = dict(os.environ, PYTHONHASHSEED=seed)
+            proc = subprocess.run([sys.executable, "-c", script], cwd=root,
+                                  env=env, capture_output=True, text=True, check=True)
+            digests.append(proc.stdout.strip())
+        self.assertEqual(digests[0], digests[1])
+        self.assertTrue(digests[0])
+
+    def test_annotation_order_independence_with_equal_sort_keys(self):
+        def annotations():
+            return [
+                {"event_id": "e1", "category": "review", "reason": "ok",
+                 "evidence_ref": "r", "provenance": {"artifact": "first"}},
+                {"event_id": "e1", "category": "review", "reason": "ok",
+                 "evidence_ref": "r", "provenance": {"artifact": "second"}},
+            ]
+
+        first = series_explain.explicar(_events(), annotations=annotations())
+        second = series_explain.explicar(_events(), annotations=list(reversed(annotations())))
+        left = json.dumps(first.as_dict(), sort_keys=True, ensure_ascii=True)
+        right = json.dumps(second.as_dict(), sort_keys=True, ensure_ascii=True)
+        self.assertEqual(left, right)
+
+    def test_statement_provenance_is_never_empty(self):
+        statement = series_explain._statement("NO_CAUSAL_INFERENCE", "text", "", [], {})
+        for field in ("artifact", "field", "stable_id"):
+            self.assertTrue(statement["provenance"][field], field)
+
+    def test_evidence_only_truncation_registers_its_reason(self):
+        result = series_explain.explicar(
+            _events(),
+            annotations=[{
+                "event_id": "e1", "category": "review", "reason": "ok",
+                "evidence_ref": [f"ref-{index:04d}" for index in range(600)],
+            }],
+            max_evidence_refs=500,
+        )
+        self.assertTrue(result.truncated)
+        self.assertTrue(any("OUTPUT_BOUNDED: evidence_refs" in item
+                            for item in result.issues), result.issues)
+        self.assertTrue(any(entry["code"] == "OUTPUT_BOUNDED"
+                            for entry in result.reasons), result.reasons)
 
 
 if __name__ == "__main__":  # pragma: no cover

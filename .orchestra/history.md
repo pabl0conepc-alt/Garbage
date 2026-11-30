@@ -110,3 +110,7 @@
 - [10:38] T002 — done. P02 series catalog, 17 tests passing
 - [10:39] T014 — done. P14 docs/status bookkeeping, 9 Anomalias rows closed (207/348/134/43)
 - [10:40] T011 — done. P11 read-only series API, 20 tests passing
+- [10:48] D09 (ETAPA 003 debug) — PASS: 273/273 series tests; route guard updated to 315.
+- [10:50] D10 (ETAPA 003 debug) — PASS with 3 non-blocking advisories; no policy violations.
+- [10:53] D08 defects fixed: route guards 315, PROGRESS updated, stale citation repaired.
+- [11:30] ETAPA 003 Fase B complete — 10 agents, 43 bugs fixed across series modules and API.

@@ -260,6 +260,40 @@ class StatePathTests(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 sw.watch_series(_events("alpha"), state_path=path, now=_at(1))
 
+    def test_missing_or_malformed_state_seal_is_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = _state(td)
+            sw.watch_series(_events("alpha"), state_path=path, now=NOW)
+            for mutation in ("missing", "blank", "null", "non_string"):
+                with self.subTest(mutation=mutation):
+                    stored = json.loads(path.read_text(encoding="utf-8"))
+                    stored["history"][0]["head"] = "tampered"
+                    if mutation == "missing":
+                        stored.pop("state_seal")
+                    elif mutation == "blank":
+                        stored["state_seal"] = ""
+                    elif mutation == "null":
+                        stored["state_seal"] = None
+                    else:
+                        stored["state_seal"] = 12345
+                    path.write_text(json.dumps(stored, sort_keys=True), encoding="utf-8")
+                    with self.assertRaises(ValidationError):
+                        sw.read_watch_state(path)
+                    with self.assertRaises(ValidationError):
+                        sw.watch_series(_events("alpha"), state_path=path, now=_at(1))
+
+    def test_non_integer_run_count_is_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = _state(td)
+            sw.watch_series(_events("alpha"), state_path=path, now=NOW)
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            stored["run_count"] = "not-a-number"
+            sw.write_watch_state(stored, path)
+            with self.assertRaises(ValidationError):
+                sw.read_watch_state(path)
+            with self.assertRaises(ValidationError):
+                sw.watch_series(_events("alpha"), state_path=path, now=_at(1))
+
     def test_bad_bounds_raise(self):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaises(ValidationError):

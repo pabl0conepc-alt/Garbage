@@ -11,7 +11,11 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from garbage_intel import series_catalog as sc
 
@@ -57,6 +61,28 @@ class SeriesCatalogTests(unittest.TestCase):
         self.assertEqual([row["series_id"] for row in forward["series"]], [row["series_id"] for row in backward["series"]])
         self.assertEqual(forward.as_dict(), backward.as_dict())
         self.assertEqual(json.dumps(forward.as_dict(), sort_keys=True), json.dumps(backward.as_dict(), sort_keys=True))
+
+    def test_series_id_is_independent_of_python_hash_seed(self):
+        repo = str(Path(__file__).resolve().parents[1])
+        probe = (
+            "import sys;sys.path.insert(0, %r);"
+            "from garbage_intel import series_catalog as c;"
+            "r = c.inventory_series([{'native_id': 'x', 'timestamp': '2026-01-01T00:00:00Z',"
+            "'raw': {'alpha', 'beta', 'gamma', 'delta', 'epsilon'}, 'kind': 'metric'}]);"
+            "print(r['series'][0]['series_id'], r['series'][0]['content_hashes'][0])" % repo
+        )
+        outputs = []
+        for seed in ("0", "1", "7"):
+            with self.subTest(seed=seed):
+                env = dict(os.environ, PYTHONHASHSEED=seed)
+                outputs.append(subprocess.check_output(
+                    [sys.executable, "-c", probe], cwd=repo, env=env, text=True,
+                ).strip())
+        self.assertEqual(len(set(outputs)), 1, outputs)
+        first = sc._canonical_text({"tags": {"alpha", "beta", "gamma"}})
+        second = sc._canonical_text({"tags": set(reversed(["alpha", "beta", "gamma"]))})
+        self.assertEqual(first, second)
+        self.assertEqual(first, '{"tags":["alpha","beta","gamma"]}')
 
     def test_catalog_entries_are_sorted_by_entry_id(self):
         report = sc.inventory_series([make_event("b"), make_event("a", system="beta")])
@@ -125,6 +151,24 @@ class SeriesCatalogTests(unittest.TestCase):
         self.assertEqual(report["series"][0]["provenance"], {})
         self.assertEqual(report["totals"]["provenance_systems"], 1)
 
+    def test_nested_provenance_mapping_cannot_carry_person_fields(self):
+        event = {
+            "native_id": "p",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "raw": "opaque",
+            "provenance": {
+                "username": "alice",
+                "email": "alice@example.test",
+                "system": "alpha",
+            },
+        }
+        report = sc.inventory_series([event])
+        dump = json.dumps(report.as_dict())
+        for needle in ("alice", "example.test", "username", "email"):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, dump)
+        self.assertEqual(report["series"][0]["provenance"], {"provenance.system": "alpha"})
+
     # -- duplicate reporting ------------------------------------------------
 
     def test_duplicate_native_ids_are_reported(self):
@@ -154,6 +198,19 @@ class SeriesCatalogTests(unittest.TestCase):
         self.assertEqual(sorted(group["native_ids"]), ["one", "two"])
         self.assertEqual(report["totals"]["events"], 2)
         self.assertEqual(report["series"][0]["event_count"], 1)
+
+    def test_duplicate_events_are_not_double_counted_across_overlapping_groups(self):
+        identical = [make_event("dup", raw="same") for _ in range(3)]
+        report = sc.inventory_series(identical)
+        self.assertEqual(report["totals"]["duplicate_events"], 2)
+
+        chain = [
+            make_event("dup", raw="one"),
+            make_event("dup", raw="two"),
+            make_event("other", raw="two"),
+        ]
+        report = sc.inventory_series(chain)
+        self.assertEqual(report["totals"]["duplicate_events"], 2)
 
     # -- result surface and safety ------------------------------------------
 
@@ -234,6 +291,24 @@ class SeriesCatalogTests(unittest.TestCase):
             self.assertTrue(report["totals"]["truncated"])
             self.assertEqual(report["totals"]["events"], sc.MAX_EVENTS)
             self.assertIn("INPUT_TRUNCATED", codes(report["notes"]))
+
+    def test_oversized_wrapper_json_text_and_bytes_are_reported_truncated(self):
+        events = [make_event(f"id-{index}", raw=f"raw-{index}") for index in range(sc.MAX_EVENTS + 2)]
+        text = json.dumps(events)
+        for variant in ({"events": text}, {"events": text.encode("utf-8")}):
+            with self.subTest(variant=type(variant["events"]).__name__):
+                report = sc.inventory_series(variant)
+                self.assertTrue(report["totals"]["truncated"])
+                self.assertEqual(report["totals"]["events"], sc.MAX_EVENTS)
+                self.assertIn("INPUT_TRUNCATED", codes(report["notes"]))
+
+    def test_memoryview_json_source_matches_list(self):
+        events = [make_event("a"), make_event("b", timestamp="2026-01-01T00:01:00Z")]
+        payload = json.dumps(events).encode("utf-8")
+        self.assertEqual(
+            sc.inventory_series(memoryview(payload)).as_dict(),
+            sc.inventory_series(events).as_dict(),
+        )
 
 
 if __name__ == "__main__":

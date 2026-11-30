@@ -146,12 +146,22 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@")
 # Names that identify people or accounts; never copied into an export.
 _PEOPLE_FIELDS = frozenset(
     {
-        "author", "committer", "tagger", "name", "full_name", "display_name",
-        "email", "e_mail", "user", "username", "user_name", "login", "actor",
-        "owner", "who", "contact", "author_name", "author_email",
-        "committer_name", "committer_email", "password", "token", "api_key",
+        "author", "committer", "tagger", "name", "full_name", "fullname",
+        "display_name", "nickname", "email", "e_mail", "email_address", "mail",
+        "user", "username", "user_name", "user_id", "login", "actor",
+        "actor_name", "owner", "owner_id", "who", "contact", "author_name",
+        "author_email", "author_id", "committer_name", "committer_email",
+        "created_by", "updated_by", "modified_by", "password", "token", "api_key",
     }
 )
+
+def _people_key(name: Any) -> str:
+    """Normalise a field name so ``EmailAddress`` matches ``email_address``."""
+    return re.sub(r"[^a-z0-9]", "", str(name).casefold())
+
+
+_PEOPLE_KEYS = frozenset(_people_key(name) for name in _PEOPLE_FIELDS)
+
 
 _STANDARD_NOTES = (
     "Offline only: no network, subprocess, execution or file write occurred.",
@@ -201,12 +211,23 @@ def canonical_cell(value: Any) -> str:
     )
 
 
+def _stable_key(value: Any) -> str:
+    """Hash-seed-independent ordering key for an already JSON-ready value."""
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=True, default=str)
+    except (TypeError, ValueError, RecursionError):  # pragma: no cover - defensive
+        return str(value)
+
+
 def _jsonable(value: Any) -> Any:
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value).hex()
     if isinstance(value, Mapping):
         return {str(key): _jsonable(item) for key, item in sorted(value.items(), key=lambda row: str(row[0]))}
-    if isinstance(value, (list, tuple, set, frozenset)):
+    if isinstance(value, (set, frozenset)):
+        return sorted((_jsonable(item) for item in value), key=_stable_key)
+    if isinstance(value, (list, tuple)):
         return [_jsonable(item) for item in value]
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
@@ -219,12 +240,12 @@ def _scrub(value: Any) -> Any:
         return {
             str(key): _scrub(item)
             for key, item in sorted(value.items(), key=lambda row: str(row[0]))
-            if str(key).casefold() not in _PEOPLE_FIELDS
+            if _people_key(key) not in _PEOPLE_KEYS
         }
     if isinstance(value, (list, tuple)):
         return [_scrub(item) for item in value]
     if isinstance(value, (set, frozenset)):
-        return [_scrub(item) for item in value]
+        return sorted((_scrub(item) for item in value), key=_stable_key)
     if isinstance(value, (bytes, bytearray, memoryview)):
         return {"__bytes__": bytes(value).hex()}
     if isinstance(value, (str, int, bool)) or value is None:
@@ -234,17 +255,42 @@ def _scrub(value: Any) -> Any:
     return str(value)
 
 
+def _clip_text(value: Any, limit: int) -> tuple[Any, bool]:
+    """Bound every string cell, preserving JSON types; report any clipping."""
+    if isinstance(value, str):
+        if len(value) > limit:
+            return _clean_text(value, limit), True
+        return value, False
+    if isinstance(value, Mapping):
+        result: dict[str, Any] = {}
+        clipped = False
+        for key, item in value.items():
+            result[key], hit = _clip_text(item, limit)
+            clipped = clipped or hit
+        return result, clipped
+    if isinstance(value, (list, tuple)):
+        items = []
+        clipped = False
+        for item in value:
+            new_item, hit = _clip_text(item, limit)
+            items.append(new_item)
+            clipped = clipped or hit
+        return items, clipped
+    return value, False
+
+
 def csv_cell(value: Any) -> str:
     """Guard a cell against spreadsheet formula injection.
 
     A leading ``=``, ``+``, ``-``, ``@``, tab or carriage return is prefixed
-    with an apostrophe even when preceded by whitespace.  Commas and newlines
-    are left for :mod:`csv` to quote, so the value remains readable.
+    with an apostrophe even when preceded by any Unicode whitespace (including
+    a non-breaking space).  Commas and newlines are left for :mod:`csv` to
+    quote, so the value remains readable.
     """
     text = _clean_text(value)
     if text[:1] in ("\t", "\r"):
         return "'" + text
-    if text.lstrip(" \t\n")[:1] in _FORMULA_PREFIXES:
+    if text.lstrip()[:1] in _FORMULA_PREFIXES:
         return "'" + text
     return text
 
@@ -259,8 +305,17 @@ def escape_markdown(value: Any) -> str:
 
 
 def _header_cell(value: Any) -> str:
-    """Escape a generated column name without mangling its underscores."""
-    return _clean_text(value).replace("|", "\\|").replace("\n", "<br>")
+    """Escape a column name without mangling its underscores.
+
+    Caller-supplied column names are rendered as Markdown cells too, so the
+    same hostile characters as record text must be escaped. Only ``_`` is
+    preserved so generated names such as ``series_id`` stay readable.
+    """
+    text = _clean_text(value)
+    text = text.replace("\\", "\\\\")
+    for char in ("|", "`", "*", "<", ">", "[", "]"):
+        text = text.replace(char, "\\" + char)
+    return text.replace("\n", "<br>")
 
 
 def validate_format(format: Any) -> str:
@@ -505,10 +560,23 @@ def _build(
     # export contract never copies them, including as raw record content.
     records = [_scrub(record) if isinstance(record, Mapping) else {"index": index, "value": _scrub(record)}
                for index, record in enumerate(records)]
+    # Cell bounds apply to every format, including JSON, and clipping a cell
+    # is a truncation that must be reported rather than silently absorbed.
+    clipped_records: list[Any] = []
+    text_clipped = False
+    for record in records:
+        clipped, hit = _clip_text(record, max_text)
+        clipped_records.append(clipped)
+        text_clipped = text_clipped or hit
+    records = clipped_records
     totals = dict(report.get("totals") or {})
-    issues = [str(item) for item in report.get("issues", [])][:MAX_ISSUES]
-    notes = [str(item) for item in report.get("notes", [])][:MAX_ISSUES]
-    truncated = bool(meta["truncated"] or totals.get("truncated", False))
+    raw_issues = [str(item) for item in report.get("issues", [])]
+    raw_notes = [str(item) for item in report.get("notes", [])]
+    issues = raw_issues[:MAX_ISSUES]
+    notes = raw_notes[:MAX_ISSUES]
+    report_clipped = len(raw_issues) > MAX_ISSUES or len(raw_notes) > MAX_ISSUES
+    truncated = bool(meta["truncated"] or totals.get("truncated", False)
+                     or text_clipped or report_clipped)
 
     if len(records) > max_records:
         truncated = True
@@ -524,7 +592,12 @@ def _build(
         if isinstance(first, Mapping) and "provenance" in first:
             provenance = first["provenance"]
     provenance = _scrub(provenance) if provenance is not None else None
+    if provenance is not None:
+        provenance, prov_clipped = _clip_text(provenance, max_text)
+        truncated = bool(truncated or prov_clipped)
     series_id = meta["series_id"] or _derive_series_id(records)
+    if len(series_id) > max_text:  # rendered as a cell in CSV/Markdown
+        truncated = True
 
     names: list[str] = []
     if columns is not None:
@@ -535,10 +608,13 @@ def _build(
         for record in records:
             if isinstance(record, Mapping):
                 names.extend(str(name) for name in record)
-    names = [
+    derived = [
         name for name in dict.fromkeys(names)
-        if name and name.casefold() not in _PEOPLE_FIELDS and name not in ("series_id", "content")
-    ][:max_columns]
+        if name and _people_key(name) not in _PEOPLE_KEYS and name not in ("series_id", "content")
+    ]
+    if len(derived) > max_columns:
+        truncated = True
+    names = derived[:max_columns]
     if provenance is not None and "provenance" not in names:
         names.insert(0, "provenance")
     names.insert(0, "series_id")

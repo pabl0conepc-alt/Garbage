@@ -548,8 +548,9 @@ def series_digest(events: Any, *, algorithm: str = _ALGORITHM) -> str:
 
     The same sequence of events with a different dict key order yields the same
     head. Unsupported argument types raise ``TypeError``; malformed JSON text
-    raises ``ValidationError``. Use :func:`seal_series` when a result with
-    issues and notes is preferred.
+    and malformed records are data issues (surfaced by :func:`seal_series`),
+    never exceptions from this function. Use :func:`seal_series` when a result
+    with issues and notes is preferred.
     """
     _check_algorithm(algorithm)
     collector = _Collector()
@@ -633,7 +634,11 @@ def _read_seal(
         head_raw = _seal_field(seal, "digest")
     parsed_head = _parse_digest(head_raw)
     expected_head = f"sha256:{parsed_head}" if parsed_head else None
-    if head_raw is not None and parsed_head is None:
+    if head_raw is None:
+        # A headless declaration cannot be checked at all; fail closed instead
+        # of accepting any series as verified.
+        collector.issue(_issue("seal", "head", "HEAD_INVALID", "missing declared head"))
+    elif parsed_head is None:
         collector.issue(_issue("seal", "head", "HEAD_INVALID", _clip(head_raw)))
 
     chain_raw = _seal_field(seal, "chain")
@@ -694,7 +699,7 @@ def verify_series_seal(
     """
     collector = _Collector()
     records, skipped, truncated = _coerce(events, collector)
-    expected_head, seal_chain, declared_count, declared_sid, algorithm_ok = (
+    expected_head, seal_chain, declared_count, declared_sid, _algorithm_ok = (
         _read_seal(seal, collector)
     )
 
@@ -725,50 +730,53 @@ def verify_series_seal(
             _issue("events", "input", "RECORD_SKIPPED", f"count={skipped}")
         )
 
-    if algorithm_ok:
-        if expected_head is not None and expected_head != head:
+    # The declared digests are plain data: a bad ``algorithm`` field is already
+    # an ALGORITHM_INVALID issue, but it must not hide actual record tampering.
+    # Compare the chain/count/id independently so first_mismatch_index stays
+    # meaningful even when the declaration is otherwise malformed.
+    if expected_head is not None and expected_head != head:
+        collector.issue(
+            _issue(
+                "seal", "head", "HEAD_MISMATCH", f"expected={expected_head} actual={head}"
+            )
+        )
+    if declared_count is not None and declared_count != len(records):
+        collector.issue(
+            _issue(
+                "seal",
+                "count",
+                "COUNT_MISMATCH",
+                f"expected={declared_count} actual={len(records)}",
+            )
+        )
+    if declared_sid is not None and declared_sid != sid:
+        collector.issue(
+            _issue(
+                "seal", "series_id", "SERIES_ID_MISMATCH", f"expected={declared_sid} actual={sid}"
+            )
+        )
+    if seal_chain is not None:
+        for index in range(max(len(seal_chain), len(chain))):
+            expected = seal_chain[index] if index < len(seal_chain) else None
+            actual = chain[index] if index < len(chain) else None
+            if expected == actual:
+                continue
+            if actual is None:
+                reason = "RECORD_MISSING"
+            elif expected is None:
+                reason = "RECORD_ADDED"
+            else:
+                reason = "CHAIN_MISMATCH"
+            first_mismatch_index = index
             collector.issue(
                 _issue(
-                    "seal", "head", "HEAD_MISMATCH", f"expected={expected_head} actual={head}"
+                    "record",
+                    index,
+                    reason,
+                    f"expected={expected or '-'} actual={actual or '-'}",
                 )
             )
-        if declared_count is not None and declared_count != len(records):
-            collector.issue(
-                _issue(
-                    "seal",
-                    "count",
-                    "COUNT_MISMATCH",
-                    f"expected={declared_count} actual={len(records)}",
-                )
-            )
-        if declared_sid is not None and declared_sid != sid:
-            collector.issue(
-                _issue(
-                    "seal", "series_id", "SERIES_ID_MISMATCH", f"expected={declared_sid} actual={sid}"
-                )
-            )
-        if seal_chain is not None:
-            for index in range(max(len(seal_chain), len(chain))):
-                expected = seal_chain[index] if index < len(seal_chain) else None
-                actual = chain[index] if index < len(chain) else None
-                if expected == actual:
-                    continue
-                if actual is None:
-                    reason = "RECORD_MISSING"
-                elif expected is None:
-                    reason = "RECORD_ADDED"
-                else:
-                    reason = "CHAIN_MISMATCH"
-                first_mismatch_index = index
-                collector.issue(
-                    _issue(
-                        "record",
-                        index,
-                        reason,
-                        f"expected={expected or '-'} actual={actual or '-'}",
-                    )
-                )
-                break
+            break
     collector.finish()
 
     totals = {

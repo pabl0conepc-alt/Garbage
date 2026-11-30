@@ -253,8 +253,11 @@ def _clip(value: object, limit: int = MAX_TEXT) -> str:
     else:
         try:
             raw = json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
-        except (TypeError, ValueError):  # pragma: no cover - defensive
-            raw = str(value)
+        except Exception:  # a malformed caller object must never abort validation
+            try:
+                raw = str(value)
+            except Exception:
+                raw = f"<unserialisable:{type(value).__name__}>"
     raw = _CONTROL_RE.sub("?", raw).replace("\r", " ").replace("\n", " ")
     try:
         # Shared helper so clipping behaves like the rest of the codebase.
@@ -278,16 +281,11 @@ def _note(reason: str, detail: object = "") -> str:
 
 
 def _reason(text: str) -> str:
-    match = re.match(r"^reason=([A-Za-z][A-Za-z0-9_]*)$", text)
-    if match:
-        return match.group(1)
-    # Issues start with "scope[key]: reason=...".
-    tail = text.rsplit("reason=", 1)
-    if len(tail) == 2:
-        code = tail[1].split(" ", 1)[0]
-        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", code):
-            return code
-    return ""
+    # The code is the FIRST "reason=" token: issue details are caller-controlled
+    # and may themselves contain "reason=...", which must never be misread as a
+    # second finding (e.g. a key named "x reason=evil").
+    match = re.search(r"reason=([A-Za-z][A-Za-z0-9_]*)", text)
+    return match.group(1) if match else ""
 
 
 class _Collector:
@@ -666,25 +664,32 @@ def validate_series(
     timezone_unresolved = 0
     try:
         review = temporal_hunt.review_timezone_divergence(canonical, source=wanted)
-    except Exception as exc:  # malformed data must never escape as an exception
-        collector.note(_note(TIMEZONE_REVIEW_FAILED, exc))
-    else:
-        timezone_sources = int(review.get("reviewed_sources", 0))
-        divergences = review.get("divergences", [])
-        unresolved = review.get("unresolved", [])
+        if not isinstance(review, Mapping):
+            raise TypeError("timezone review did not return a mapping")
+        timezone_sources = int(review.get("reviewed_sources", 0) or 0)
+        divergences = review.get("divergences", []) or []
+        unresolved = review.get("unresolved", []) or []
+        if not isinstance(divergences, (list, tuple)) or not isinstance(
+            unresolved, (list, tuple)
+        ):
+            raise TypeError("timezone review findings must be sequences")
         timezone_divergences = len(divergences)
         timezone_unresolved = len(unresolved)
         for divergence in divergences:
+            if not isinstance(divergence, Mapping):
+                continue
             collector.issue(
                 _issue(
                     "timezone",
                     divergence.get("source", "unassigned"),
                     TIMEZONE_DIVERGENCE,
                     "offsets_minutes="
-                    + ",".join(str(item) for item in divergence.get("offsets_minutes", [])),
+                    + ",".join(str(item) for item in divergence.get("offsets_minutes", []) or []),
                 )
             )
         for item in unresolved:
+            if not isinstance(item, Mapping):
+                continue
             collector.issue(
                 _issue(
                     "timezone",
@@ -693,6 +698,8 @@ def validate_series(
                     item.get("declared_timezone", ""),
                 )
             )
+    except Exception as exc:  # malformed data/reviewer output must never escape
+        collector.note(_note(TIMEZONE_REVIEW_FAILED, exc))
 
     collector.note(SCHEMA_NOTE)
     collector.note(OFFLINE_NOTE)

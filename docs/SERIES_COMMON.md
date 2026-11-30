@@ -15,7 +15,8 @@ faz atribuição de autoria ou intenção.
 
 1. uma `list`/`tuple` de mapeamentos;
 2. um mapeamento com a chave `events` (uma sequência, um único evento ou texto
-   JSON); chaves adicionais do envelope são ignoradas;
+   JSON, incluindo `bytes`/`bytearray`/`memoryview`); chaves adicionais do
+   envelope são ignoradas;
 3. texto JSON (`str`) ou bytes (`bytes`/`bytearray`/`memoryview`) contendo um
    array, um envelope `{"events": ...}` ou JSON Lines (uma linha por evento).
 
@@ -53,11 +54,17 @@ número de época (segundos), `datetime` e `None`:
 - fracões com mais de seis dígitos são truncadas de forma determinística;
 - `None`, texto vazio/ em branco devolvem `""` (não declarado);
 - texto não vazio que não pode ser interpretado gera `ValidationError` com o
-  código `TIMESTAMP_INVALID`; tipo não suportado gera `TypeError`.
+  código `TIMESTAMP_INVALID`; um deslocamento extremo que estoura o intervalo
+  UTC também gera `ValidationError` (nunca `OverflowError` cru); tipo não
+  suportado gera `TypeError`.
 
 Dentro de um registro, um campo de tempo inválido **não** descarta o evento: ele
 fica com o valor original e é relatado como `TIMESTAMP_INVALID` por
 `validate_events()`. Assim, o módulo de validação pode inspecionar a falha.
+Floats não finitos (`NaN`/`Inf`) são convertidos para texto estável
+(`"nan"`, `"inf"`, `"-inf"`) durante a coerção e relatados com
+`NON_FINITE_FLOAT`, para que o registro continue canônico e `series_key` não
+falhe; `canonical()` direto continua rejeitando esses valores com `ValueError`.
 
 Campos de tempo reconhecidos: `timestamp`, `@timestamp`, `time`, `datetime`,
 `date`, `ts`, `Timestamp`, `DateTime`, `Time` e `realtime`.
@@ -67,7 +74,9 @@ Campos de tempo reconhecidos: `timestamp`, `@timestamp`, `time`, `datetime`,
 - `canonical(value)` gera JSON determinístico (`sort_keys=True`, separadores
   `,`/`:`, `ensure_ascii=True`), com chaves ordenadas recursivamente, bytes
   hex-codificados sob `__series_common_bytes__`, conjuntos ordenados pela forma
-  canônica e `datetime` normalizado para UTC.
+  canônica e `datetime` normalizado para UTC. Chaves de mapeamento fornecidas
+  que começam com `__series_common` recebem um `_` extra, para que um chamador
+  não consiga forjar a marcação interna dos bytes e colidir digests.
 - `canonical_record(event)` devolve uma cópia delimitada de um evento.
 - `canonical_events(events)` serializa os registros canônicos e ordena as
   formas resultantes: a identidade independe da ordem dos registros e da ordem
@@ -120,6 +129,7 @@ portanto também é um `ValueError` compatível com a API.
 | `LINE_INVALID` / `JSON_INVALID` | linha JSON inválida / nenhum JSON válido |
 | `WRAPPER_INVALID` / `JSON_ROOT_INVALID` | envelope ou raiz JSON incompatível |
 | `TIMESTAMP_INVALID` | tempo declarado não interpretável |
+| `NON_FINITE_FLOAT` | float não finito substituído por texto estável |
 | `TEXT_TRUNCATED` | texto excedeu `MAX_TEXT` e foi cortado |
 | `TRUNCATED` | nota: eventos além de `MAX_EVENTS` foram ignorados |
 

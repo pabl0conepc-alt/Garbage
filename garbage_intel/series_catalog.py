@@ -114,7 +114,11 @@ def _jsonable(value: Any) -> Any:
         return bytes(value).hex()
     if isinstance(value, Mapping):
         return {str(key): _jsonable(item) for key, item in sorted(value.items(), key=lambda row: str(row[0]))}
-    if isinstance(value, (list, tuple, set, frozenset)):
+    if isinstance(value, (set, frozenset)):
+        # Sets iterate in hash-seed order: sort by canonical text so content
+        # hashes and series ids stay identical across processes.
+        return [_jsonable(item) for item in sorted(value, key=lambda item: _canonical_text(item))]
+    if isinstance(value, (list, tuple)):
         return [_jsonable(item) for item in value]
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
@@ -219,7 +223,7 @@ def _normalise_timestamp(value: Any) -> str:
 
 def _fallback_coerce_events(value: Any) -> list[dict[str, Any]]:
     """Contract-shaped coercion used only while ``series_common`` is absent."""
-    if isinstance(value, (str, bytes, bytearray)):
+    if isinstance(value, (str, bytes, bytearray, memoryview)):
         text = value if isinstance(value, str) else bytes(value).decode("utf-8", "replace")
         text = text.strip()
         if not text:
@@ -297,22 +301,19 @@ def _source_size(value: Any) -> int:
             nested = value.get(key)
             if isinstance(nested, (list, tuple)):
                 return len(nested)
+            if isinstance(nested, (str, bytes, bytearray, memoryview)):
+                # A wrapper may carry JSON text/bytes; count its entries so
+                # truncation above MAX_EVENTS is still reported.
+                return _source_size(nested)
         return 1
-    if isinstance(value, (str, bytes, bytearray)):
+    if isinstance(value, (str, bytes, bytearray, memoryview)):
         text = value if isinstance(value, str) else bytes(value).decode("utf-8", "replace")
         try:
             parsed = json.loads(text)
         except ValueError:
-            count = 0
-            for line in text.splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    item = json.loads(line)
-                except ValueError:
-                    continue
-                count += 1 if isinstance(item, Mapping) else 0
-            return count
+            # JSON Lines: mirror coerce_events' input_entries (every non-empty
+            # line counts, including malformed ones that become issues).
+            return sum(1 for line in text.splitlines() if line.strip())
         return _source_size(parsed)
     return 0
 
@@ -437,8 +438,12 @@ def _provenance(event: Mapping[str, Any]) -> dict[str, str]:
     fields: dict[str, str] = {}
     declared = event.get("provenance")
     if isinstance(declared, Mapping):
-        for key, value in declared.items():
-            fields[f"provenance.{_safe_text(key, 120)}"] = _safe_text(value, 240)
+        # Only the same allowlist used for top-level declarations is read:
+        # an arbitrary nested mapping must not carry person fields into the
+        # catalog. Undeclared/other keys are ignored, never inferred.
+        for key in _PROVENANCE_KEYS:
+            if key in declared and declared[key] not in (None, ""):
+                fields[f"provenance.{key}"] = _safe_text(declared[key], 240)
     elif declared not in (None, ""):
         fields["provenance"] = _safe_text(declared, 240)
     for key in _PROVENANCE_KEYS:
@@ -603,28 +608,52 @@ def _build_entries(
 
 def _report_duplicates(
     projections: list[dict[str, Any]], issues: list[str]
-) -> dict[str, list[dict[str, Any]]]:
-    """Report duplicates by native id and by raw content without dropping any."""
-    by_native: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    by_content: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in projections:
+) -> dict[str, Any]:
+    """Report duplicates by native id and by raw content without dropping any.
+
+    ``duplicate_events`` counts events beyond the first in each connected
+    duplicate cluster. A pair that shares both its native id and its raw
+    content is counted once, not once per overlapping group.
+    """
+    by_native: dict[str, list[int]] = defaultdict(list)
+    by_content: dict[str, list[int]] = defaultdict(list)
+    for index, row in enumerate(projections):
         if row["native_id"]:
-            by_native[row["native_id"]].append(row)
-        by_content[row["content_sha256"]].append(row)
+            by_native[row["native_id"]].append(index)
+        by_content[row["content_sha256"]].append(index)
+
+    parent = list(range(len(projections)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def union(left: int, right: int) -> None:
+        root_left, root_right = find(left), find(right)
+        if root_left != root_right:
+            parent[max(root_left, root_right)] = min(root_left, root_right)
+
+    duplicate_indices: set[int] = set()
 
     native_rows: list[dict[str, Any]] = []
     for native_id in sorted(by_native):
         members = by_native[native_id]
         if len(members) < 2:
             continue
-        hashes = sorted({row["content_sha256"] for row in members})
+        duplicate_indices.update(members)
+        for index in members[1:]:
+            union(members[0], index)
+        rows = [projections[index] for index in members]
+        hashes = sorted({row["content_sha256"] for row in rows})
         native_rows.append(
             {
                 "native_id": native_id,
                 "count": len(members),
                 "content_hashes": hashes,
-                "entry_ids": sorted({row["entry_id"] for row in members}),
-                "provenance_ids": sorted({row["provenance_id"] for row in members}),
+                "entry_ids": sorted({row["entry_id"] for row in rows}),
+                "provenance_ids": sorted({row["provenance_id"] for row in rows}),
             }
         )
         issues.append(
@@ -648,13 +677,17 @@ def _report_duplicates(
         members = by_content[content_hash]
         if len(members) < 2:
             continue
+        duplicate_indices.update(members)
+        for index in members[1:]:
+            union(members[0], index)
+        rows = [projections[index] for index in members]
         content_rows.append(
             {
                 "content_sha256": content_hash,
                 "count": len(members),
-                "native_ids": sorted({row["native_id"] for row in members if row["native_id"]}),
-                "entry_ids": sorted({row["entry_id"] for row in members}),
-                "provenance_ids": sorted({row["provenance_id"] for row in members}),
+                "native_ids": sorted({row["native_id"] for row in rows if row["native_id"]}),
+                "entry_ids": sorted({row["entry_id"] for row in rows}),
+                "provenance_ids": sorted({row["provenance_id"] for row in rows}),
             }
         )
         issues.append(
@@ -664,7 +697,16 @@ def _report_duplicates(
                 f"{len(members)} events share this raw content; none was discarded",
             )
         )
-    return {"by_native_id": native_rows, "by_raw_content": content_rows}
+
+    clusters: dict[int, int] = defaultdict(int)
+    for index in duplicate_indices:
+        clusters[find(index)] += 1
+    duplicate_events = sum(size - 1 for size in clusters.values() if size > 1)
+    return {
+        "by_native_id": native_rows,
+        "by_raw_content": content_rows,
+        "duplicate_events": duplicate_events,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -731,8 +773,7 @@ def inventory_series(events: Any) -> SeriesCatalog:
         "provenance_systems": len(provenance_ids),
         "duplicate_native_id_groups": len(duplicates["by_native_id"]),
         "duplicate_raw_content_groups": len(duplicates["by_raw_content"]),
-        "duplicate_events": sum(row["count"] - 1 for row in duplicates["by_native_id"])
-        + sum(row["count"] - 1 for row in duplicates["by_raw_content"]),
+        "duplicate_events": duplicates["duplicate_events"],
         "skipped": skipped,
         "issues": len(issues),
         "notes": len(notes),

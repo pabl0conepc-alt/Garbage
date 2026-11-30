@@ -55,7 +55,10 @@ MAX_CANONICAL_BYTES = 4 * MAX_INDEX_BYTES
 
 _JSON_SEPARATORS = (",", ":")
 _CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
-_BYTES_TAG = "__series_common_bytes__"
+# A caller-supplied mapping key that starts with this prefix is escaped before
+# serialisation, so it can never forge the internal tag used for byte payloads.
+_RESERVED_PREFIX = "__series_common"
+_BYTES_TAG = _RESERVED_PREFIX + "_bytes__"
 _TIME_KEYS = frozenset(
     {
         "timestamp", "@timestamp", "time", "datetime", "date", "ts",
@@ -253,7 +256,12 @@ def _parse_moment(value: Any) -> datetime | None:
 def _iso(moment: datetime | None) -> str:
     if moment is None:
         return ""
-    return moment.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    try:
+        return moment.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError) as exc:
+        # An extreme declared offset can push a valid datetime outside the
+        # representable UTC range; report it like any other bad timestamp.
+        raise ValidationError(issue("TIMESTAMP_INVALID", "datetime out of range")) from exc
 
 
 def normalise_timestamp(value: Any) -> str:
@@ -282,7 +290,12 @@ def _normalize(value: Any, depth: int, seen: set[int]) -> Any:
         for key, item in value.items():
             if not isinstance(key, str):
                 raise TypeError("canonical mapping keys must be strings")
-            result[key] = _normalize(item, depth + 1, seen)
+            # Escape reserved keys: without this, {"__series_common_bytes__":
+            # "00"} would canonicalise exactly like b"\x00" and collide in
+            # event_digest/series_key. The escape is injective and leaves all
+            # ordinary keys untouched.
+            safe_key = "_" + key if key.startswith(_RESERVED_PREFIX) else key
+            result[safe_key] = _normalize(item, depth + 1, seen)
         seen.discard(marker)
         return result
     if isinstance(value, (list, tuple)):
@@ -362,9 +375,16 @@ def _clip(value: Any, key: str, index: int, issues: list[str]) -> Any:
             normalised = normalise_timestamp(value)
         except ValidationError:
             issues.append(issue("TIMESTAMP_INVALID", f"index {index}: {key}"))
+            if isinstance(value, float) and not math.isfinite(value):
+                # Keep the event canonicalisable: JSON (and canonical()) cannot
+                # represent NaN/Inf, so store the stable text form instead.
+                return str(value)
         else:
             if normalised:
                 return normalised
+    if isinstance(value, float) and not math.isfinite(value):
+        issues.append(issue("NON_FINITE_FLOAT", f"index {index}: {key}"))
+        return str(value)
     if isinstance(value, str) and len(value) > MAX_TEXT:
         issues.append(issue("TEXT_TRUNCATED", f"index {index}: {key}"))
         return value[:MAX_TEXT]
@@ -433,7 +453,7 @@ def _entries(source: Any, issues: list[str], totals: dict[str, Any]) -> list[Any
         if isinstance(nested, Mapping):
             totals["input_entries"] = 1
             return [nested]
-        if isinstance(nested, (list, tuple, str, bytes, bytearray)):
+        if isinstance(nested, (list, tuple, str, bytes, bytearray, memoryview)):
             return _entries(nested, issues, totals)
         raise ValidationError(issue("WRAPPER_INVALID", "events must be a sequence, mapping or JSON text"))
     if isinstance(source, (str, bytes, bytearray, memoryview)):
@@ -465,7 +485,7 @@ def _entries(source: Any, issues: list[str], totals: dict[str, Any]) -> list[Any
             if isinstance(nested, Mapping):
                 totals["input_entries"] = 1
                 return [nested]
-            if isinstance(nested, (list, tuple, str, bytes, bytearray)):
+            if isinstance(nested, (list, tuple, str, bytes, bytearray, memoryview)):
                 return _entries(nested, issues, totals)
             raise ValidationError(issue("WRAPPER_INVALID", "events must be a sequence, mapping or JSON text"))
         if isinstance(parsed, list):

@@ -38,6 +38,7 @@ import hashlib
 import html
 import inspect
 import io
+import itertools
 import json
 import math
 import re
@@ -149,10 +150,26 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@")
 # supposed to be machine telemetry; if an operator supplies an enriched
 # export, those fields are dropped rather than copied into the output.
 _PEOPLE_FIELDS = frozenset({
-    "author", "committer", "name", "email", "e_mail", "user", "username",
-    "user_name", "login", "actor", "owner", "who", "contact", "person",
-    "full_name", "display_name", "account", "profile", "reputation",
+    "author", "author_name", "author_email", "committer", "committer_name",
+    "committer_email", "tagger", "name", "full_name", "display_name",
+    "email", "e_mail", "user", "username", "user_name", "login", "actor",
+    "owner", "who", "contact", "person", "profile", "reputation", "account",
+    "password", "token", "api_key",
 })
+_NON_WORD_RE = re.compile(r"[^a-z0-9]+")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\ufeff]")
+
+
+def _is_people_field(name: Any) -> bool:
+    """Compare a normalised key against the people-field blocklist.
+
+    Enriched exports use padded, mixed-case and compound spellings such as
+    ``" author "`` or ``"Author Name"``.  Normalising first keeps those keys
+    out of a report instead of leaking the value under a mangled field name.
+    """
+    key = _ZERO_WIDTH_RE.sub("", str(name)).casefold()
+    key = _NON_WORD_RE.sub("_", key).strip("_")
+    return key in _PEOPLE_FIELDS
 
 REASON_CODES = {
     "INVENTORY_READ": "A series inventory was composed from the supplied records.",
@@ -200,6 +217,12 @@ def _bound_text(value: Any, limit: int = MAX_TEXT) -> str:
     return text
 
 
+def _single_line(value: Any) -> str:
+    """Flatten line breaks so one record value cannot become several lines."""
+    text = "" if value is None else str(value)
+    return text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+
+
 def _stable_id(value: Any) -> str:
     """Deterministic SHA-256 over a canonical copy of a JSON-like value."""
     encoded = json.dumps(
@@ -224,7 +247,9 @@ def _canonical(value: Any, depth: int = 0) -> Any:
         return str(value)
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
-    return {"__repr__": repr(value)}
+    # ``repr`` of an arbitrary object may embed a memory address (or people
+    # data), which would make digests and set ordering nondeterministic.
+    return {"__type__": type(value).__name__}
 
 
 def _scrub(value: Any, *, max_items: int = MAX_ITEMS, depth: int = 0,
@@ -238,7 +263,7 @@ def _scrub(value: Any, *, max_items: int = MAX_ITEMS, depth: int = 0,
         result: dict[str, Any] = {}
         for key in sorted(value, key=str):
             name = str(key)
-            if name.lower() in _PEOPLE_FIELDS:
+            if _is_people_field(name):
                 continue
             result[_safe_text(name, 120)] = _scrub(
                 value[key], max_items=max_items, depth=depth + 1, tracker=tracker
@@ -266,7 +291,9 @@ def _scrub(value: Any, *, max_items: int = MAX_ITEMS, depth: int = 0,
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else str(value)
-    return _safe_text(value)
+    # A stable type token keeps output deterministic and avoids copying an
+    # arbitrary object's repr (which can carry addresses or people data).
+    return _safe_text(f"<{type(value).__name__}>")
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -407,10 +434,19 @@ def parse_sections(raw: Any = None) -> tuple[str, ...]:
     """Validate a section selection and return it in canonical order."""
     if raw in (None, "", "all"):
         return SECTIONS
-    if isinstance(raw, (list, tuple, set, frozenset)):
-        names = [str(part).strip() for part in raw if str(part).strip()]
-    else:
+    if isinstance(raw, (str, bytes, bytearray, Mapping)):
         names = [part.strip() for part in str(raw).split(",") if part.strip()]
+    else:
+        # Any iterable of names is accepted (generators included), but the
+        # scan is bounded so an unbounded iterator cannot hang the selector.
+        try:
+            names = [
+                str(part).strip()
+                for part in itertools.islice(iter(raw), MAX_ITEMS)
+                if str(part).strip()
+            ]
+        except TypeError as exc:
+            raise ValidationError("sections must be a name or an iterable of names") from exc
     unknown = [name for name in names if name not in SECTIONS]
     if unknown:
         raise ValidationError(f"unknown series report sections: {', '.join(unknown)}")
@@ -567,7 +603,7 @@ def _method_statement(sections: Mapping[str, Any], chosen: Sequence[str]) -> str
         "This report was generated in-process from caller-supplied series records only.",
         f"{series_count} series were inventoried.",
         f"{issue_count} validation issues were recorded.",
-        f"The classification lead was {_safe_text(label, 120)} for review, not attribution.",
+        f"The classification lead was {_safe_text(_single_line(label), 120)} for review, not attribution.",
         f"{statement_count} explanations were carried with their sources.",
         f"The integrity check {verdict}.",
         f"Sections included: {', '.join(chosen)}.",
@@ -715,7 +751,9 @@ def _render_json(report: Mapping[str, Any]) -> str:
 def _csv_cell(value: Any) -> str:
     # Report values are already scrubbed; re-escaping would double-encode them.
     text = _bound_text(value, 400).replace("|", "&#124;")
-    if text.startswith(_FORMULA_PREFIXES):
+    # Spreadsheet formulas survive leading whitespace (and tabs are not
+    # control characters), so guard the first non-blank character as well.
+    if text.lstrip(" \t\r\n")[:1] in _FORMULA_PREFIXES:
         text = "'" + text
     return text
 
@@ -769,23 +807,23 @@ def _render_markdown(report: Mapping[str, Any]) -> str:
     lines = [
         "# Series report",
         "",
-        f"series_id: `{_bound_text(report.get('series_id', ''), 200)}`",
+        f"series_id: `{_single_line(_bound_text(report.get('series_id', ''), 200))}`",
         "",
-        f"Method: {_bound_text(report.get('method_statement', ''))}",
+        f"Method: {_single_line(_bound_text(report.get('method_statement', '')))}",
         "",
     ]
     sections = _as_dict(report.get("sections", {}))
     for name in report.get("order", []):
-        lines.append(f"## {_bound_text(name, 120)}")
+        lines.append(f"## {_single_line(_bound_text(name, 120))}")
         lines.append("")
         section = _as_dict(sections.get(name, {}))
         for key in sorted(section, key=str):
             value = section[key]
             if isinstance(value, (Mapping, list, tuple)):
                 value = json.dumps(_canonical(value), sort_keys=True, default=str)
-            value = _bound_text(value)
+            value = _single_line(_bound_text(value))
             lines.append(
-                f"- {_bound_text(key, 120)}: {value}".replace("|", "&#124;")
+                f"- {_single_line(_bound_text(key, 120))}: {value}".replace("|", "&#124;")
             )
         lines.append("")
     return "\n".join(lines)

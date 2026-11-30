@@ -11,7 +11,10 @@ import copy
 import csv
 import io
 import json
+import os
 import socket
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -257,6 +260,112 @@ class PurityAndValidationTests(unittest.TestCase):
             self.assertIn(note, result.notes)
         self.assertFalse(result.truncated)
         self.assertNotIn("TRUNCATED", result.content)
+
+
+class AdversarialRegressionTests(unittest.TestCase):
+    """Bugs found by trying to break the export contract."""
+
+    def test_max_text_applies_to_every_format_and_sets_truncated(self):
+        source = {"series_id": "s", "records": [{"event_id": "e1", "message": "x" * 50}]}
+        for fmt in ("json", "csv", "markdown"):
+            with self.subTest(fmt=fmt):
+                result = export.exportar_result(source, fmt, max_text=8)
+                self.assertTrue(result.truncated, fmt)
+                self.assertTrue(result.totals["truncated"], fmt)
+                self.assertTrue(any("TRUNCATED" in note for note in result.notes), fmt)
+                # Markdown escapes the square brackets in the truncation mark.
+                marker = (r"… \[truncated\]" if fmt == "markdown"
+                          else export.TRUNCATION_MARK)
+                self.assertIn(marker, result.content)
+        parsed = json.loads(export.exportar(source, "json", max_text=8))
+        self.assertTrue(parsed["records"][0]["message"].endswith(export.TRUNCATION_MARK))
+
+    def test_set_fields_are_json_ready_and_order_independent(self):
+        source = {"event_id": "e1", "timestamp": "2026-01-01T00:00:00Z",
+                  "tags": {"c", "a", "b"}}
+        as_set = export.to_json([source])
+        as_list = export.to_json([dict(source, tags=["a", "b", "c"])])
+        self.assertEqual(as_set, as_list)
+        self.assertEqual(json.loads(as_set)["series_id"],
+                         json.loads(as_list)["series_id"])
+        self.assertIsInstance(json.loads(as_set), dict)
+
+    def test_deterministic_under_hash_seed(self):
+        script = (
+            "import hashlib\n"
+            "from garbage_intel import series_export as ex\n"
+            "events=[{'event_id':'e1','timestamp':'2026-01-01T00:00:00Z',"
+            "'tags':{'b','a','c','d','e'}}]\n"
+            "print(hashlib.sha256(ex.to_json(events).encode()).hexdigest())\n"
+        )
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        digests = []
+        for seed in ("1", "2"):
+            env = dict(os.environ, PYTHONHASHSEED=seed)
+            proc = subprocess.run([sys.executable, "-c", script], cwd=root,
+                                  env=env, capture_output=True, text=True, check=True)
+            digests.append(proc.stdout.strip())
+        self.assertEqual(digests[0], digests[1])
+        self.assertTrue(digests[0])
+
+    def test_formula_guard_covers_unicode_whitespace(self):
+        for value in ("\u00a0=1+1", "\u2003@EXEC", " \t\r\n-1"):
+            with self.subTest(value=value):
+                self.assertTrue(export.csv_cell(value).startswith("'"))
+        source = {"series_id": "s", "records": [{"event_id": "e1",
+                  "message": "\u00a0=HYPERLINK(\"http://x\")"}]}
+        rows = list(csv.reader(io.StringIO(export.to_csv(source))))
+        self.assertEqual(rows[1][rows[0].index("message")],
+                         "'" + "\u00a0=HYPERLINK(\"http://x\")")
+
+    def test_markdown_header_content_is_escaped(self):
+        source = {"series_id": "s", "records": [
+            {"event_id": "e1", "a*b": "v", "<x>": "y", "back\\slash": "z"},
+        ]}
+        header = export.to_markdown(source).splitlines()[0]
+        self.assertIn(r"a\*b", header)
+        self.assertIn(r"\<x\>", header)
+        self.assertIn(r"back\\slash", header)
+        self.assertIn("series_id", header)  # generated name keeps its underscore
+
+    def test_unknown_format_errors_through_every_alias(self):
+        source = sample_series()
+        for call in (
+            lambda: export.exportar(source, "xml"),
+            lambda: export.to_json(source, fmt="xml"),
+            lambda: export.exportar_result(source, fmt="NOT_A_FORMAT"),
+            lambda: export.validate_format(7),
+        ):
+            with self.assertRaises(export.ValidationError):
+                call()
+        self.assertEqual(export.validate_format(" Md "), "markdown")
+
+    def test_column_cap_is_reported(self):
+        source = sample_series()
+        source["records"][0].update({f"field_{index}": index for index in range(12)})
+        result = export.exportar_result(source, "json", max_columns=3)
+        self.assertTrue(result.truncated)
+        self.assertTrue(result.totals["truncated"])
+        self.assertLessEqual(len(json.loads(result.content)["columns"]), 5)
+
+    def test_issue_cap_is_reported(self):
+        events = [{"event_id": f"e{index}", "timestamp": "not-a-timestamp"}
+                  for index in range(150)]
+        result = export.exportar_result(events, "json")
+        self.assertEqual(export.MAX_ISSUES, len(result.issues))
+        self.assertTrue(result.truncated)
+        self.assertTrue(any("TRUNCATED" in note for note in result.notes))
+
+    def test_more_people_field_aliases_are_omitted(self):
+        source = sample_series()
+        source["records"][0].update({
+            "user_id": "u-1", "fullname": "Alice", "EmailAddress": "a@example.test",
+            "created_by": "Bob", "owner_id": "o-1",
+        })
+        text = export.to_json(source)
+        for token in ("u-1", "Alice", "a@example.test", "Bob", "o-1",
+                      "user_id", "fullname", "EmailAddress", "created_by", "owner_id"):
+            self.assertNotIn(token, text)
 
 
 if __name__ == "__main__":

@@ -348,6 +348,54 @@ class SeriesApiTests(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertIn("digest", result)
 
+    def test_integrity_verify_rejects_malformed_seal_with_validation_error(self):
+        # The core reader raises TypeError for anything that is neither a
+        # digest string nor a mapping; the HTTP boundary must answer instead of
+        # dropping the connection without a response.
+        for bad_seal in ([1, 2, 3], 42, None, True, 3.5):
+            with self.subTest(seal=bad_seal):
+                status, result = self.post(
+                    "/api/series/integrity",
+                    {"source": events(), "seal": bad_seal, "mode": "verify"},
+                )
+                self.assertEqual(status, 400, result)
+                self.assertEqual(result["code"], "VALIDATION_ERROR")
+                self.assertIn("seal", result["error"])
+
+    def test_integrity_verify_accepts_declared_digest_without_seal(self):
+        source = events()
+        _, seal = self.post("/api/series/integrity", {"source": source})
+        digest = seal.get("head") or seal.get("digest")
+        self.assertTrue(digest)
+        # A declared digest alone is a documented verify mode: it must produce
+        # a normal report, not crash on a missing seal object.
+        status, result = self.post(
+            "/api/series/integrity",
+            {"source": source, "mode": "verify", "declared_digest": digest},
+        )
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result["valid"])
+        status, result = self.post(
+            "/api/series/integrity",
+            {
+                "source": source,
+                "mode": "verify",
+                "declared_digest": "sha256:" + "0" * 64,
+            },
+        )
+        self.assertEqual(status, 200, result)
+        self.assertFalse(result["valid"])
+        self.assertTrue(
+            any("HEAD_MISMATCH" in json.dumps(issue) for issue in result["issues"])
+        )
+        # A bare digest string is still a valid seal declaration.
+        status, result = self.post(
+            "/api/series/integrity",
+            {"source": source, "mode": "verify", "seal": digest},
+        )
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result["valid"])
+
     def test_index_builds_and_queries_in_memory(self):
         status, result = self.post("/api/series/index", {"source": events()})
         self.assertEqual(status, 200, result)
@@ -379,6 +427,12 @@ class SeriesApiTests(unittest.TestCase):
         )
         self.assertEqual(changed["status"], "changed")
         self.assertTrue(changed["added"] or changed["removed"])
+        _, from_baseline = self.post(
+            "/api/series/watch",
+            {"source": events((1, 2, 3)), "baseline": source},
+        )
+        self.assertEqual(from_baseline["status"], "changed")
+        self.assertTrue(from_baseline["added"])
         status, result = self.post(
             "/api/series/watch", {"source": source, "state": {"state_path": "/tmp/x"}}
         )

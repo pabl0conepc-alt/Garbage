@@ -14,9 +14,12 @@ input, a disabled analytics module, an attempted provenance/identity fusion and
 any use of a socket.  No network, subprocess or execution of input is involved.
 The only file writes happen inside ``tempfile.TemporaryDirectory`` instances.
 
-The API-field negative is explicitly skipped while P11 (``/api/series/*``) is
-not integrated; the equivalent unknown-field gates at the module boundaries
-are active in :meth:`NegativeTests.test_unknown_fields_fail_closed`.
+The HTTP-boundary negative is active now that P11 (``/api/series/*``) is
+integrated: :meth:`NegativeTests.test_api_unknown_fields_and_disabled_module_fail_closed`
+checks the registered route table (not source text) and fails hard if any of
+the nine read-only handlers is missing. The equivalent unknown-field gates at
+the module boundaries stay active in
+:meth:`NegativeTests.test_unknown_fields_fail_closed`.
 """
 
 from __future__ import annotations
@@ -114,18 +117,27 @@ class _NetworkGuard:
         return False
 
 
-def _series_api_routes_present() -> bool:
-    """True once P11 registers the additive ``/api/series/*`` routes."""
+_SERIES_API_HANDLERS = (
+    "inventory", "validate", "classify", "explain", "export",
+    "report", "integrity", "index", "watch",
+)
 
-    try:
-        from garbage_intel import api
-    except Exception:
-        return False
-    try:
-        text = Path(api.__file__).read_text(encoding="utf-8")
-    except OSError:
-        return False
-    return "/api/series/" in text
+
+def _registered_series_api_handlers() -> set[str]:
+    """Handler names actually registered under ``/api/series/*`` in ``api.ROUTES``.
+
+    Reading the live route table (instead of grepping ``api.py`` source text)
+    avoids a source-layout-dependent skip and keeps the HTTP negative from
+    silently disappearing when routes are moved or reformatted.
+    """
+
+    from garbage_intel import api
+
+    return {
+        name
+        for method, pattern, name, limit in api.ROUTES
+        if pattern.pattern.startswith("^/api/series/")
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -175,13 +187,19 @@ class EndToEndTests(unittest.TestCase):
             )
             written = series_index.write_index(built, "series-index.json", tmp)
             self.assertEqual(Path(written.value).name, "series-index.json")
+            self.assertTrue(Path(written.value).is_relative_to(tmp))
             read_back = series_index.read_index(written.value, tmp)
             self.assertEqual(
                 json.dumps(read_back.value, sort_keys=True),
                 json.dumps(document, sort_keys=True),
             )
+            # There are eight distinct index series here, so limit=3 must actually
+            # truncate rather than merely stay under the cap.
             queried = series_index.query_series_index(built, limit=3)
-            self.assertLessEqual(len(queried.value), 3)
+            self.assertEqual(len(document["series"]), 8)
+            self.assertEqual(len(queried.value), 3)
+            self.assertEqual(queried.totals["matched"], 8)
+            self.assertEqual(queried.totals["returned"], 3)
             ids = [row["series_id"] for row in queried.value]
             self.assertEqual(ids, sorted(ids))
             systems = sorted({name for row in document["series"] for name in row["provenance"]})
@@ -305,17 +323,37 @@ class EndToEndTests(unittest.TestCase):
 
     def test_every_file_write_is_inside_a_temporary_directory(self) -> None:
         events = _events()
-        with tempfile.TemporaryDirectory() as tmp:
-            index_path = Path(tmp) / "nested" / "index.json"
+        with tempfile.TemporaryDirectory() as container:
+            # A sibling directory makes an escaping write observable; a bare
+            # rglob over the workspace itself is tautologically contained and
+            # would pass even if a write landed in the process CWD.
+            root = Path(container)
+            tmp = root / "workspace"
+            tmp.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+
+            index_path = tmp / "nested" / "index.json"
             written = series_index.write_index(
-                series_index.build_series_index(events), str(index_path), tmp
+                series_index.build_series_index(events), str(index_path), str(tmp)
             )
-            watch_path = Path(tmp) / "watch.json"
-            series_watch.watch_series(events, state_path=str(watch_path), base_dir=tmp)
-            for path in Path(tmp).rglob("*"):
-                self.assertTrue(path.is_relative_to(tmp))
-            self.assertEqual(len(list(Path(tmp).rglob("*.json"))), 2)
-            self.assertTrue(Path(written.value).is_file())
+            watch_path = tmp / "watch.json"
+            series_watch.watch_series(
+                events,
+                state_path=str(watch_path),
+                base_dir=str(tmp),
+                now="2026-01-01T00:00:00Z",
+            )
+
+            self.assertEqual(Path(written.value), index_path)
+            self.assertTrue(index_path.is_file())
+            self.assertTrue(watch_path.is_file())
+            self.assertEqual(
+                sorted(path.relative_to(tmp).as_posix() for path in tmp.rglob("*.json")),
+                ["nested/index.json", "watch.json"],
+            )
+            self.assertEqual(list(outside.rglob("*")), [])
+            self.assertEqual([path for path in root.iterdir() if path.is_file()], [])
 
 
 # ---------------------------------------------------------------------------
@@ -337,16 +375,22 @@ class NegativeTests(unittest.TestCase):
         self.assertIsNotNone(verified.as_dict()["first_mismatch_index"])
 
         reordered = list(reversed(events))
-        self.assertFalse(series_integrity.verify_series_seal(reordered, seal).valid)
+        reordered_result = series_integrity.verify_series_seal(reordered, seal)
+        self.assertFalse(reordered_result.valid)
+        self.assertEqual(reordered_result.first_mismatch_index, 0)
 
         deleted = copy.deepcopy(events[:-1])
-        self.assertFalse(series_integrity.verify_series_seal(deleted, seal).valid)
+        deleted_result = series_integrity.verify_series_seal(deleted, seal)
+        self.assertFalse(deleted_result.valid)
+        self.assertEqual(deleted_result.first_mismatch_index, len(events) - 1)
 
         declared_bad = series_integrity.verify_series_seal(
             events, seal, declared_digest="sha256:" + "0" * 64
         )
         self.assertFalse(declared_bad.valid)
         self.assertTrue(any("HEAD_MISMATCH" in issue for issue in declared_bad.issues))
+        # The records themselves are intact: only the declared head is wrong.
+        self.assertIsNone(declared_bad.first_mismatch_index)
 
     def test_malformed_and_oversized_index_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -363,8 +407,11 @@ class NegativeTests(unittest.TestCase):
             huge = Path(tmp) / "huge.json"
             with huge.open("wb") as handle:
                 handle.truncate(series_common.MAX_INDEX_BYTES + 1)
-            with self.assertRaises((ValidationError, SeriesLimitError)):
+            with self.assertRaises(SeriesLimitError) as caught:
                 series_index.read_index(str(huge), tmp)
+            self.assertEqual(caught.exception.kind, "index_bytes")
+            self.assertEqual(caught.exception.value, series_common.MAX_INDEX_BYTES + 1)
+            self.assertEqual(caught.exception.limit, series_common.MAX_INDEX_BYTES)
 
             index = series_index.build_series_index(_events())
             with self.assertRaises(ValidationError):
@@ -375,17 +422,23 @@ class NegativeTests(unittest.TestCase):
 
     def test_oversized_events_fail_closed(self) -> None:
         oversized = [_event(index) for index in range(series_common.MAX_EVENTS + 1)]
-        self.assertTrue(series_common.validate_events(oversized).totals["truncated"])
-        self.assertTrue(
-            series_catalog.inventory_series(oversized)["totals"]["truncated"]
-        )
+        reported = series_common.validate_events(oversized)
+        self.assertTrue(reported.totals["truncated"])
+        self.assertEqual(reported.totals["events"], series_common.MAX_EVENTS)
+        self.assertEqual(reported.totals["truncated_events"], 1)
+        self.assertEqual(len(series_common.coerce_events(oversized)), series_common.MAX_EVENTS)
+        inventory = series_catalog.inventory_series(oversized)
+        self.assertTrue(inventory["totals"]["truncated"])
+        self.assertEqual(inventory["totals"]["events"], series_common.MAX_EVENTS)
         with self.assertRaises(SeriesLimitError) as caught:
             series_common.bounds_check(events=series_common.MAX_EVENTS + 1)
         self.assertEqual(caught.exception.kind, "events")
         self.assertEqual(caught.exception.value, series_common.MAX_EVENTS + 1)
-        with self.assertRaises(SeriesLimitError):
+        with self.assertRaises(SeriesLimitError) as series_caught:
             series_common.check_limits(series=series_common.MAX_SERIES + 1)
-        with self.assertRaises(TypeError):
+        self.assertEqual(series_caught.exception.kind, "series")
+        self.assertEqual(series_caught.exception.value, series_common.MAX_SERIES + 1)
+        with self.assertRaisesRegex(TypeError, "source must be a list"):
             series_common.coerce_events(123)
 
     def test_unknown_fields_fail_closed(self) -> None:
@@ -395,39 +448,40 @@ class NegativeTests(unittest.TestCase):
         self.assertFalse(schema["valid"])
         self.assertIn("unknown_field", schema["reason_counts"])
 
-        with self.assertRaises(ValidationError):
+        with self.assertRaisesRegex(ValidationError, "unknown_section"):
             series_report.series_report_sections(_events(), sections="inventory,unknown_section")
-        with self.assertRaises(ValidationError):
+        with self.assertRaisesRegex(ValidationError, "xml"):
             series_report.render_series_report(_events(), format="xml")
-        with self.assertRaises(ValidationError):
+        with self.assertRaisesRegex(ValidationError, "xml"):
             series_export.export_series(_events(), format="xml")
-        with self.assertRaises(ValidationError):
+        with self.assertRaisesRegex(ValidationError, "not-a-known-category"):
             series_explain.explain_series(
                 _events(),
                 annotations={"category": "not-a-known-category", "reason": "x",
                              "evidence_ref": "ref-1"},
             )
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(ValidationError):
+            with self.assertRaisesRegex(ValidationError, "must stay inside"):
                 series_watch.watch_series(
                     _events(),
                     state_path=str(Path(tmp).parent / "outside.json"),
                     base_dir=tmp,
                 )
 
-    @unittest.skipUnless(
-        _series_api_routes_present(),
-        "P11 /api/series/* routes are not integrated yet; the equivalent "
-        "unknown-field gates at the module boundaries are covered by "
-        "test_unknown_fields_fail_closed",
-    )
     def test_api_unknown_fields_and_disabled_module_fail_closed(self) -> None:
-        """Re-check the gates at the HTTP boundary once P11 lands."""
+        """Re-check the gates at the HTTP boundary, now that P11 is integrated."""
 
         from garbage_intel import api
         from garbage_intel.errors import ValidationError as AppValidationError
 
-        with self.assertRaises(AppValidationError):
+        # Assert route registration against the live table: no silent skip and
+        # no coupling to how ``api.py`` happens to be laid out on disk.
+        self.assertEqual(
+            _registered_series_api_handlers(),
+            {f"api_series_{name}" for name in _SERIES_API_HANDLERS},
+        )
+
+        with self.assertRaisesRegex(AppValidationError, "future_api_field"):
             api._reject_unknown_fields(
                 {"events": [], "future_api_field": "value"}, {"events"}
             )
@@ -445,22 +499,26 @@ class NegativeTests(unittest.TestCase):
             def _json(self, status, payload) -> None:  # pragma: no cover
                 raise AssertionError("a rejected payload must not be served")
 
-        for name in (
-            "inventory", "validate", "classify", "explain", "export",
-            "report", "integrity", "index", "watch",
-        ):
+        for name in _SERIES_API_HANDLERS:
             with self.subTest(route=name):
                 handler = getattr(api.RequestHandler, f"api_series_{name}")
                 disabled_probe = Probe(disabled=True)
                 with self.assertRaises(ModuleDisabledError):
                     handler(disabled_probe, None, {}, {"events": _events()})
-                self.assertTrue(disabled_probe.modules)
+                self.assertEqual(disabled_probe.modules, ["analytics"])
                 unknown_probe = Probe()
-                with self.assertRaises(AppValidationError):
+                with self.assertRaisesRegex(AppValidationError, "future_api_field"):
                     handler(unknown_probe, None, {}, {"future_api_field": "value"})
-                self.assertTrue(unknown_probe.modules)
+                self.assertEqual(unknown_probe.modules, ["analytics"])
 
-        self.assertIn("/api/series/", Path(api.__file__).read_text(encoding="utf-8"))
+        # Nested fields are gated too, not just the top-level payload.
+        nested_probe = Probe()
+        with self.assertRaisesRegex(AppValidationError, "future_schema_field"):
+            api.RequestHandler.api_series_validate(
+                nested_probe, None, {},
+                {"events": _events(), "schema": {"future_schema_field": []}},
+            )
+        self.assertEqual(nested_probe.modules, ["analytics"])
 
     def test_disabled_module_fails_closed(self) -> None:
         from garbage_intel import db
@@ -493,7 +551,7 @@ class NegativeTests(unittest.TestCase):
 
         explanation = series_explain.explain_series(supplied).as_dict()
         explanation_text = json.dumps(explanation, ensure_ascii=False)
-        for leak in ("Alice Example", "alice@example.test"):
+        for leak in ("Alice Example", "alice", "alice@example.test"):
             self.assertNotIn(leak, explanation_text)
         for phrase in ("caused by", "triggered by", "proves that"):
             self.assertNotIn(phrase, explanation_text.lower())
@@ -506,6 +564,7 @@ class NegativeTests(unittest.TestCase):
 
         report = series_report.render_series_report(supplied, format="json")
         self.assertNotIn("Alice Example", report)
+        self.assertNotIn("alice", report)
         self.assertNotIn("alice@example.test", report)
         self.assertEqual(supplied, original)  # fusion attempt never mutates input
 
@@ -522,8 +581,17 @@ class NegativeTests(unittest.TestCase):
                     self.assertNotIn(forbidden, text)
 
         with _NetworkGuard():
+            # Canary: prove the guard is actually armed during the flow, so a
+            # broken patch cannot turn this into a silent false positive.
+            with self.assertRaises(AssertionError):
+                socket.socket()
+            with self.assertRaises(AssertionError):
+                urllib.request.urlopen("http://example.test")
+
             EndToEndTests("test_end_to_end_flow").test_end_to_end_flow()
-            EndToEndTests("test_every_file_write_is_inside_a_temporary_directory").test_every_file_write_is_inside_a_temporary_directory()
+            EndToEndTests(
+                "test_every_file_write_is_inside_a_temporary_directory"
+            ).test_every_file_write_is_inside_a_temporary_directory()
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ import copy
 import hashlib
 import inspect
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -194,6 +195,25 @@ _CAUSAL_PHRASES = (
     "caused by", "caused the", "led to", "triggered by", "triggered the",
     "because of", "responsible for", "as a result of", "proves that",
 )
+# Caller-declared text (an event id in an issue detail, for example) must never
+# turn a statement into an attribution. Longest phrases first so overlapping
+# matches are neutralised once.
+_CAUSAL_RE = re.compile(
+    "|".join(re.escape(phrase) for phrase in sorted(_CAUSAL_PHRASES, key=len, reverse=True)),
+    re.IGNORECASE,
+)
+_CAUSAL_NEUTRAL = "declared alongside"
+
+# Names that identify people or accounts. Copied events and attached
+# annotations never carry these fields into the explanation payload.
+_PEOPLE_FIELDS = frozenset({
+    "author", "committer", "tagger", "name", "full_name", "fullname",
+    "display_name", "nickname", "email", "e_mail", "email_address", "mail",
+    "user", "username", "user_name", "user_id", "login", "actor",
+    "actor_name", "owner", "owner_id", "who", "contact", "author_name",
+    "author_email", "author_id", "committer_name", "committer_email",
+    "created_by", "updated_by", "modified_by", "password", "token", "api_key",
+})
 
 
 # ---------------------------------------------------------------------------
@@ -209,10 +229,12 @@ def _text(value: Any, limit: int = MAX_TEXT) -> str:
         text = value
     elif isinstance(value, (bool, int, float)):
         text = str(value)
-    elif isinstance(value, (Mapping, list, tuple)):
+    elif isinstance(value, (Mapping, list, tuple, set, frozenset)):
         try:
-            text = json.dumps(value, sort_keys=True, ensure_ascii=True, default=str,
-                              separators=(",", ":"))
+            # Normalise sets/bytes first: ``default=str`` would otherwise
+            # serialise a set in hash-seed-dependent iteration order.
+            text = json.dumps(_json_ready(value), sort_keys=True, ensure_ascii=True,
+                              default=str, separators=(",", ":"))
         except (TypeError, ValueError):  # pragma: no cover - defensive
             text = str(value)
     else:
@@ -244,11 +266,52 @@ def _bounded_float(value: Any, name: str, minimum: float, maximum: float) -> flo
 
 def _stable_hash(value: Any) -> str:
     try:
-        text = json.dumps(value, sort_keys=True, ensure_ascii=True, default=str,
-                          separators=(",", ":"))
+        text = json.dumps(_json_ready(value), sort_keys=True, ensure_ascii=True,
+                          default=str, separators=(",", ":"))
     except (TypeError, ValueError):  # pragma: no cover - defensive
         text = repr(value)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _neutralise_causal(value: Any) -> str:
+    """Return caller-derived text without attribution vocabulary."""
+    return _CAUSAL_RE.sub(_CAUSAL_NEUTRAL, _text(value))
+
+
+def _people_key(name: Any) -> str:
+    """Normalise a field name so ``EmailAddress`` matches ``email_address``."""
+    return re.sub(r"[^a-z0-9]", "", str(name).casefold())
+
+
+_PEOPLE_KEYS = frozenset(_people_key(name) for name in _PEOPLE_FIELDS)
+
+
+def _json_ready(value: Any) -> Any:
+    """Detached, deterministic, JSON-ready copy with people fields removed.
+
+    ``series_common.coerce_events`` preserves sets and byte strings in event
+    fields; neither is JSON-serialisable and set ordering depends on the hash
+    seed. Normalising at the explanation boundary keeps ``as_dict()`` round
+    trippable and makes the output independent of ``PYTHONHASHSEED``.
+    """
+    if isinstance(value, Mapping):
+        return {
+            str(key): _json_ready(item)
+            for key, item in value.items()
+            if _people_key(key) not in _PEOPLE_KEYS
+        }
+    if isinstance(value, (list, tuple)):
+        return [_json_ready(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        items = [_json_ready(item) for item in value]
+        return sorted(items, key=lambda item: _text(item))
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return {"__series_common_bytes__": bytes(value).hex()}
+    if isinstance(value, (str, bool, int)) or value is None:
+        return value
+    if isinstance(value, float):
+        return value if value == value and value not in (float("inf"), float("-inf")) else str(value)
+    return _text(value)
 
 
 def _field(event: Mapping[str, Any], keys: Sequence[str]) -> Any:
@@ -281,14 +344,14 @@ def _statement(
     code = reason_code if reason_code in REASON_CODES else "MALFORMED_ANNOTATION"
     source = REASON_SOURCES[code]
     artifact = _text(provenance.get("artifact") or source, MAX_FIELD_TEXT)
-    field_name = _text(provenance.get("field") or subject, MAX_FIELD_TEXT)
+    field_name = _text(provenance.get("field") or subject or source, MAX_FIELD_TEXT)
     stable = _text(provenance.get("stable_id") or _stable_hash({"subject": subject, "code": code}), 200)
     return {
         "kind": "limitation" if code in {
             "NO_CAUSAL_INFERENCE", "NO_TIMESTAMP_REWRITE", "EVIDENCE_OPAQUE",
             "CLASSIFIER_UNAVAILABLE",
         } else "observation",
-        "text": _text(text),
+        "text": _neutralise_causal(text),
         "subject": _text(subject, MAX_FIELD_TEXT) or source,
         "reason_code": code,
         "source": source,
@@ -407,7 +470,7 @@ def _annotation_entries(annotations: Any, annotated_at: Any) -> list[dict[str, A
             "evidence_ref": refs[0],
             "evidence_refs": refs,
             "annotated_at": declared_at,
-            "provenance": copy.deepcopy(item.get("provenance"))
+            "provenance": _json_ready(item.get("provenance"))
             if isinstance(item.get("provenance"), Mapping) else {},
         })
     return prepared
@@ -562,14 +625,17 @@ def explicar(
     # copied again before it is stored or exported.
     for item in sorted(
         prepared,
-        key=lambda a: (a["event_id"], a["category"], a["reason"], a["evidence_ref"]),
+        key=lambda a: (
+            a["event_id"], a["category"], a["reason"], a["evidence_ref"],
+            _stable_hash({"provenance": a["provenance"], "annotated_at": a["annotated_at"]}),
+        ),
     ):
         target = _find_event(records, item["event_id"])
         if target is None and item["event"] is not None:
             target = copy.deepcopy(item["event"])
         if target is None:
             issues.append(issue("EVENT_NOT_FOUND",
-                                f"event_id {item['event_id'] or '<missing>'}"))
+                                f"event_id {_neutralise_causal(item['event_id']) or '<missing>'}"))
             continue
         annotation_id = _stable_hash({
             "event_id": item["event_id"],
@@ -588,8 +654,8 @@ def explicar(
         except (TypeError, ValueError) as exc:  # already pre-validated; defensive
             issues.append(issue("MALFORMED_ANNOTATION", f"{annotation_id}: {type(exc).__name__}"))
             continue
-        annotated = copy.deepcopy(annotated)
-        annotated["event"] = copy.deepcopy(target)
+        annotated = _json_ready(copy.deepcopy(annotated))
+        annotated["event"] = _json_ready(copy.deepcopy(target))
         annotated_events.append(annotated)
         refs = list(dict.fromkeys(item["evidence_refs"] + [item["event_id"], annotation_id]))
         add(
@@ -730,6 +796,28 @@ def explicar(
         issues.append(issue("OUTPUT_BOUNDED", f"statements limited to {max_statements}"))
         truncated = True
 
+    all_refs: set[str] = {sid}
+    for statement in statements:
+        all_refs.update(statement["evidence_refs"])
+    for annotated in annotated_events:
+        all_refs.update(_ref_list(annotated.get("annotation", {}).get("evidence_ref")))
+    evidence_refs = sorted(all_refs)
+    if len(evidence_refs) > max_evidence_refs:
+        evidence_refs = evidence_refs[:max_evidence_refs]
+        issues.append(issue("OUTPUT_BOUNDED", f"evidence_refs limited to {max_evidence_refs}"))
+        truncated = True
+
+    if len(notes) > MAX_NOTE_STATEMENTS:
+        notes = notes[:MAX_NOTE_STATEMENTS]
+        issues.append(issue("OUTPUT_BOUNDED", f"notes limited to {MAX_NOTE_STATEMENTS}"))
+        truncated = True
+    # Caller-supplied details are opaque declarations; neutralise any
+    # attribution vocabulary before they become part of the result.
+    notes = [_neutralise_causal(note) for note in notes]
+    issues = [_neutralise_causal(item) for item in issues]
+
+    # Reasons are derived after every bound has been applied, so an
+    # OUTPUT_BOUNDED issue raised by the evidence cap is also registered.
     used_codes = sorted({s["reason_code"] for s in statements} | {reason(i) for i in issues})
     reasons: list[dict[str, Any]] = []
     for code in used_codes:
@@ -743,18 +831,6 @@ def explicar(
                                      if s["reason_code"] == code for ref in s["evidence_refs"]}),
         })
 
-    all_refs: set[str] = {sid}
-    for statement in statements:
-        all_refs.update(statement["evidence_refs"])
-    for annotated in annotated_events:
-        all_refs.update(_ref_list(annotated.get("annotation", {}).get("evidence_ref")))
-    evidence_refs = sorted(all_refs)
-    if len(evidence_refs) > max_evidence_refs:
-        evidence_refs = evidence_refs[:max_evidence_refs]
-        issues.append(issue("OUTPUT_BOUNDED", f"evidence_refs limited to {max_evidence_refs}"))
-        truncated = True
-
-    notes = notes[:MAX_NOTE_STATEMENTS]
     totals: dict[str, Any] = {
         "events": len(records),
         "input_entries": int(report.totals.get("input_entries", len(records))),

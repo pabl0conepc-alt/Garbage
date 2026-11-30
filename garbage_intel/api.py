@@ -3870,14 +3870,31 @@ class RequestHandler(BaseHTTPRequestHandler):
         if mode == "verify":
             if "seal" not in payload and "declared_digest" not in payload:
                 raise ValidationError("seal or declared_digest is required when mode is verify")
-            kwargs: dict[str, object] = {}
+            # The core reader accepts only a digest string or a mapping: any
+            # other shape raises TypeError, which the generic dispatcher does
+            # not turn into an HTTP response. Validate the declaration here so
+            # malformed input keeps the standard 400 envelope.
+            declared_digest: str | None = None
             if "declared_digest" in payload:
-                kwargs["declared_digest"] = _series_text(
+                declared_digest = _series_text(
                     payload["declared_digest"], "declared_digest", 200
                 )
+            if "seal" in payload:
+                declared_seal = payload["seal"]
+                if not isinstance(declared_seal, (str, dict)):
+                    raise ValidationError("seal must be a digest string or a JSON object")
+                seal_value: object = declared_seal
+            else:
+                # A declared digest alone is a documented verify mode. Present
+                # it as the declared head: the core fails closed on a headless
+                # mapping, so an empty object could never verify a series.
+                seal_value = {"head": declared_digest} if declared_digest is not None else {}
+            kwargs: dict[str, object] = {}
+            if declared_digest is not None:
+                kwargs["declared_digest"] = declared_digest
             self._json(
                 200,
-                _series_jsonable(verify_series_seal(events, payload.get("seal"), **kwargs)),
+                _series_jsonable(verify_series_seal(events, seal_value, **kwargs)),
             )
             return
         algorithm = payload.get("algorithm", "sha256")
@@ -3935,10 +3952,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         _reject_unknown_fields(
             payload,
             {
-                "events", "source", "state", "name", "max_diff", "notes",
+                "events", "source", "state", "baseline", "name", "max_diff", "notes",
             },
             "series watch fields",
         )
+        if "state" in payload and "baseline" in payload:
+            raise ValidationError("exactly one of state or baseline is allowed")
         max_diff = _series_int(payload, "max_diff", 500, 1, 500)
         if "name" in payload:
             _series_text(payload["name"], "name", 200)
@@ -3969,10 +3988,38 @@ class RequestHandler(BaseHTTPRequestHandler):
                 _series_text(state["head"], "state.head", 200)
             if "name" in state:
                 _series_text(state["name"], "state.name", 200)
+        elif "baseline" in payload:
+            # A baseline may be supplied as previously observed events instead
+            # of a state object; it is read only and never persisted.
+            baseline = payload["baseline"]
+            if not isinstance(baseline, (list, dict, str)):
+                raise ValidationError("baseline must be an event list, object or JSON text")
+            if isinstance(baseline, str):
+                baseline = _series_text(baseline, "baseline", _SERIES_MAX_TEXT_CHARS)
+            baseline_inventory = _series_jsonable(
+                inventory_series(coerce_events(baseline))
+            )
+            raw_baseline = (
+                baseline_inventory.get("series", [])
+                if isinstance(baseline_inventory, dict)
+                else []
+            )
+            previous = sorted(
+                {
+                    entry["series_id"]
+                    for entry in raw_baseline
+                    if isinstance(entry, dict)
+                    and isinstance(entry.get("series_id"), str)
+                    and entry["series_id"]
+                }
+            )
         before, after = set(previous), set(current)
         added = sorted(after - before)[:max_diff]
         removed = sorted(before - after)[:max_diff]
-        status = "baseline" if state is None else "changed" if added or removed else "unchanged"
+        has_previous = state is not None or "baseline" in payload
+        status = (
+            "baseline" if not has_previous else "changed" if added or removed else "unchanged"
+        )
         self._json(
             200,
             {

@@ -121,6 +121,39 @@ class BuildSeriesIndexTests(unittest.TestCase):
         self.assertNotIn("from .db", source)
         self.assertNotIn("import db", source)
 
+    def test_set_payload_values_are_canonical_and_sorted(self) -> None:
+        # Set iteration is hash-randomised: without sorting, the signature changes
+        # between processes and the "byte-identical rebuild" contract is broken.
+        self.assertEqual(
+            si._json_safe({"tags": {"gamma", "alpha", "beta"}}),
+            {"tags": ["alpha", "beta", "gamma"]},
+        )
+        first = si.build_series_index([{"message": "x", "tags": {"a", "b", "c"}}]).value
+        second = si.build_series_index([{"message": "x", "tags": {"c", "b", "a"}}]).value
+        self.assertEqual(canonical(first), canonical(second))
+
+    def test_series_id_is_content_identity_not_attribution(self) -> None:
+        first = si.build_series_index(
+            [{"message": "x", "event_id": 1, "provenance": "alpha"}]
+        ).value["series"][0]
+        second = si.build_series_index(
+            [{"message": "x", "event_id": 999, "provenance": "beta"}]
+        ).value["series"][0]
+        self.assertEqual(first["signature"], second["signature"])
+        self.assertEqual(first["series_id"], second["series_id"])
+
+    def test_malformed_values_never_abort_the_batch(self) -> None:
+        class Broken:
+            def __str__(self):
+                raise RuntimeError("boom")
+
+        self.assertEqual(si._json_safe(Broken()), "<unserialisable:Broken>")
+        self.assertEqual(
+            si._json_safe({Broken(): "v"})["<unserialisable:Broken>"], "v"
+        )
+        result = si.build_series_index([{"message": Broken()}])
+        self.assertEqual(result.totals["series"], 1)
+
 
 class QuerySeriesIndexTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -168,9 +201,23 @@ class QuerySeriesIndexTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             si.query_series_index(self.index, provenance=42)
         with self.assertRaises(ValidationError):
+            si.query_series_index(self.index, signature=42)
+        with self.assertRaises(ValidationError):
             si.query_series_index(self.index, since="not-a-timestamp")
         with self.assertRaises(ValidationError):
             si.query_series_index({"schema": "wrong"})
+
+    def test_time_filter_normalises_noncanonical_index_timestamps(self) -> None:
+        document = copy.deepcopy(self.index)
+        entry = document["series"][0]
+        entry["first_seen"] = "2026-02-01T00:00:00+00:00"
+        entry["last_seen"] = "2026-02-01T00:00:00+00:00"
+        result = si.query_series_index(
+            document,
+            since="2026-02-01T00:00:00Z",
+            until="2026-02-01T00:00:00Z",
+        )
+        self.assertEqual([item["series_id"] for item in result.value], [entry["series_id"]])
 
 
 class PersistenceTests(unittest.TestCase):
@@ -253,6 +300,39 @@ class PersistenceTests(unittest.TestCase):
     def test_read_rejects_missing_file(self) -> None:
         with self.assertRaises(ValidationError):
             si.read_index("absent.json", self.root)
+
+    def test_internal_symlink_is_rejected_by_read(self) -> None:
+        si.write_index(self.index, "real.json", self.root)
+        (self.root / "link.json").symlink_to(self.root / "real.json")
+        with self.assertRaises(ValidationError):
+            si.read_index("link.json", self.root)
+
+    def test_path_with_null_byte_raises_validation_error(self) -> None:
+        with self.assertRaises(ValidationError):
+            si.write_index(self.index, "bad\0name.json", self.root)
+
+    def test_read_rejects_invalid_or_reversed_timestamps(self) -> None:
+        base = si.build_series_index([{"message": "x"}]).value
+        for value in ("garbage", "", "2026-99-99T00:00:00Z"):
+            document = copy.deepcopy(base)
+            document["series"][0]["first_seen"] = value
+            document["series"][0]["last_seen"] = "2026-01-02T00:00:00.000000Z"
+            (self.root / "bad.json").write_text(json.dumps(document), encoding="utf-8")
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                si.read_index("bad.json", self.root)
+        document = copy.deepcopy(base)
+        document["series"][0]["first_seen"] = "2026-01-03T00:00:00.000000Z"
+        document["series"][0]["last_seen"] = "2026-01-02T00:00:00.000000Z"
+        (self.root / "reversed.json").write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaises(ValidationError):
+            si.read_index("reversed.json", self.root)
+
+    def test_read_accepts_equal_instants_in_different_iso_forms(self) -> None:
+        document = si.build_series_index([{"message": "x"}]).value
+        document["series"][0]["first_seen"] = "2026-01-02T00:00:00.000000Z"
+        document["series"][0]["last_seen"] = "2026-01-02T00:00:00+00:00"
+        (self.root / "forms.json").write_text(json.dumps(document), encoding="utf-8")
+        self.assertTrue(si.read_index("forms.json", self.root).valid)
 
     @staticmethod
     def _duplicate_ids() -> dict[str, object]:

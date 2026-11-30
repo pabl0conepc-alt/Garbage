@@ -81,9 +81,13 @@ Wrong argument types/ranges raise `ValidationError`; exceeding
 Every statement has `kind`, `text`, `subject`, `reason_code`, `source`,
 `evidence_refs` and `provenance` (`artifact`, `field`, `stable_id`). The
 `source` is always the primitive or policy that declared the statement; no
-statement is anonymous. Statements and evidence references are sorted, so the
-same logical input gives byte-identical JSON under `json.dumps(sort_keys=True)`
-even when the annotation order changes.
+statement is anonymous, and all three provenance fields are always non-empty.
+Statements and evidence references are sorted; the sort key also includes a
+canonical digest of the annotation provenance, so the same logical input gives
+byte-identical JSON under `json.dumps(sort_keys=True)` even when annotations
+with identical visible fields arrive in a different order. Sets, byte strings
+and other non-JSON values in caller data are normalised at the boundary, so
+`as_dict()` is always JSON-ready and independent of `PYTHONHASHSEED`.
 
 `REASON_CODES` is the closed registry of reason codes; `REASON_SOURCES` maps
 each one to its source:
@@ -114,8 +118,11 @@ two time buckets. A frequency shift is explicitly reported as a count change
 "with no attributed cause". Every explanation includes limitation statements
 `NO_CAUSAL_INFERENCE`, `NO_TIMESTAMP_REWRITE` and `EVIDENCE_OPAQUE`; causal
 vocabulary (`caused by`, `led to`, `triggered by`, `because of`, `responsible
-for`, `as a result of`, `proves that`) is never emitted. No person, username or
-identity field is read or inferred.
+for`, `as a result of`, `proves that`) is never emitted. Caller-declared text
+(such as an event id in an `EVENT_NOT_FOUND` detail) is neutralised before it
+reaches a statement, issue or note. No person, username or identity field is
+read or inferred: `annotated_events` omit those fields at every nesting depth,
+including inside declared provenance.
 
 Evidence references are opaque declarations. The module never opens the
 artifact they name and never verifies a host, file or network target.
@@ -126,7 +133,9 @@ artifact they name and never verifies a host, file or network target.
 and `MAX_NOTE_STATEMENTS` (100) cap the explanation. Raw event limits come from
 `series_common` (`MAX_EVENTS` = 20000). Overshoot is reported as an
 `OUTPUT_BOUNDED` issue and sets `totals['truncated'] = True`; it is never a
-silent drop.
+silent drop. A cap reached only by evidence references or notes also registers
+an `OUTPUT_BOUNDED` reason, because reasons are computed after all bounds are
+applied.
 
 ## Verification
 
@@ -137,4 +146,6 @@ python3 -m unittest tests.test_series_explain -v
 The suite covers the shared contract, provenance on every statement,
 non-mutation via `copy.deepcopy`, rejection of unknown categories, absence of
 causal claims, composition of all three primitives, bounded/deterministic
-output and JSON round-tripping.
+output and JSON round-tripping. `AdversarialRegressionTests` adds hostile
+event ids, people-field/non-JSON payloads, equal annotation sort keys and
+`PYTHONHASHSEED` subprocess checks.

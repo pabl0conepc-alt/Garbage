@@ -221,6 +221,32 @@ class EvidenceTests(unittest.TestCase):
         self.assertLessEqual(report["evidence"]["events"], sc.MAX_EVENTS)
         self.assertTrue(any(item.startswith("INPUT_TRUNCATED:") for item in report["issues"]))
 
+    def test_skipped_entries_are_reported_for_json_and_bytes_sources(self):
+        events = _flat() + ["not a mapping", 42]
+        baseline = sc.classify_series(events, bucket_seconds=60)
+        for value in (json.dumps(events), json.dumps(events).encode("utf-8"), {"events": events}):
+            with self.subTest(value=type(value).__name__):
+                report = sc.classify_series(value, bucket_seconds=60)
+                self.assertEqual(report["evidence"]["skipped"], 2)
+                self.assertEqual(report["evidence"], baseline["evidence"])
+                self.assertTrue(
+                    any(item.startswith("MALFORMED_ENTRY_SKIPPED:") for item in report["issues"])
+                )
+
+    def test_truncation_is_reported_and_not_mislabelled_as_skipped(self):
+        events = _events([0] * (sc.MAX_EVENTS + 5), "large")
+        for value in (events, json.dumps(events), json.dumps(events).encode("utf-8")):
+            with self.subTest(value=type(value).__name__):
+                report = sc.classify_series(value, bucket_seconds=60)
+                self.assertEqual(report["evidence"]["events"], sc.MAX_EVENTS)
+                self.assertEqual(report["evidence"]["skipped"], 0)
+                self.assertTrue(
+                    any(item.startswith("INPUT_TRUNCATED:") for item in report["issues"])
+                )
+                self.assertFalse(
+                    any(item.startswith("MALFORMED_ENTRY_SKIPPED:") for item in report["issues"])
+                )
+
     def test_notes_state_review_lead_and_no_ml_dependency(self):
         notes = " ".join(sc.classify_series(_flat(), bucket_seconds=60)["notes"])
         self.assertIn("Lead for review", notes)

@@ -81,8 +81,8 @@ overwritten. `limit=0` disables catch-up emission entirely.
 ### State helpers
 
 * `read_watch_state(state_path, *, base_dir=None) -> dict` — reads and validates
-  a state file (format, version, history length, field types, state seal, 10 MiB
-  cap).
+  a state file (format, version, history length, field types, mandatory state
+  seal, integer `run_count`, 10 MiB cap).
 * `write_watch_state(state, state_path, *, base_dir=None) -> str` — atomically
   writes a valid state document to an explicit path.
 * `next_slot_at(previous, interval_minutes, now=None) -> str` — pure cadence
@@ -132,8 +132,11 @@ and a trailing newline. The temporary file is created with `mkstemp` in the
 same directory, mode `0600`, then moved with `os.replace`; no partial file is
 ever visible at the destination and no temporary residue remains on failure.
 `state_seal` is a plain digest of the canonical history, so manual edits to a
-state file are rejected on the next read. It is tamper evidence, not a digital
-signature or a trusted timestamp.
+state file are rejected on the next read. It is required: a state whose seal is
+missing, blank, non-string or does not match the history is rejected as
+untrusted (removing the seal is itself treated as tampering). It is tamper
+evidence, not a digital signature or a trusted timestamp. `run_count` must be a
+non-negative integer; a malformed value fails closed with `ValidationError`.
 
 ## Bounds
 
@@ -166,8 +169,9 @@ non-positive bounds and wrong types raise `ValidationError`/`TypeError`.
 python3 -m unittest tests.test_series_watch -v
 ```
 
-The 34 tests cover baseline/unchanged/changed transitions, added and removed
+The 36 tests cover baseline/unchanged/changed transitions, added and removed
 series ids, content-only changes, history and diff caps, atomic explicit-path
-writes, path-escape rejection, malformed/oversized/tampered state, deterministic
-output with an explicit clock, single catch-up after missed slots, and source
-checks proving there is no network, threading, scheduler or database import.
+writes, path-escape rejection, malformed/oversized/tampered state (including a
+missing or malformed seal and a non-integer `run_count`), deterministic output
+with an explicit clock, single catch-up after missed slots, and source checks
+proving there is no network, threading, scheduler or database import.

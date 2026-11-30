@@ -151,6 +151,25 @@ class CoercionTests(unittest.TestCase):
         self.assertEqual(coerce_events(text), coerce_events(text.encode("utf-8")))
         self.assertEqual(coerce_events(text), coerce_events(sample_events()))
 
+    def test_wrapper_memoryview_matches_bytes_and_bytearray(self):
+        payload = json.dumps(sample_events()).encode("utf-8")
+        expected = coerce_events(sample_events())
+        for source in (payload, bytearray(payload), memoryview(payload)):
+            with self.subTest(source=type(source).__name__):
+                self.assertEqual(coerce_events({"events": source}), expected)
+
+    def test_non_finite_floats_are_flagged_but_keep_identity_usable(self):
+        events = [{"timestamp": float("nan"), "value": float("inf")}]
+        result = validate_events(events)
+        self.assertEqual(result.totals["events"], 1)
+        self.assertEqual([reason(item) for item in result.issues],
+                         ["TIMESTAMP_INVALID", "NON_FINITE_FLOAT"])
+        record = coerce_events(events)[0]
+        self.assertEqual((record["timestamp"], record["value"]), ("nan", "inf"))
+        key = series_key(events)
+        self.assertRegex(key, r"^[0-9a-f]{64}$")
+        self.assertEqual(key, series_key(list(reversed(events))))
+
     def test_timestamp_fields_are_normalised_to_utc_iso(self):
         events = [
             {"timestamp": "2024-01-02T03:04:05+02:00", "value": 1},
@@ -277,6 +296,19 @@ class TimestampTests(unittest.TestCase):
                 with self.assertRaises(TypeError):
                     normalise_timestamp(value)
 
+    def test_extreme_datetime_offsets_are_validation_errors_not_overflow(self):
+        moments = (
+            datetime.min.replace(tzinfo=timezone(timedelta(hours=14))),
+            datetime.max.replace(tzinfo=timezone(timedelta(hours=-14))),
+        )
+        for moment in moments:
+            with self.subTest(moment=moment):
+                with self.assertRaises(ValidationError) as caught:
+                    normalise_timestamp(moment)
+                self.assertEqual(reason(str(caught.exception)), "TIMESTAMP_INVALID")
+                with self.assertRaises(ValueError):
+                    canonical({"t": moment})
+
 
 class IdentityTests(unittest.TestCase):
     def test_series_key_is_stable_across_key_and_record_order(self):
@@ -319,6 +351,21 @@ class IdentityTests(unittest.TestCase):
             canonical(cyclic)
         with self.assertRaises(ValueError):
             canonical({"value": float("nan")})
+
+    def test_bytes_tag_cannot_be_forged_by_a_mapping_key(self):
+        forged = {"__series_common_bytes__": "00"}
+        self.assertNotEqual(canonical(b"\x00"), canonical(forged))
+        self.assertNotEqual(event_digest(b"\x00"), event_digest(forged))
+        self.assertNotEqual(
+            event_digest({"raw": b"\x00"}),
+            event_digest({"raw": forged}),
+        )
+        # Ordinary keys are untouched; only the reserved prefix is escaped.
+        self.assertEqual(canonical({"raw": "x"}), '{"raw":"x"}')
+        self.assertEqual(
+            canonical({"__series_common_other": 1}),
+            '{"___series_common_other":1}',
+        )
 
     def test_bounds_check_enforces_all_shared_limits(self):
         bounds_check(MAX_EVENTS, MAX_SERIES, MAX_TEXT, MAX_INDEX_BYTES)

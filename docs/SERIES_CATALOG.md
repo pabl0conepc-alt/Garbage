@@ -5,7 +5,7 @@ séries temporais sobre eventos já carregados em memória pelo analista. Soment
 biblioteca padrão: sem rede, sem subprocesso, sem SQL, sem `db.py`, sem escrita
 em disco e sem execução de bytes fornecidos. A entrada nunca é alterada.
 
-Testes: `python3 -m unittest tests.test_series_catalog -v` (17 testes).
+Testes: `python3 -m unittest tests.test_series_catalog -v`.
 
 ## Escopo de leitura
 
@@ -20,8 +20,11 @@ O módulo lê **apenas** uma lista allowlist de campos não-pessoais:
 | conteúdo bruto | `raw`, `raw_content`, `message`, `data`, `body`, `payload`, `content`, `text`, `value` |
 
 Nenhum campo de pessoa, usuário, conta ou e-mail é lido, inferido ou copiado
-para a saída. Proveniência nunca é adivinhada a partir do conteúdo: se nada foi
-declarado, o mapa de proveniência fica vazio e o `provenance_id` é `unknown`.
+para a saída. Quando `provenance` é um mapeamento aninhado, apenas as chaves da
+mesma allowlist de proveniência são lidas; chaves arbitrárias dentro desse
+mapeamento são ignoradas, não copiadas. Proveniência nunca é adivinhada a partir
+do conteúdo: se nada foi declarado, o mapa de proveniência fica vazio e o
+`provenance_id` é `unknown`.
 
 ## API
 
@@ -69,7 +72,9 @@ apelido para o mesmo verbo.
    quando o módulo compartilhado está disponível. Duas séries logicamente
    idênticas, em ordens de entrada diferentes, produzem o mesmo `series_id` e
    o mesmo JSON do catálogo (todas as listas emitidas são ordenadas e nenhum
-   índice de origem é retido).
+   índice de origem é retido). Conjuntos em campos permitidos são ordenados
+   pela forma canônica antes do hash, de modo que o `series_id` não depende do
+   `PYTHONHASHSEED` do processo.
 
 ## Regras anti-fusão
 
@@ -99,6 +104,9 @@ apelido para o mesmo verbo.
 `undated_entries`, `catalog_entries`, `provenance_systems`,
 `duplicate_native_id_groups`, `duplicate_raw_content_groups`,
 `duplicate_events`, `skipped`, `issues`, `notes` e `truncated`.
+`duplicate_events` conta eventos excedentes por agrupamento conexo de
+duplicatas (mesmo id nativo **ou** mesmo conteúdo bruto): um trio idêntico
+conta 2, não 4, mesmo aparecendo em dois grupos sobrepostos.
 
 ## Códigos, limites e segurança
 
@@ -111,9 +119,11 @@ Issues e notas são cadeias `CODIGO: detalhe`, no mesmo formato de
 
 Limites compartilhados: `MAX_EVENTS = 20000`, `MAX_SERIES = 500`,
 `MAX_TEXT = 100000`, `MAX_INDEX_BYTES = 10485760`. Entradas acima de
-`MAX_EVENTS` são truncadas com `totals.truncated = True`; mais de `MAX_SERIES`
-entradas levantam `SeriesLimitError`. Dados malformados viram issues; tipos de
-argumento inválidos levantam `TypeError`. Este módulo não verifica integridade
+`MAX_EVENTS` são truncadas com `totals.truncated = True` — inclusive quando a
+entrada é um envelope `{"events": ...}` contendo JSON Lines em texto, `bytes`
+ou `memoryview`. Mais de `MAX_SERIES` entradas levantam `SeriesLimitError`.
+Dados malformados viram issues; tipos de argumento inválidos levantam
+`TypeError`. Este módulo não verifica integridade
 nem assinaturas, não faz atribuição de autoria e não afirma monitoramento em
 tempo real — apenas inventaria o que foi declarado pelo analista.
 

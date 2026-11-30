@@ -88,3 +88,13 @@
 | 002 | A | 02 | T002 | done — P02 series catalog, 17 tests passing |
 | 002 | A | 14 | T014 | done — P14 docs/status bookkeeping, 9 Anomalias rows closed (207/348/134/43) |
 | 002 | A | 11 | T011 | done — P11 read-only series API, 20 tests passing |
+| 003 | B | D02 | — | done — 10 bugs fixed |
+| 003 | B | D05 | — | done — 6 bugs + 8 tests |
+| 003 | B | D06 | — | done — 2 API defects fixed |
+| 003 | B | D08 | — | done — conditional pass, defects fixed |
+| 003 | B | D09 | — | done — 273/273 series tests |
+| 003 | B | D10 | — | done — PASS with advisories |
+| 003 | B | D07 | — | done — integration negatives hardened |
+| 003 | B | D03 | — | done — 3 integrity/classifier bugs fixed |
+| 003 | B | D04 | — | done — 14 explain/export bugs fixed |
+| 003 | B | D01 | — | done — 8 common/catalog bugs fixed |

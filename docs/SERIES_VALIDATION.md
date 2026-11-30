@@ -31,8 +31,9 @@ invalid `schema` entry, a non-integer or non-positive `max_issues` raise
 
 Malformed **data** never raises: a non-mapping entry becomes a
 `record_type_invalid` issue, an unparseable line stays in the input view and is
-reported the same way, and a timestamp that cannot be normalised becomes an
-`invalid_timestamp` issue.
+reported the same way, a timestamp that cannot be normalised becomes an
+`invalid_timestamp` issue, and objects whose `__str__` fails are rendered as a
+stable `<unserialisable:<type>>` marker instead of aborting validation.
 
 ## Default schema
 
@@ -89,9 +90,10 @@ All codes are exported in `REASON_CODES`, `SCHEMA_REASONS` and
 Declared timezones are cross-checked with
 `temporal_hunt.review_timezone_divergence(records, source=source)`. The reviewer
 receives a canonical, read-only view of the records; nothing is written back,
-no timestamp is silently converted, and a failed review becomes a note instead
-of an exception. Divergences and unresolved declarations are emitted as
-reason-coded issues (review flags, not proof of error) and counted in
+no timestamp is silently converted, and a failed review — including malformed
+reviewer output such as non-sequence findings — becomes a `timezone_review_failed`
+note instead of an exception. Divergences and unresolved declarations are emitted
+as reason-coded issues (review flags, not proof of error) and counted in
 `totals["timezone_divergences"]` and `totals["timezone_unresolved"]`.
 `source=` filters the review to one declared source.
 
@@ -118,8 +120,10 @@ offline, and that timezone review is read-only.
 `series_schema_report(events_or_result, *, source=None, schema=None,
 max_issues=500, report=None) -> dict` aggregates counts deterministically:
 `reason_counts` (and its identical alias `by_reason`) lists observed codes
-sorted by code, `records` summarises the bounded counts, and `issues` / `notes`
-are copied verbatim. It accepts raw events or an existing `Result` as the sole
+sorted by code, reading the **first** `reason=` token of each finding so a
+caller-controlled detail (for example a field named `x reason=evil`) can never
+be mistaken for an extra finding. `records` summarises the bounded counts, and
+`issues` / `notes` are copied verbatim. It accepts raw events or an existing `Result` as the sole
 positional argument (or via `report=`). `schema_report_json(SchemaReport)`
 serialises the same data with the shared `validation.json_records` helper
 (`sort_keys=True`, compact separators).
@@ -148,8 +152,9 @@ finding into a different exception type.
 python3 -m unittest tests.test_series_validation -v
 ```
 
-The 24 tests in `tests/test_series_validation.py` are synthetic and in memory.
-They cover the four required reason codes, malformed records, deterministic
-aggregation, argument errors, truncation, timezone cross-check, custom schemas,
-no-mutation and JSON-ready results. API/UI wiring and status updates are owned
-by other packages.
+The 27 tests in `tests/test_series_validation.py` are synthetic and in memory.
+They cover the required reason codes, detail-safe reason counting, malformed
+records and hostile objects, deterministic aggregation, argument errors,
+truncation, timezone cross-check (including malformed reviewer output), custom
+schemas, no-mutation and JSON-ready results. API/UI wiring and status updates
+are owned by other packages.

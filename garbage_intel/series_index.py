@@ -224,6 +224,15 @@ def _canonical_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+def _safe_text(value: Any, limit: int) -> str:
+    """Stable text view of a caller object; malformed objects cannot escape."""
+
+    try:
+        return str(value)[:limit]
+    except Exception:  # malformed caller object with a broken __str__/__repr__
+        return f"<unserialisable:{type(value).__name__}>"[:limit]
+
+
 def _json_safe(value: Any, depth: int = 0) -> Any:
     """Return a bounded, JSON-serialisable copy of ``value``."""
 
@@ -242,13 +251,18 @@ def _json_safe(value: Any, depth: int = 0) -> Any:
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, Mapping):
-        return {
-            str(key)[:MAX_KEY_CHARS]: _json_safe(item, depth + 1)
-            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
-        }
+        keyed = [(_safe_text(key, MAX_KEY_CHARS), item) for key, item in value.items()]
+        keyed.sort(key=lambda pair: pair[0])
+        return {name: _json_safe(item, depth + 1) for name, item in keyed}
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [_json_safe(item, depth + 1) for item in value]
-    return str(value)[:MAX_TEXT_CHARS]
+        items = list(value)
+        if isinstance(value, (set, frozenset)):
+            # Set iteration order is hash-randomised. Sorting by the canonical
+            # form keeps the signature - and therefore the whole index - byte
+            # identical across rebuilds and across separate processes.
+            items.sort(key=lambda item: _canonical_bytes(_json_safe(item)))
+        return [_json_safe(item, depth + 1) for item in items]
+    return _safe_text(value, MAX_TEXT_CHARS)
 
 
 def _first_field(event: Mapping[str, Any], keys: tuple[str, ...]) -> Any:
@@ -305,7 +319,7 @@ def _provenance_text(value: Any) -> str | None:
         return None
     if isinstance(value, Mapping):
         return _canonical_bytes(_json_safe(value)).decode("utf-8")[:MAX_TEXT_CHARS]
-    return str(value)[:MAX_TEXT_CHARS]
+    return _safe_text(value, MAX_TEXT_CHARS)
 
 
 def _normalise_event(event: Any, issues: list[str], index: int) -> dict[str, Any] | None:
@@ -323,7 +337,7 @@ def _normalise_event(event: Any, issues: list[str], index: int) -> dict[str, Any
 
     payload: dict[str, Any] = {}
     for key, value in source.items():
-        name = str(key)[:MAX_KEY_CHARS]
+        name = _safe_text(key, MAX_KEY_CHARS)
         if name in _META_KEYS and source is event:
             continue
         payload[name] = _json_safe(value)
@@ -332,7 +346,7 @@ def _normalise_event(event: Any, issues: list[str], index: int) -> dict[str, Any
     timestamp = _normalise_timestamp(_first_field(event, _TIMESTAMP_KEYS))
     native_value = _first_field(event, _NATIVE_ID_KEYS)
     native_id = (
-        str(native_value)[:MAX_TEXT_CHARS]
+        _safe_text(native_value, MAX_TEXT_CHARS)
         if isinstance(native_value, (str, int)) and not isinstance(native_value, bool)
         else None
     )
@@ -468,9 +482,20 @@ def _validate_document(document: Any) -> dict[str, Any]:
             raise ValidationError(f"{label}: reason=provenance_invalid")
         if any(not isinstance(item, str) for item in provenance):
             raise ValidationError(f"{label}: reason=provenance_invalid")
+        normalised_seen: list[str | None] = []
         for key in ("first_seen", "last_seen"):
-            if entry[key] is not None and not isinstance(entry[key], str):
+            declared = entry[key]
+            normalised = (
+                _normalise_timestamp(declared)
+                if isinstance(declared, str)
+                else None
+            )
+            if declared is not None and normalised is None:
                 raise ValidationError(f"{label}: reason={key}_invalid")
+            normalised_seen.append(normalised)
+        first, last = normalised_seen
+        if first is not None and last is not None and first > last:
+            raise ValidationError(f"{label}: reason=timestamp_order_invalid")
         count = entry["event_count"]
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             raise ValidationError(f"{label}: reason=event_count_invalid")
@@ -527,14 +552,38 @@ def _safe_path(directory: Any, path: Any) -> Path:
         raise TypeError("directory and path must be path-like")
     if not str(directory) or not str(path):
         raise ValidationError("index: reason=path_empty")
-    base = Path(directory).expanduser().resolve()
-    candidate = Path(path).expanduser()
-    if not candidate.is_absolute():
-        candidate = base / candidate
-    resolved = candidate.resolve()
+    try:
+        base = Path(directory).expanduser().resolve()
+        candidate = Path(path).expanduser()
+        if not candidate.is_absolute():
+            candidate = base / candidate
+        resolved = candidate.resolve()
+    except (ValueError, OSError, RuntimeError) as exc:
+        # Embedded NUL bytes, symlink loops and similar hostile paths must fail
+        # closed with the documented ValidationError, not a raw OS exception.
+        raise ValidationError(f"index: reason=path_invalid detail={_safe_text(exc, MAX_TEXT_CHARS)}") from None
     if resolved == base or base not in resolved.parents:
         raise ValidationError("index: reason=path_outside_directory")
     return resolved
+
+
+def _path_has_symlink(directory: Any, path: Any) -> bool:
+    """Return whether any path component up to ``directory`` is a symlink."""
+
+    raw_base = Path(directory).expanduser()
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        candidate = raw_base / candidate
+    stop = (raw_base, raw_base.resolve())
+    for part in (candidate, *candidate.parents):
+        if part in stop:
+            break
+        try:
+            if part.is_symlink():
+                return True
+        except OSError:  # pragma: no cover - hostile or broken path component
+            break
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -557,7 +606,13 @@ def build_series_index(events: Any) -> IndexResult:
 
     groups: dict[str, dict[str, Any]] = {}
     for position, raw_event in enumerate(raw_events):
-        record = _normalise_event(raw_event, issues, position)
+        try:
+            record = _normalise_event(raw_event, issues, position)
+        except Exception:
+            # A hostile mapping (broken __str__, cyclic values, ...) is malformed
+            # data: count it as skipped instead of aborting the whole batch.
+            record = None
+            _issue(issues, f"event[{position}]: reason=normalisation_failed")
         if record is None:
             skipped += 1
             continue
@@ -575,10 +630,13 @@ def build_series_index(events: Any) -> IndexResult:
                 "first_seen": None,
                 "last_seen": None,
                 "event_count": 0,
-                "records": [],
+                "payloads": [],
             }
             groups[signature] = group
-        group["records"].append(raw_event)
+        # The stable id comes from the normalised payload only: provenance and
+        # native ids are attribution, not content identity, and must not change
+        # the identity of a series that carries the same content.
+        group["payloads"].append(record["payload"])
         group["event_count"] += 1
         if record["provenance"] is not None:
             if len(group["provenance"]) < MAX_PROVENANCE:
@@ -594,7 +652,7 @@ def build_series_index(events: Any) -> IndexResult:
 
     entries = [
         {
-            "series_id": _stable_series_id(group["signature"], group["records"]),
+            "series_id": _stable_series_id(group["signature"], group["payloads"]),
             "signature": group["signature"],
             "provenance": sorted(group["provenance"]),
             "first_seen": group["first_seen"],
@@ -646,6 +704,8 @@ def query_series_index(
     document = _coerce_document(index)
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         raise ValidationError("query: reason=limit_invalid")
+    if signature is not None and not isinstance(signature, str):
+        raise ValidationError("query: reason=signature_invalid")
     effective_limit = min(limit, MAX_QUERY_LIMIT)
 
     wanted_provenance: set[str] | None = None
@@ -677,7 +737,19 @@ def query_series_index(
         ):
             continue
         if start is not None or end is not None:
-            first, last = entry["first_seen"], entry["last_seen"]
+            # Compare canonical UTC strings: a hand-written index may declare a
+            # valid but non-canonical form (e.g. "+00:00" instead of "Z"), which
+            # must not be compared lexicographically with the normalized window.
+            first = (
+                _normalise_timestamp(entry["first_seen"])
+                if entry["first_seen"] is not None
+                else None
+            )
+            last = (
+                _normalise_timestamp(entry["last_seen"])
+                if entry["last_seen"] is not None
+                else None
+            )
             if first is None or last is None:
                 continue
             if start is not None and last < start:
@@ -750,8 +822,12 @@ def read_index(path: Any, directory: Any) -> IndexResult:
     documents that do not match the index schema raise ``ValidationError``.
     """
 
+    # `_safe_path` resolves symlinks, so checking `target.is_symlink()` there
+    # would be dead code: inspect the unresolved path components instead.
+    if _path_has_symlink(directory, path):
+        raise ValidationError("index: reason=path_symlink")
     target = _safe_path(directory, path)
-    if target.is_symlink() or not target.is_file():
+    if not target.is_file():
         raise ValidationError("index: reason=file_missing")
 
     size = target.stat().st_size
@@ -771,8 +847,9 @@ def read_index(path: Any, directory: Any) -> IndexResult:
     validated = _validate_document(document)
     # Re-serialisation must stay within the same bound (guards against malformed
     # documents whose text form is small but canonical form is not).
-    if len(_canonical_bytes(validated)) > MAX_INDEX_BYTES:
-        _limit_error("index_bytes", len(_canonical_bytes(validated)), MAX_INDEX_BYTES, "index")
+    canonical_size = len(_canonical_bytes(validated))
+    if canonical_size > MAX_INDEX_BYTES:
+        _limit_error("index_bytes", canonical_size, MAX_INDEX_BYTES, "index")
     return IndexResult(
         value=validated,
         valid=True,

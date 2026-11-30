@@ -36,7 +36,10 @@ Accepted `events` shapes are the documented ones from
 [`SERIES_COMMON.md`](SERIES_COMMON.md): a list of mappings, `{"events": [...]}`,
 JSON text or UTF-8 bytes. `classify_series_set` additionally accepts a
 `series_catalog` inventory report, a `series_id -> events` mapping, a list of
-series entries or a single series.
+series entries or a single series. The `skipped`, `input_entries` and
+`truncated` counts come from `series_common.validate_events()` for every source
+shape, so JSON text/bytes report skipped and truncated entries exactly like a
+list does.
 
 ### Parameters and validation
 
@@ -102,7 +105,9 @@ The report also carries `classification` (aliases `class` and `category`),
 ## Bounds and failure behaviour
 
 - `MAX_EVENTS` (20000) and `MAX_SERIES` (500) come from `series_common`;
-  overshoot is reported in `issues`/`totals`, never silently hidden.
+  overshoot is reported in `issues`/`totals` for every accepted source shape,
+  never silently hidden. Entries dropped only by truncation are not additionally
+  counted as malformed.
 - Detail lists are capped (`buckets` 200, `shifts` 5, `gaps` 100) while
   totals always reflect the full input.
 - Non-positive or non-numeric rule parameters raise `ValueError`; an
@@ -122,7 +127,7 @@ The report also carries `classification` (aliases `class` and `category`),
 python3 -m unittest tests.test_series_classifier -v
 ```
 
-All 28 tests pass. Fixtures are hand-built timestamps in memory; no test
+All 30 tests pass. Fixtures are hand-built timestamps in memory; no test
 opens a socket, starts a process, writes a file or imports an ML package.
 
 This document attests only to the offline library function, its tests and the

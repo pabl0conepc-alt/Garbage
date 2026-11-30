@@ -252,6 +252,12 @@ class SealTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             series_digest(_events(), algorithm=None)
 
+    def test_malformed_json_is_a_data_issue_not_an_exception(self):
+        report = seal_series("{not json")
+        self.assertFalse(report.valid)
+        self.assertTrue(report.issues)
+        self.assertRegex(series_digest("{not json"), r"^sha256:[0-9a-f]{64}$")
+
 
 class VerifyTests(unittest.TestCase):
     def setUp(self):
@@ -351,6 +357,27 @@ class VerifyTests(unittest.TestCase):
         report = verify_series_seal(self.events, payload)
         self.assertTrue(report.valid, report.issues)
         self.assertEqual(report.head, self.seal.head)
+
+    def test_headless_seal_does_not_verify(self):
+        # A mapping without a declared head cannot be checked at all: it must
+        # fail closed instead of accepting any series as verified.
+        for seal in ({}, {"head": None}, {"chain": self.seal.chain}):
+            with self.subTest(seal=seal):
+                report = verify_series_seal(self.events, seal)
+                self.assertFalse(report.valid)
+                self.assertIn("HEAD_INVALID", _reason_codes(report))
+                self.assertIsNone(report.first_mismatch_index)
+
+    def test_invalid_algorithm_does_not_hide_record_tampering(self):
+        declared = self.seal.as_dict()
+        declared["algorithm"] = "md5"
+        edited = copy.deepcopy(self.events)
+        edited[2]["value"] = 99
+        report = verify_series_seal(edited, declared)
+        self.assertFalse(report.valid)
+        self.assertIn("ALGORITHM_INVALID", _reason_codes(report))
+        self.assertIn("CHAIN_MISMATCH", _reason_codes(report))
+        self.assertEqual(report.first_mismatch_index, 2)
 
     def test_all_reason_codes_are_documented(self):
         edited = copy.deepcopy(self.events)
