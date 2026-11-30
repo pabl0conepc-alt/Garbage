@@ -85,7 +85,9 @@ class DocumentationCoverageTests(unittest.TestCase):
 
 class NoDuplicateModuleTests(unittest.TestCase):
     def test_block_helpers_are_defined_only_in_mobile_backup(self):
-        self.assertEqual(len(PUBLIC_NAMES), 27)
+        # W8-FIX-01 canonicalised coverage_report as backup_coverage_report
+        # and kept the old name as an alias: 28 public callables, 0 duplicates.
+        self.assertEqual(len(PUBLIC_NAMES), 28)
         for name in PUBLIC_NAMES:
             with self.subTest(name=name):
                 self.assertTrue(callable(getattr(mb, name)))

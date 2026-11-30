@@ -1476,7 +1476,7 @@ def _product_identity(value: Any) -> str:
     return _normalize_product(text)
 
 
-def _advisory_precedence(advisory: Advisory) -> tuple[int, str, str, str]:
+def _advisory_precedence(advisory: ProductAdvisory) -> tuple[int, str, str, str]:
     """Deterministic precedence for advisories about the same CVE/product.
 
     FIRST publishes CVSS, not vendor remediation policy, so the specification
