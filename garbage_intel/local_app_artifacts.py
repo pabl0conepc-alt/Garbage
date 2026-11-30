@@ -172,6 +172,27 @@ def _mask_path(value: Any) -> str:
     return mask_technicals(value)
 
 
+_PATH_METADATA_KEYS = frozenset({"path", "root"})
+
+
+def _mask_report_paths(value: Any) -> Any:
+    """Mascara apenas metadados de caminho devolvidos ao chamador.
+
+    A consulta SQL auditada permanece intacta: ela é o texto efetivamente
+    executado. Somente campos de caminho/root são expostos de forma segura.
+    """
+    if isinstance(value, dict):
+        return {
+            key: _mask_path(item)
+            if key in _PATH_METADATA_KEYS and isinstance(item, str)
+            else _mask_report_paths(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_mask_report_paths(item) for item in value]
+    return value
+
+
 def _extract_path(text: str) -> str:
     quoted = re.search(r"[\"']([^\"']{1,400})[\"']", text)
     if quoted and ("/" in quoted.group(1) or "\\" in quoted.group(1)):
@@ -451,7 +472,7 @@ def parse_sync_log(
                     "message": message,
                 }
             )
-    return {
+    return _mask_report_paths({
         "kind": "sync",
         "source": client,
         "records": records,
@@ -466,7 +487,7 @@ def parse_sync_log(
         "read": spec,
         "window": window.as_dict(),
         "schema_version": None,
-    }
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -536,7 +557,7 @@ def parse_git_log(
                 "detail": mask_technicals(detail),
             }
         )
-    return {
+    return _mask_report_paths({
         "kind": "git",
         "records": records,
         "summary": {
@@ -546,7 +567,7 @@ def parse_git_log(
         "read": spec,
         "window": window.as_dict(),
         "schema_version": None,
-    }
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -682,7 +703,18 @@ def parse_package_cache(
         query = spec["query"]
         scanned = spec["scanned_lines"]
         truncated = spec["truncated"]
-    return {
+    # Versões de índice podem vir tanto da lista `indexes` quanto do campo
+    # `index_version` de um pacote em exportações JSON; ignorar o segundo
+    # deixava o resumo incompleto (G-0288).
+    index_versions = {
+        str(index.get("version", "")) for index in indexes if index.get("version")
+    }
+    index_versions.update(
+        str(package["index_version"])
+        for package in packages
+        if package.get("index_version")
+    )
+    return _mask_report_paths({
         "kind": "package_cache",
         "source": source,
         "packages": packages,
@@ -693,7 +725,7 @@ def parse_package_cache(
             "by_ecosystem": dict(
                 sorted(Counter(p.get("ecosystem", "unknown") for p in packages).items())
             ),
-            "index_versions": sorted({i.get("version", "") for i in indexes if i.get("version")}),
+            "index_versions": sorted(index_versions),
         },
         "read": {
             "kind": source,
@@ -704,7 +736,7 @@ def parse_package_cache(
         },
         "window": window.as_dict(),
         "schema_version": None,
-    }
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -808,7 +840,7 @@ def parse_proxy_export(
             for key, value in _flatten_proxy(payload):
                 if _proxy_scope(key) != "custom" or "proxy" in key.casefold():
                     settings.append(_proxy_setting(key, value))
-    return {
+    return _mask_report_paths({
         "kind": "proxy",
         "settings": settings,
         "summary": {
@@ -819,7 +851,7 @@ def parse_proxy_export(
         "read": spec,
         "window": window.as_dict(),
         "schema_version": None,
-    }
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -872,7 +904,7 @@ def parse_email_failure_log(
                 "message": mask_technicals(rest),
             }
         )
-    return {
+    return _mask_report_paths({
         "kind": "email_failures",
         "records": records,
         "summary": {
@@ -886,7 +918,7 @@ def parse_email_failure_log(
         "read": spec,
         "window": window.as_dict(),
         "schema_version": None,
-    }
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -974,7 +1006,7 @@ def clock_skew_report(
     if not raw:
         report["note"] = "no numeric timestamp columns found"
         report["integrity"] = sqlite_integrity(target)
-        return report
+        return _mask_report_paths(report)
 
     best: tuple[float, str, list[float]] | None = None
     for epoch_key in _EPOCHS:
@@ -1018,7 +1050,7 @@ def clock_skew_report(
             "integrity": sqlite_integrity(target),
         }
     )
-    return report
+    return _mask_report_paths(report)
 
 
 # ---------------------------------------------------------------------------
@@ -1088,7 +1120,7 @@ def relevant_apps_report(
                     break
         if truncated:
             break
-    return {
+    return _mask_report_paths({
         "kind": "relevant_apps",
         "root": str(base),
         "apps": apps,
@@ -1098,10 +1130,13 @@ def relevant_apps_report(
         },
         "scanned": scanned,
         "truncated": truncated,
-        "read": {"kind": "walk", "query": f"WALK {base} (metadata only)"},
+        "read": {
+            "kind": "walk",
+            "query": f"WALK {_mask_path(str(base))} (metadata only)",
+        },
         "window": None,
         "schema_version": None,
-    }
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -1212,7 +1247,7 @@ def sqlite_schema_info(path: str | Path) -> dict[str, Any]:
         application_id = pragma("application_id")
     lowered = {name.casefold() for name in tables}
     family = _family_from_tables(lowered)
-    return {
+    return _mask_report_paths({
         "path": str(target),
         "family": family,
         "user_version": user_version,
@@ -1222,7 +1257,7 @@ def sqlite_schema_info(path: str | Path) -> dict[str, Any]:
         "index_count": len(indexes),
         "trigger_count": len(triggers),
         "tables": tables,
-    }
+    })
 
 
 def _family_from_tables(tables: set[str]) -> str:
@@ -1273,13 +1308,20 @@ def read_sqlite_rows(
     *,
     window: ImportWindow = DEFAULT_WINDOW,
     time_column: str | None = None,
+    epoch: str | None = None,
 ) -> dict[str, Any]:
-    """Único ponto de leitura SQL: executa SELECT e devolve o rastro da query."""
+    """Único ponto de leitura SQL: executa SELECT e devolve o rastro da query.
+
+    ``epoch`` informa como interpretar colunas de tempo numéricas na janela;
+    sem ele valores brutos de época não são confundidos com epoch Unix.
+    """
     if not isinstance(sql, str) or not sql.strip().casefold().startswith("select"):
         raise ValidationError("only SELECT statements are allowed")
     base_sql = sql.strip().rstrip(";")
     if base_sql.count(";") or re.search(r"(?i)\bLIMIT\b", base_sql):
         raise ValidationError("SQL must be a single SELECT without LIMIT")
+    if epoch is not None and epoch not in _EPOCHS:
+        raise ValidationError(f"unknown timestamp epoch: {epoch}")
     # O limite vem de ImportWindow (inteiro validado) e é literal: isso evita
     # colidir com placeholders já presentes nos parâmetros do chamador. Lemos
     # uma linha a mais para saber se o limite foi realmente atingido.
@@ -1297,15 +1339,25 @@ def read_sqlite_rows(
     truncated = len(fetched) > window.max_rows
     rows = fetched[: window.max_rows]
     if time_column:
-        rows = [row for row in rows if window.accepts(row.get(time_column))]
-    return {
+        accepted: list[dict[str, Any]] = []
+        for row in rows:
+            value = row.get(time_column)
+            moment = (
+                _numeric_to_datetime(value, epoch) or _parse_timestamp(value)
+                if epoch is not None
+                else _parse_timestamp(value)
+            )
+            if window.accepts(moment):
+                accepted.append(row)
+        rows = accepted
+    return _mask_report_paths({
         "query": final_sql,
         "params": audited_params,
         "rows": rows,
         "truncated": truncated,
         "schema_version": sqlite_schema_info(path),
         "integrity": sqlite_integrity(path),
-    }
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -1316,8 +1368,8 @@ _ELECTRON_MARKER_FILES = ("Preferences", "preferences.json", "electron.json")
 
 
 def _looks_electron(path: Path) -> bool:
-    if "electron" in path.name.casefold():
-        return True
+    # O nome do arquivo não é evidência: qualquer Chromium renomeado para
+    # "electron-..." seria reclassificado. Exige-se o marcador explícito.
     for name in _ELECTRON_MARKER_FILES:
         marker = path.parent / name
         if not marker.is_file():
@@ -1385,7 +1437,11 @@ class BrowserAdapter:
         policy: NavigationMaskPolicy | None = None,
     ) -> dict[str, Any]:
         result = read_sqlite_rows(
-            path, self.sql(), window=window, time_column="timestamp"
+            path,
+            self.sql(),
+            window=window,
+            time_column="timestamp",
+            epoch=self.epoch,
         )
         records: list[dict[str, Any]] = []
         for row in result["rows"]:
@@ -1420,7 +1476,7 @@ class BrowserAdapter:
         }
         if policy is not None:
             report["records"], report["masked_records"] = policy.apply_records(records)
-        return report
+        return _mask_report_paths(report)
 
 
 CHROMIUM_ADAPTER = BrowserAdapter(
@@ -1472,7 +1528,11 @@ ADAPTERS: dict[str, BrowserAdapter] = {
 
 
 def detect_family(path: str | Path) -> str:
-    """Detecta a família pelo schema, nunca pelo nome do arquivo sozinho."""
+    """Detecta a família pelo schema e por marcador explícito de Electron.
+
+    O nome do arquivo nunca decide a família: um banco Chromium renomeado
+    continua sendo Chromium, e Electron exige o marcador no mesmo diretório.
+    """
     target = _require_file(path)
     with closing(_connect_read_only(target)) as connection:
         tables = {
@@ -1566,7 +1626,7 @@ def aggregate_report(report: Mapping[str, Any]) -> dict[str, Any]:
     result = {key: value for key, value in report.items() if key not in _CONTENT_KEYS}
     result["statistics"] = build_statistics(report)
     result["content_discarded"] = True
-    return result
+    return _mask_report_paths(result)
 
 
 # ---------------------------------------------------------------------------
