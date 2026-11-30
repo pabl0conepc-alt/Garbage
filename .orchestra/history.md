@@ -63,3 +63,11 @@
 - [01:40] R2 (Fase C) — 0 policy violations found across 732 capabilities.
 - [01:40] Stage 02 decomposed — 11 tasks across 7 waves.
 - [01:41] ETAPA 002 wave 1 — dispatched 7 implementation agents (P01-P07).
+- [01:45] T007 — done. P07 implemented explain/export/report/track verbs, 37 tests passing
+- [01:46] T006 — done. P06 implemented validate/verify_integrity verbs, 19 tests passing
+- [01:46] T001 — done. P01 implemented git_model contract, 30 tests passing
+- [01:47] T003 — done. P03 implemented Git refs/HEAD/packed-refs reader, 19 tests passing
+- [01:48] T005 — done. P05 implemented compare/detect_changes/correlate verbs, 30 tests passing; cross-module check 191 tests OK
+- [01:49] T004 — done. P04 implemented inventory/classify/index verbs, 21 tests passing
+- [01:52] T002 — done. P02 implemented Git loose object/pack index/delta reader, 37 tests passing
+- [01:52] ETAPA 002 wave 2 — dispatched P08-P11; core 7 modules verified with 193 passing tests.

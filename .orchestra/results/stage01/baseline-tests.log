@@ -117,3 +117,76 @@ garbage-api: "GET /api/investigations/a01a1f45-9d0e-42e5-9f98-e34e21afc042/repor
 garbage-api: "GET /api/evidence/70dc88a9-421e-4c88-9441-6bc99bbbaab7/download HTTP/1.1" 200 -
 garbage-api: "POST /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/archive HTTP/1.1" 200 -
 garbage-api: "GET /api/investigations HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/intelligence/files HTTP/1.1" 201 -
+garbage-api: "GET /api/intelligence/files?investigation_id=69fdef61-b3b6-4229-990a-31849f557d58 HTTP/1.1" 200 -
+garbage-api: "GET /api/intelligence/files/e73015ad-a0cd-46fd-8eca-53a129135830 HTTP/1.1" 200 -
+garbage-api: "POST /api/intelligence/files HTTP/1.1" 409 -
+garbage-api: "POST /api/intelligence/files HTTP/1.1" 400 -
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe05210>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe066b0>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe05a80>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe07a60>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe07880>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe07d30>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+garbage-api: "GET /api/intel/connectors HTTP/1.1" 200 -
+garbage-api: "GET /api/intel/detect?value=evil%5B.%5Dexample HTTP/1.1" 200 -
+garbage-api: "POST /api/intel/runs HTTP/1.1" 201 -
+garbage-api: "GET /api/intel/runs/4c73eb3c-edc2-49a9-89c3-d1f9adbdfd79 HTTP/1.1" 200 -
+garbage-api: "GET /api/intel/runs HTTP/1.1" 200 -
+garbage-api: "POST /api/intel/runs HTTP/1.1" 400 -
+garbage-api: "POST /api/intel/runs HTTP/1.1" 400 -
+garbage-api: "GET /api/intel/runs/00000000-0000-0000-0000-000000000000 HTTP/1.1" 404 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/intel/runs/4c73eb3c-edc2-49a9-89c3-d1f9adbdfd79/record HTTP/1.1" 201 -
+garbage-api: "POST /api/intel/runs/4c73eb3c-edc2-49a9-89c3-d1f9adbdfd79/record HTTP/1.1" 400 -
+garbage-api: "GET /api/sniper/catalog HTTP/1.1" 200 -
+garbage-api: "POST /api/sniper/searches HTTP/1.1" 400 -
+garbage-api: "POST /api/sniper/searches HTTP/1.1" 400 -
+garbage-api: "POST /api/sniper/searches HTTP/1.1" 201 -
+garbage-api: "GET /api/sniper/searches HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96?raw=1 HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/export?format=json HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/export?format=csv HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/export?format=html HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/export?format=pdf HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/export?format=xls HTTP/1.1" 400 -
+garbage-api: "PUT /api/intel/connectors/t-dns2 HTTP/1.1" 200 -
+garbage-api: "POST /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/cancel HTTP/1.1" 200 -
+garbage-api: "DELETE /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96 HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96 HTTP/1.1" 404 -
+garbage-api: "GET /views-sniper.js HTTP/1.1" 200 -
+garbage-api: "GET / HTTP/1.1" 200 -
+garbage-api: "GET /hexview.css HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/utilities/deletion-audit HTTP/1.1" 400 -
+garbage-api: "POST /api/utilities/deletion-audit HTTP/1.1" 200 -
+garbage-api: "POST /api/utilities/deletion-audit/verify HTTP/1.1" 200 -
+garbage-api: "POST /api/utilities/deletion-audit/verify HTTP/1.1" 200 -
+garbage-api: "POST /api/utilities/deletion-audit/verify HTTP/1.1" 400 -
+garbage-api: "GET /api/utilities/parser-cache HTTP/1.1" 200 -
+garbage-api: "DELETE /api/utilities/parser-cache?identifier=32b025a52c40ea354245f3431b074f0eafcc26a209fedc6542ced259279ef397 HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/parser-cache HTTP/1.1" 200 -
+garbage-api: "DELETE /api/utilities/parser-cache?identifier=../segredo HTTP/1.1" 400 -
+garbage-api: "DELETE /api/utilities/parser-cache HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit/migrations HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit/wal HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit/migrations HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit/wal HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit HTTP/1.1" 409 -
+garbage-api: "GET /api/utilities/parser-cache HTTP/1.1" 409 -
+garbage-api: "GET /api/health HTTP/1.1" 200 -

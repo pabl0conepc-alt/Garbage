@@ -1,20 +1,20 @@
 ---
-total_tasks: "11"
-completed: 0
+total_tasks: 11
+completed: 7
 failed: 0
-status: pending
+running
 ---
 
 ## Tasks
 | ID  | Title | Repo | Depends On | Status |
 |-----|-------|------|------------|--------|
-| T001 | Git shared model and bounds | Garbage | — | pending |
-| T002 | Git loose objects and pack reader | Garbage | T001 | pending |
-| T003 | Git refs and tag reader | Garbage | T001 | pending |
-| T004 | Git inventory, classify and index | Garbage | T002, T003 | pending |
-| T005 | Git compare, detect changes and correlate | Garbage | T002, T003 | pending |
-| T006 | Git validate and verify integrity | Garbage | T002, T003 | pending |
-| T007 | Git explain, export, report and track | Garbage | T004, T005, T006 | pending |
+| T001 | Git shared model and bounds | Garbage | — | done |
+| T002 | Git loose objects and pack reader | Garbage | T001 | done |
+| T003 | Git refs and tag reader | Garbage | T001 | done |
+| T004 | Git inventory, classify and index | Garbage | T002, T003 | done |
+| T005 | Git compare, detect changes and correlate | Garbage | T002, T003 | done |
+| T006 | Git validate and verify integrity | Garbage | T002, T003 | done |
+| T007 | Git explain, export, report and track | Garbage | T004, T005, T006 | done |
 | T008 | Read-only Git API wiring | Garbage | T004, T005, T006, T007 | pending |
 | T009 | Git UI wiring | Garbage | T008 | pending |
 | T010 | Git integration and negative matrix | Garbage | T004, T005, T006, T007, T008 | pending |

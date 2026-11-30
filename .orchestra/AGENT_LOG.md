@@ -54,3 +54,10 @@
 | 001 | C | R1 | — | done — 3 fixes applied |
 | 001 | C | R4 | — | done — feasibility ranked |
 | 001 | C | R2 | — | done — 0 policy violations |
+| 002 | A | 07 | T007 | done — P07 implemented explain/export/report/track verbs, 37 tests passing |
+| 002 | A | 06 | T006 | done — P06 implemented validate/verify_integrity verbs, 19 tests passing |
+| 002 | A | 01 | T001 | done — P01 implemented git_model contract, 30 tests passing |
+| 002 | A | 03 | T003 | done — P03 implemented Git refs/HEAD/packed-refs reader, 19 tests passing |
+| 002 | A | 05 | T005 | done — P05 implemented compare/detect_changes/correlate verbs, 30 tests passing; cross-module check 191 tes |
+| 002 | A | 04 | T004 | done — P04 implemented inventory/classify/index verbs, 21 tests passing |
+| 002 | A | 02 | T002 | done — P02 implemented Git loose object/pack index/delta reader, 37 tests passing |

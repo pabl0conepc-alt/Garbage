@@ -1,7 +1,7 @@
 ---
 id: "T001"
 title: "Git shared model and bounds"
-status: running
+status: done
 depends_on: "[]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -30,6 +30,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] at least 10 tests pass in python3 -m unittest tests.test_git_model -v
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P01 implemented git_model contract, 30 tests passing
+files_changed: garbage_intel/git_model.py, tests/test_git_model.py, docs/GIT_MODEL.md, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage02-p01.md

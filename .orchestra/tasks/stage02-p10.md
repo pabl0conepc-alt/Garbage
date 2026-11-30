@@ -1,7 +1,7 @@
 ---
 id: "T010"
 title: "Git integration and negative matrix"
-status: pending
+status: running
 depends_on: "["T004", "T005", "T006", "T007", "T008"]"
 blocks: "[]"
 token_budget: "80000"

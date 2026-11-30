@@ -1,7 +1,7 @@
 ---
 id: "T008"
 title: "Read-only Git API wiring"
-status: pending
+status: running
 depends_on: "["T004", "T005", "T006", "T007"]"
 blocks: "[]"
 token_budget: "80000"

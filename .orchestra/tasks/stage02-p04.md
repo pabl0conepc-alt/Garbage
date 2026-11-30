@@ -1,7 +1,7 @@
 ---
 id: "T004"
 title: "Git inventory, classify and index"
-status: running
+status: done
 depends_on: "["T002", "T003"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -30,6 +30,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] python3 -m unittest tests.test_git_inventory -v passes
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P04 implemented inventory/classify/index verbs, 21 tests passing
+files_changed: garbage_intel/git_inventory.py, tests/test_git_inventory.py, docs/GIT_INVENTORY.md, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage02-p04.md

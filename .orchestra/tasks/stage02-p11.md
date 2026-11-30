@@ -1,7 +1,7 @@
 ---
 id: "T011"
 title: "Git docs and status bookkeeping"
-status: pending
+status: running
 depends_on: "["T001", "T002", "T003", "T004", "T005", "T006", "T007", "T008", "T009", "T010"]"
 blocks: "[]"
 token_budget: "80000"

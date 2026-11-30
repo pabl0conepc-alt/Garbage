@@ -1,7 +1,7 @@
 ---
 id: "T005"
 title: "Git compare, detect changes and correlate"
-status: running
+status: done
 depends_on: "["T002", "T003"]"
 blocks: "[]"
 token_budget: "80000"
@@ -10,7 +10,7 @@ autonomy: "full_auto"
 target_repo: ""
 retry_count: "0"
 evidence: true
-verification_status: pending
+verification_status: done
 ---
 
 ## Objective
@@ -30,6 +30,6 @@ context_files: ["docs/implementation/FEATURE_STATUS.json", "docs/implementation/
 - [ ] python3 -m unittest tests.test_git_compare -v passes
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: P05 implemented compare/detect_changes/correlate verbs, 30 tests passing; cross-module check 191 tests OK
+files_changed: garbage_intel/git_compare.py, tests/test_git_compare.py, docs/GIT_COMPARE.md, docs/implementation/MASTER_ROADMAP.md
+full_output: .orchestra/results/stage02-p05.md

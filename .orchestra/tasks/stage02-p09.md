@@ -1,7 +1,7 @@
 ---
 id: "T009"
 title: "Git UI wiring"
-status: pending
+status: running
 depends_on: "["T008"]"
 blocks: "[]"
 token_budget: "80000"
