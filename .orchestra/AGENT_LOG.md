@@ -2,3 +2,42 @@
 
 | Stage | Phase | Agent | Task | Outcome |
 |---|---|---|---|---|
+| 001 | A | 01 | T001 | done — 19 capabilities: 4 existing, 14 partial, 1 planned; gaps in time-series classifier and Windows cross |
+| 001 | A | 02 | T002 | done — 19 capabilities: 7 partial, 12 planned; gaps in grants/PostgreSQL support and Windows parser correct |
+| 001 | A | 39 | T039 | done — 10 capabilities: all planned (audio/FFmpeg/spectrogram absent); no audio data model or output wiring |
+| 001 | A | 17 | T017 | done — 19 capabilities: all planned (no Git fsck object reader, no bounded Nmap XML parser) |
+| 001 | A | 07 | T007 | done — 19 capabilities: 5 existing, 2 partial, 12 planned; OCI inventory covered, OpenSCAP and DAST readers |
+| 001 | A | 06 | T006 | done — 19 capabilities: 6 existing, 13 partial; cloud posture covered, OpenSCAP/Steampipe/ScoutSuite adapte |
+| 001 | A | 32 | T032 | done — 19 capabilities: 1 existing, 10 partial, 8 needs_research (Schemathesis unavailable); X.509 chain fl |
+| 001 | A | 24 | T024 | done — 19 capabilities: 2 existing, 10 partial, 7 planned; OpenTelemetry/Loki absent, STIX lifecycle shallo |
+| 001 | A | 36 | T036 | done — 19 capabilities: 4 existing, 8 partial, 7 planned; video frames absent, EVTX BinXML not expanded |
+| 001 | A | 05 | T005 | done — 19 capabilities: 11 existing, 8 partial; AWS/Azure covered, no cloud-to-format export pipeline |
+| 001 | A | 09 | T009 | done — 19 capabilities: 11 existing, 6 partial, 2 planned; dependency explain/correlate gaps |
+| 001 | A | 25 | T025 | done — 19 capabilities: 10 existing, 8 partial, 1 planned; PCAP explainer absent, no continuous monitoring |
+| 001 | A | 30 | T030 | done — 19 capabilities: 5 existing, 2 partial, 12 planned; AI prompt filters absent |
+| 001 | A | 18 | T018 | done — 19 capabilities: 3 existing, 13 partial, 3 planned; no osquery/Fleet/Nmap parsers |
+| 001 | A | 26 | T026 | done — 19 capabilities: 5 existing, 14 needs_research (Velociraptor/VQL absent, SAST AST flows absent) |
+| 001 | A | 03 | T003 | done — 19 capabilities: 4 existing, 12 partial, 3 planned; no cross-workflow correlation or CAPA export |
+| 001 | A | 04 | T004 | done — 19 capabilities: 4 existing, 10 partial, 5 planned; carving family lacks extraction, integrity verdi |
+| 001 | A | 12 | T012 | done — 19 capabilities: 4 existing, 15 partial; no domain-specific export/report flows for functions/execut |
+| 001 | A | 20 | T020 | done — 19 capabilities: all partial; MISP taxonomy data model absent, no combined journald+auth flow |
+| 001 | A | 23 | T023 | done — 19 capabilities: 4 partial, 15 planned; OCR/IPTC/XMP and observability pipeline absent |
+| 001 | A | 27 | T027 | done — 19 capabilities: 8 existing, 11 partial; no continuous SBOM tracking or AST-level correlation |
+| 001 | A | 16 | T016 | done — 19 capabilities: 7 existing, 7 partial, 5 planned; no git object/ref/pack reader, IaC explain absent |
+| 001 | A | 08 | T008 | done — 19 capabilities: 15 partial, 4 planned; no offline DAST/ZAP flow, DNS taxonomy absent |
+| 001 | A | 29 | T029 | done — 19 capabilities: 6 existing, 13 partial; no STIX change detection/integrity or persistent index |
+| 001 | A | 13 | T013 | done — 19 capabilities: 6 existing, 10 partial, 3 planned; firmware partition+string flow absent |
+| 001 | A | 22 | T022 | done — 19 capabilities: 4 existing, 14 partial, 1 planned; media XMP/IPTC absent |
+| 001 | A | 38 | T038 | done — 19 capabilities: 2 existing, 15 partial, 2 planned; YARA covered, audio absent |
+| 001 | A | 34 | T034 | done — 19 capabilities: 4 existing, 9 partial, 6 needs_research; no Rekor/transparency-log model |
+| 001 | A | 15 | T015 | done — 19 capabilities: 4 existing, 15 partial; IAM/IDS flows lack provenance and JSON Lines output |
+| 001 | A | 21 | T021 | done — 19 capabilities: 10 partial, 9 needs_research; no Volatility 3 or MISP event model |
+| 001 | A | 37 | T037 | done — 19 capabilities: 5 existing, 14 partial; Registry export/report/index and monitoring absent |
+| 001 | A | 31 | T031 | done — 19 capabilities: 16 existing, 3 partial; supply-chain tracking/export and TLS chain validation gaps |
+| 001 | A | 28 | T028 | done — 19 capabilities: 11 existing, 6 partial, 2 planned; no STIX bundle diff or SPDX explain |
+| 001 | A | 19 | T019 | done — 19 capabilities: 7 existing, 11 partial, 1 planned; no K8s digest integrity or licence linkage |
+| 001 | A | 11 | T011 | done — 19 capabilities: 10 existing, 9 partial; no unified document integrity verdict or email export/index |
+| 001 | A | 10 | T010 | done — 19 capabilities: 8 existing, 11 partial; no cross-image correlation or document-specific index/expor |
+| 001 | A | 14 | T014 | done — 19 capabilities: 4 existing, 14 partial, 1 planned; Git history family shallow, vuln reporting incom |
+| 001 | A | 33 | T033 | done — 19 capabilities: 3 existing, 16 planned; threat modeling and API testing absent |
+| 001 | A | 35 | T035 | done — 19 capabilities: 5 existing, 7 partial, 7 planned; Rekor proofs and video frames absent |

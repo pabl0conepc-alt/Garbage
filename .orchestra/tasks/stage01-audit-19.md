@@ -1,7 +1,7 @@
 ---
 id: "T019"
 title: "Stage 01 audit slice 19 (19 capabilities)"
-status: running
+status: done
 depends_on: "[]"
 blocks: "[]"
 token_budget: "80000"
@@ -31,6 +31,6 @@ context_files: ["docs/implementation/BACKLOG_ANALYSIS.md", "README.md"]
 - [ ] No capability is marked implemented solely because a module name looks similar; actual behavior was inspected.
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: 19 capabilities: 7 existing, 11 partial, 1 planned; no K8s digest integrity or licence linkage
+files_changed: .orchestra/results/stage01/agent-19-classification.md
+full_output: .orchestra/results/stage01/agent-19-classification.md

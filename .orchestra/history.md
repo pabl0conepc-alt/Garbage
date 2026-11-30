@@ -4,3 +4,43 @@
 - [04:20] Decomposer completed — 39 tasks in 1 wave (Stage 01 audit). Input classified as rich.
 - [04:20] Auto-approved DAG (autonomy: full_auto). Branch feat/backlog-orchestration created.
 - [01:20] Dispatched 39 Stage-01 audit agents (full_auto, wave 1). Heartbeats written.
+- [01:21] T001 (Stage 01 audit slice 01) — done. 19 capabilities: 4 existing, 14 partial, 1 planned; gaps in time-series classifier and Windows cross-artifact correlation
+- [01:21] T002 (Stage 01 audit slice 02) — done. 19 capabilities: 7 partial, 12 planned; gaps in grants/PostgreSQL support and Windows parser correctness bugs
+- [01:22] T039 (Stage 01 audit slice 39) — done. 10 capabilities: all planned (audio/FFmpeg/spectrogram absent); no audio data model or output wiring
+- [01:22] T017 (Stage 01 audit slice 17) — done. 19 capabilities: all planned (no Git fsck object reader, no bounded Nmap XML parser)
+- [01:22] T007 (Stage 01 audit slice 07) — done. 19 capabilities: 5 existing, 2 partial, 12 planned; OCI inventory covered, OpenSCAP and DAST readers absent
+- [01:22] T006 (Stage 01 audit slice 06) — done. 19 capabilities: 6 existing, 13 partial; cloud posture covered, OpenSCAP/Steampipe/ScoutSuite adapters absent
+- [01:23] T032 (Stage 01 audit slice 32) — done. 19 capabilities: 1 existing, 10 partial, 8 needs_research (Schemathesis unavailable); X.509 chain flows shallow
+- [01:23] T024 (Stage 01 audit slice 24) — done. 19 capabilities: 2 existing, 10 partial, 7 planned; OpenTelemetry/Loki absent, STIX lifecycle shallow
+- [01:23] T036 (Stage 01 audit slice 36) — done. 19 capabilities: 4 existing, 8 partial, 7 planned; video frames absent, EVTX BinXML not expanded
+- [01:23] T005 (Stage 01 audit slice 05) — done. 19 capabilities: 11 existing, 8 partial; AWS/Azure covered, no cloud-to-format export pipeline
+- [01:23] T009 (Stage 01 audit slice 09) — done. 19 capabilities: 11 existing, 6 partial, 2 planned; dependency explain/correlate gaps
+- [01:23] T025 (Stage 01 audit slice 25) — done. 19 capabilities: 10 existing, 8 partial, 1 planned; PCAP explainer absent, no continuous monitoring
+- [01:23] T030 (Stage 01 audit slice 30) — done. 19 capabilities: 5 existing, 2 partial, 12 planned; AI prompt filters absent
+- [01:23] T018 (Stage 01 audit slice 18) — done. 19 capabilities: 3 existing, 13 partial, 3 planned; no osquery/Fleet/Nmap parsers
+- [01:23] T026 (Stage 01 audit slice 26) — done. 19 capabilities: 5 existing, 14 needs_research (Velociraptor/VQL absent, SAST AST flows absent)
+- [01:23] T003 (Stage 01 audit slice 03) — done. 19 capabilities: 4 existing, 12 partial, 3 planned; no cross-workflow correlation or CAPA export
+- [01:23] T004 (Stage 01 audit slice 04) — done. 19 capabilities: 4 existing, 10 partial, 5 planned; carving family lacks extraction, integrity verdicts missing
+- [01:23] T012 (Stage 01 audit slice 12) — done. 19 capabilities: 4 existing, 15 partial; no domain-specific export/report flows for functions/executables
+- [01:23] T020 (Stage 01 audit slice 20) — done. 19 capabilities: all partial; MISP taxonomy data model absent, no combined journald+auth flow
+- [01:23] T023 (Stage 01 audit slice 23) — done. 19 capabilities: 4 partial, 15 planned; OCR/IPTC/XMP and observability pipeline absent
+- [01:23] T027 (Stage 01 audit slice 27) — done. 19 capabilities: 8 existing, 11 partial; no continuous SBOM tracking or AST-level correlation
+- [01:23] T016 (Stage 01 audit slice 16) — done. 19 capabilities: 7 existing, 7 partial, 5 planned; no git object/ref/pack reader, IaC explain absent
+- [01:24] T008 (Stage 01 audit slice 08) — done. 19 capabilities: 15 partial, 4 planned; no offline DAST/ZAP flow, DNS taxonomy absent
+- [01:24] T029 (Stage 01 audit slice 29) — done. 19 capabilities: 6 existing, 13 partial; no STIX change detection/integrity or persistent index
+- [01:24] T013 (Stage 01 audit slice 13) — done. 19 capabilities: 6 existing, 10 partial, 3 planned; firmware partition+string flow absent
+- [01:24] T022 (Stage 01 audit slice 22) — done. 19 capabilities: 4 existing, 14 partial, 1 planned; media XMP/IPTC absent
+- [01:24] T038 (Stage 01 audit slice 38) — done. 19 capabilities: 2 existing, 15 partial, 2 planned; YARA covered, audio absent
+- [01:24] T034 (Stage 01 audit slice 34) — done. 19 capabilities: 4 existing, 9 partial, 6 needs_research; no Rekor/transparency-log model
+- [01:24] T015 (Stage 01 audit slice 15) — done. 19 capabilities: 4 existing, 15 partial; IAM/IDS flows lack provenance and JSON Lines output
+- [01:24] T021 (Stage 01 audit slice 21) — done. 19 capabilities: 10 partial, 9 needs_research; no Volatility 3 or MISP event model
+- [01:24] T037 (Stage 01 audit slice 37) — done. 19 capabilities: 5 existing, 14 partial; Registry export/report/index and monitoring absent
+- [01:24] T031 (Stage 01 audit slice 31) — done. 19 capabilities: 16 existing, 3 partial; supply-chain tracking/export and TLS chain validation gaps
+- [01:25] T028 (Stage 01 audit slice 28) — done. 19 capabilities: 11 existing, 6 partial, 2 planned; no STIX bundle diff or SPDX explain
+- [01:25] T019 (Stage 01 audit slice 19) — done. 19 capabilities: 7 existing, 11 partial, 1 planned; no K8s digest integrity or licence linkage
+- [01:25] T011 (Stage 01 audit slice 11) — done. 19 capabilities: 10 existing, 9 partial; no unified document integrity verdict or email export/index
+- [01:25] T010 (Stage 01 audit slice 10) — done. 19 capabilities: 8 existing, 11 partial; no cross-image correlation or document-specific index/export
+- [01:25] T014 (Stage 01 audit slice 14) — done. 19 capabilities: 4 existing, 14 partial, 1 planned; Git history family shallow, vuln reporting incomplete
+- [01:25] T033 (Stage 01 audit slice 33) — done. 19 capabilities: 3 existing, 16 planned; threat modeling and API testing absent
+- [01:25] T035 (Stage 01 audit slice 35) — done. 19 capabilities: 5 existing, 7 partial, 7 planned; Rekor proofs and video frames absent
+- [01:25] Wave 1 complete — 39/39 Stage-01 audit tasks done. 732/732 capabilities classified (192 existing, 352 partial, 151 planned, 37 needs_research, 0 rejected).

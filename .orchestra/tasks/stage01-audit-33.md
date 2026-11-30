@@ -1,7 +1,7 @@
 ---
 id: "T033"
 title: "Stage 01 audit slice 33 (19 capabilities)"
-status: running
+status: done
 depends_on: "[]"
 blocks: "[]"
 token_budget: "80000"
@@ -31,6 +31,6 @@ context_files: ["docs/implementation/BACKLOG_ANALYSIS.md", "README.md"]
 - [ ] No capability is marked implemented solely because a module name looks similar; actual behavior was inspected.
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: 19 capabilities: 3 existing, 16 planned; threat modeling and API testing absent
+files_changed: .orchestra/results/stage01/agent-33-classification.md
+full_output: .orchestra/results/stage01/agent-33-classification.md

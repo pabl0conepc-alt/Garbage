@@ -1,7 +1,7 @@
 ---
 id: "T023"
 title: "Stage 01 audit slice 23 (19 capabilities)"
-status: running
+status: done
 depends_on: "[]"
 blocks: "[]"
 token_budget: "80000"
@@ -31,6 +31,6 @@ context_files: ["docs/implementation/BACKLOG_ANALYSIS.md", "README.md"]
 - [ ] No capability is marked implemented solely because a module name looks similar; actual behavior was inspected.
 
 ## Result
-summary:
-files_changed:
-full_output:
+summary: 19 capabilities: 4 partial, 15 planned; OCR/IPTC/XMP and observability pipeline absent
+files_changed: .orchestra/results/stage01/agent-23-classification.md
+full_output: .orchestra/results/stage01/agent-23-classification.md
