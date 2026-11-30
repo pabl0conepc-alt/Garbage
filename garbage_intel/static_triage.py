@@ -1990,13 +1990,16 @@ def _tar_entries(data: bytes, notes: list[str]) -> list[dict[str, Any]]:
             notes.append(f"TAR member {path!r} has a negative size")
             break
         padded = ((size + 511) // 512) * 512
+        typeflag = chr(header[156])
         entries.append(
             {
                 "container": "tar",
                 "path": path[:300],
                 "declared_size_bytes": size,
                 "compressed_bytes": None,
-                "typeflag": chr(header[156]),
+                "encrypted": False,
+                "directory": typeflag == "5" or path.endswith("/"),
+                "typeflag": typeflag,
                 "data_offset": offset + 512,
                 "padded_bytes": padded,
             }
@@ -3095,7 +3098,7 @@ def header_size_consistency(data: bytes) -> dict[str, Any]:
             end = item["data_offset"] + item["padded_bytes"]
             if end > len(raw):
                 record("tar", f"member extent for {item['path']!r}", end, len(raw), False)
-        record("tar", "members checked", len(entries), True, True)
+        record("tar", "members checked", len(entries), len(entries), True)
     else:
         for parsed in (_elf(raw), _pe(raw)):
             if parsed is None:
@@ -3301,6 +3304,8 @@ def ole_object_inventory(data: bytes) -> dict[str, Any]:
         )
     objects: list[dict[str, Any]] = []
     for item in compound.streams:
+        if item["storage"]:
+            continue
         name = item["name"]
         if name not in ("\x01Ole10Native", "\x01CompObj", "\x01Ole", "\x01Link") and "ObjectPool" not in item["path"]:
             continue
@@ -3507,8 +3512,15 @@ def _decode_pdf_stream(body: str, filters: list[str]) -> bytes:
         except binascii.Error:
             return b""
     if "ASCII85Decode" in filters or "A85" in filters:
+        # PDF streams put a newline between the encoded bytes and
+        # ``endstream``; a85decode(adobe=True) rejects data after ``~>``.
+        compact = bytes(char for char in raw if not chr(char).isspace())
+        if compact.startswith(b"<~"):
+            compact = compact[2:]
+        if compact.endswith(b"~>"):
+            compact = compact[:-2]
         try:
-            return base64.a85decode(raw[: MAX_DECODED_BYTES * 2], adobe=True)[:MAX_DECODED_BYTES]
+            return base64.a85decode(compact[: MAX_DECODED_BYTES * 2])[:MAX_DECODED_BYTES]
         except (binascii.Error, ValueError):
             return b""
     return raw[:MAX_DECODED_BYTES]
@@ -4729,18 +4741,34 @@ __all__ = [
     'STATIC_INDICATOR_CATALOG',
     'approved_yara_scan',
     'benign_corpus',
+    'certificate_provenance',
     'check_parser_false_positives',
     'compare_scanner_results',
+    'declared_attachments',
+    'elf_dynamic_dependencies',
+    'embedded_certificate_chains',
+    'expansion_budget',
+    'exported_symbols',
     'hash_reference',
+    'header_size_consistency',
+    'high_entropy_resources',
     'html_event_handlers',
     'import_clamav_result',
+    'import_olevba_report',
     'iso_boot_autorun',
     'manual_review_regions',
+    'office_external_references',
+    'ole_object_inventory',
     'open_warnings',
+    'package_tree',
+    'pdf_javascript_catalog',
     'separate_signals',
+    'signature_inventory',
+    'signature_timestamp_review',
     'static_coverage_report',
     'static_indicator_catalog',
     'store_sample',
+    'svg_script_catalog',
     'validate_yara_for_bulk',
     'yara_rule_metadata',
 ]
