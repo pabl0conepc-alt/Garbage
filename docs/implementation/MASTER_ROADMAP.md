@@ -1,22 +1,23 @@
 # GARBAGE — master implementation roadmap
 
-- Generated: 2026-11-30T04:25:41+00:00
+- Generated: 2026-11-30T04:33:57+00:00
 - Backlog: 59,292 proposals = 732 distinct capabilities x 81 surface variants.
-- Stage 01 audit: 732/732 capabilities classified.
+- Stage 01: audited by 39 agents, verified by 10 debug agents, reviewed by 5 reviewers.
+- Debug corrections applied: 20
 
 ## Status
 
 | Status | Capabilities | Backlog proposals covered |
 |---|---:|---:|
-| existing | 192 | 15552 |
-| partial | 352 | 28512 |
-| planned | 151 | 12231 |
+| existing | 181 | 14661 |
+| partial | 360 | 29160 |
+| planned | 148 | 11988 |
 | rejected | 0 | 0 |
-| needs_research | 37 | 2997 |
+| needs_research | 43 | 3483 |
 
 ## Implementation queue (grouped by domain)
 
-Ordered by domain so each stage can dispatch agents on non-overlapping file scopes.
+Ordered by domain so each stage assigns non-overlapping file scopes.
 
 ### Anomalias (9 open capabilities)
 - [partial] Anomalias — acompanhar séries temporais
@@ -29,9 +30,10 @@ Ordered by domain so each stage can dispatch agents on non-overlapping file scop
 - [partial] Anomalias — validar séries temporais
 - [partial] Anomalias — verificar integridade séries temporais
 
-### Artefatos Windows (11 open capabilities)
+### Artefatos Windows (12 open capabilities)
 - [partial] Artefatos Windows — acompanhar Prefetch/Amcache/LNK
 - [partial] Artefatos Windows — classificar Prefetch/Amcache/LNK
+- [partial] Artefatos Windows — comparar Prefetch/Amcache/LNK
 - [partial] Artefatos Windows — correlacionar Prefetch/Amcache/LNK
 - [partial] Artefatos Windows — detectar alterações Prefetch/Amcache/LNK
 - [partial] Artefatos Windows — explicar Prefetch/Amcache/LNK
@@ -108,7 +110,7 @@ Ordered by domain so each stage can dispatch agents on non-overlapping file scop
 - [partial] Cloud Azure — verificar integridade recursos e identidades
 
 ### Cloud GCP (7 open capabilities)
-- [partial] Cloud GCP — acompanhar IAM e recursos
+- [planned] Cloud GCP — acompanhar IAM e recursos
 - [partial] Cloud GCP — correlacionar IAM e recursos
 - [partial] Cloud GCP — explicar IAM e recursos
 - [partial] Cloud GCP — exportar IAM e recursos
@@ -117,9 +119,9 @@ Ordered by domain so each stage can dispatch agents on non-overlapping file scop
 - [partial] Cloud GCP — verificar integridade IAM e recursos
 
 ### Configuração segura (11 open capabilities)
-- [partial] Configuração segura — acompanhar baselines
+- [planned] Configuração segura — acompanhar baselines
 - [partial] Configuração segura — classificar baselines
-- [partial] Configuração segura — correlacionar baselines
+- [planned] Configuração segura — correlacionar baselines
 - [partial] Configuração segura — detectar alterações baselines
 - [partial] Configuração segura — explicar baselines
 - [planned] Configuração segura — exportar baselines
@@ -379,15 +381,17 @@ Ordered by domain so each stage can dispatch agents on non-overlapping file scop
 - [partial] Memória — validar dumps de memória
 - [partial] Memória — verificar integridade dumps de memória
 
-### Metadados de rede (8 open capabilities)
+### Metadados de rede (10 open capabilities)
 - [partial] Metadados de rede — acompanhar logs de protocolos
 - [partial] Metadados de rede — classificar logs de protocolos
 - [partial] Metadados de rede — comparar logs de protocolos
+- [partial] Metadados de rede — detectar alterações logs de protocolos
 - [partial] Metadados de rede — explicar logs de protocolos
 - [partial] Metadados de rede — exportar logs de protocolos
 - [partial] Metadados de rede — gerar relatório logs de protocolos
 - [partial] Metadados de rede — indexar logs de protocolos
 - [partial] Metadados de rede — validar logs de protocolos
+- [partial] Metadados de rede — verificar integridade logs de protocolos
 
 ### Mídia (12 open capabilities)
 - [planned] Mídia — acompanhar EXIF/XMP/IPTC
@@ -443,11 +447,12 @@ Ordered by domain so each stage can dispatch agents on non-overlapping file scop
 - [partial] OpenCTI — validar objetos STIX
 - [partial] OpenCTI — verificar integridade objetos STIX
 
-### PCAP (7 open capabilities)
+### PCAP (8 open capabilities)
 - [partial] PCAP — acompanhar capturas de pacotes
 - [partial] PCAP — correlacionar capturas de pacotes
 - [partial] PCAP — detectar alterações capturas de pacotes
 - [planned] PCAP — explicar capturas de pacotes
+- [partial] PCAP — exportar capturas de pacotes
 - [partial] PCAP — gerar relatório capturas de pacotes
 - [partial] PCAP — indexar capturas de pacotes
 - [partial] PCAP — inventariar capturas de pacotes
@@ -470,15 +475,18 @@ Ordered by domain so each stage can dispatch agents on non-overlapping file scop
 - [needs_research] Resposta endpoint — validar artefatos e consultas VQL
 - [needs_research] Resposta endpoint — verificar integridade artefatos e consultas VQL
 
-### SAST (9 open capabilities)
+### SAST (12 open capabilities)
 - [needs_research] SAST — acompanhar AST e fluxos de código
 - [needs_research] SAST — classificar AST e fluxos de código
+- [partial] SAST — comparar AST e fluxos de código
 - [partial] SAST — correlacionar AST e fluxos de código
+- [partial] SAST — detectar alterações AST e fluxos de código
 - [partial] SAST — explicar AST e fluxos de código
 - [partial] SAST — exportar AST e fluxos de código
 - [partial] SAST — gerar relatório AST e fluxos de código
 - [partial] SAST — indexar AST e fluxos de código
 - [partial] SAST — inventariar AST e fluxos de código
+- [partial] SAST — validar AST e fluxos de código
 - [partial] SAST — verificar integridade AST e fluxos de código
 
 ### SBOM CycloneDX (4 open capabilities)
@@ -558,10 +566,10 @@ Ordered by domain so each stage can dispatch agents on non-overlapping file scop
 - [needs_research] Testes de API — explicar OpenAPI e respostas
 - [needs_research] Testes de API — exportar OpenAPI e respostas
 - [needs_research] Testes de API — gerar relatório OpenAPI e respostas
-- [planned] Testes de API — indexar OpenAPI e respostas
-- [planned] Testes de API — inventariar OpenAPI e respostas
-- [planned] Testes de API — validar OpenAPI e respostas
-- [planned] Testes de API — verificar integridade OpenAPI e respostas
+- [needs_research] Testes de API — indexar OpenAPI e respostas
+- [needs_research] Testes de API — inventariar OpenAPI e respostas
+- [needs_research] Testes de API — validar OpenAPI e respostas
+- [needs_research] Testes de API — verificar integridade OpenAPI e respostas
 
 ### Threat modeling (12 open capabilities)
 - [planned] Threat modeling — acompanhar limites de confiança
@@ -595,8 +603,8 @@ Ordered by domain so each stage can dispatch agents on non-overlapping file scop
 - [partial] Transparência — gerar relatório provas de logs
 - [partial] Transparência — indexar provas de logs
 - [partial] Transparência — inventariar provas de logs
-- [planned] Transparência — validar provas de logs
-- [planned] Transparência — verificar integridade provas de logs
+- [needs_research] Transparência — validar provas de logs
+- [needs_research] Transparência — verificar integridade provas de logs
 
 ### Vulnerabilidades (7 open capabilities)
 - [partial] Vulnerabilidades — acompanhar CVE e advisories
@@ -642,14 +650,18 @@ Ordered by domain so each stage can dispatch agents on non-overlapping file scop
 - [partial] Windows Registry — validar hives e valores
 - [partial] Windows Registry — verificar integridade hives e valores
 
-### YARA (8 open capabilities)
+### YARA (12 open capabilities)
 - [partial] YARA — acompanhar regras e correspondências
 - [partial] YARA — classificar regras e correspondências
+- [partial] YARA — comparar regras e correspondências
 - [partial] YARA — correlacionar regras e correspondências
+- [partial] YARA — detectar alterações regras e correspondências
 - [partial] YARA — explicar regras e correspondências
 - [partial] YARA — exportar regras e correspondências
 - [partial] YARA — gerar relatório regras e correspondências
 - [partial] YARA — indexar regras e correspondências
+- [partial] YARA — inventariar regras e correspondências
+- [partial] YARA — validar regras e correspondências
 - [partial] YARA — verificar integridade regras e correspondências
 
 ### macOS forensics (12 open capabilities)

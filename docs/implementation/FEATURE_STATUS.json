@@ -1,5 +1,5 @@
 {
-  "generated": "2026-11-30T04:25:41+00:00",
+  "generated": "2026-11-30T04:33:57+00:00",
   "source": "59,292 proposals collapsed to 732 capabilities",
   "audit_files": [
     "agent-01-classification.md",
@@ -43,10 +43,10 @@
     "agent-39-classification.md"
   ],
   "counts": {
-    "partial": 352,
-    "planned": 151,
-    "existing": 192,
-    "needs_research": 37
+    "partial": 360,
+    "planned": 148,
+    "existing": 181,
+    "needs_research": 43
   },
   "unclassified": [],
   "capabilities": {
@@ -1409,9 +1409,9 @@
         26486,
         26487
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/windows_forensics.py:630` (`compare_prefetch_inventory`), `:1635` (`compare_hive_snapshots`); `tests/test_w3_03a.py:197,295`; `docs/W3_03A.md:20,27`",
-      "notes": "Tested comparisons of Prefetch inventories and Amcache hives.",
+      "notes": "Tested comparisons of Prefetch inventories and Amcache hives. [debug correction: false existing: no cross-artifact comparator (debug D01)]",
       "source": "agent-01-classification.md",
       "proposal_count": 81
     },
@@ -8871,9 +8871,9 @@
         15470,
         15471
       ],
-      "status": "partial",
+      "status": "planned",
       "evidence": "`garbage_intel/monitoring.py:146` (`create_monitor`), `:262` (`run_monitor`) — generic saved-query/connector monitoring only; no match for GCP snapshot scheduling after searching `garbage_intel/**`, `tools/**`, `docs/**`",
-      "notes": "No scheduled tracking of successive GCP IAM/resource exports; monitoring.py works on connector results, not cloud posture records",
+      "notes": "No scheduled tracking of successive GCP IAM/resource exports; monitoring.py works on connector results, not cloud posture records [debug correction: generic monitoring/correlation only, consistent with OCI acompanhar=planned (debug D02)]",
       "source": "agent-06-classification.md",
       "proposal_count": 81
     },
@@ -9963,9 +9963,9 @@
         55322,
         55323
       ],
-      "status": "partial",
+      "status": "planned",
       "evidence": "`garbage_intel/monitoring.py:146,262` (generic schedules/diffs); no match for baseline scheduling after searching `garbage_intel/**`, `tools/**`, `docs/**` (no OpenSCAP/XCCDF/OVAL match anywhere except the backlog)",
-      "notes": "Would need a baseline snapshot store + scheduled comparison; monitoring.py tracks connector queries only",
+      "notes": "Would need a baseline snapshot store + scheduled comparison; monitoring.py tracks connector queries only [debug correction: generic monitoring/correlation only, consistent with OCI acompanhar=planned (debug D02)]",
       "source": "agent-06-classification.md",
       "proposal_count": 81
     },
@@ -10236,9 +10236,9 @@
         54755,
         54756
       ],
-      "status": "partial",
+      "status": "planned",
       "evidence": "No baseline-correlation implementation found after searching `garbage_intel/**`, `tools/**`, `tests/**`; only generic correlation in `README.md:60` (Analysis row) and generic comparison/explanation in `garbage_intel/cloud_posture.py:4403`",
-      "notes": "No adapter that joins an OpenSCAP/config baseline to hosts, findings or other baselines",
+      "notes": "No adapter that joins an OpenSCAP/config baseline to hosts, findings or other baselines [debug correction: generic monitoring/correlation only, consistent with OCI acompanhar=planned (debug D02)]",
       "source": "agent-06-classification.md",
       "proposal_count": 81
     },
@@ -36535,9 +36535,9 @@
         39365,
         39366
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/capture_review.py:908` (`compare_captures`), `:944` (`capture_gaps`), `:984` (`timestamp_report`); `tests/test_w3_11c.py:292,311,320,331`; `docs/W3_11C.md:34-36` (G-0541–G-0543)",
-      "notes": "Before/after flow diff (`only_a`/`only_b`/`common`), inter-interface gaps and out-of-order/timestamp jumps are tested and deterministic.",
+      "notes": "Before/after flow diff (`only_a`/`only_b`/`common`), inter-interface gaps and out-of-order/timestamp jumps are tested and deterministic. [debug correction: hash recorded but not verified / same diff judged partial elsewhere (debug D06)]",
       "source": "agent-22-classification.md",
       "proposal_count": 81
     },
@@ -37172,9 +37172,9 @@
         39851,
         39852
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/capture_review.py:1534` (`provenance_hashes`); `tests/test_w3_11c.py:475,478,487`; `docs/W3_11C.md:40` (G-0547); `garbage_intel/custody.py` (generic chain)",
-      "notes": "SHA-256/SHA-512 and sizes of the original capture and each derived log are recorded and tested; no verifier that re-checks a stored log against a saved digest.",
+      "notes": "SHA-256/SHA-512 and sizes of the original capture and each derived log are recorded and tested; no verifier that re-checks a stored log against a saved digest. [debug correction: hash recorded but not verified / same diff judged partial elsewhere (debug D06)]",
       "source": "agent-22-classification.md",
       "proposal_count": 81
     },
@@ -42177,9 +42177,9 @@
         38555,
         38556
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/capture_review.py:1501` (`export_flow_metadata` CSV/JSON/Parquet), `:1739` (`build_sanitized_capture`), `:1655` (`mask_private_addresses`); `docs/W3_11C.md:39,43`; `tests/test_w3_11c.py:412,421,428`",
-      "notes": "Exports flow metadata and deterministic sanitized sample PCAPs; no raw-byte pass-through needed since input bytes are already held by the caller. Export functions are library-level only (not in the W3 web allowlist, `web/views-w3-infra.js:133`).",
+      "notes": "Exports flow metadata and deterministic sanitized sample PCAPs; no raw-byte pass-through needed since input bytes are already held by the caller. Export functions are library-level only (not in the W3 web allowlist, `web/views-w3-infra.js:133`). [debug correction: finding-level implementation judged as domain-level (debug D07)]",
       "source": "agent-25-classification.md",
       "proposal_count": 81
     },
@@ -45089,9 +45089,9 @@
         7046,
         7047
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/code_iac_audit.py:733` (`compare_findings`: new/resolved/persistent by rule+path+message, `line_changed`); `tests/test_w3_15a.py:255`; `docs/W3_15A.md:41`; also `garbage_intel/detection_lifecycle.py:3891` (`compare_rule_asts`)",
-      "notes": "Tested before/after comparison of normalized Semgrep/Bandit/CodeQL findings; comparable AST-rule diff exists in area 18. Compares finding identities rather than raw data-flow graphs.",
+      "notes": "Tested before/after comparison of normalized Semgrep/Bandit/CodeQL findings; comparable AST-rule diff exists in area 18. Compares finding identities rather than raw data-flow graphs. [debug correction: finding-level implementation judged as domain-level (debug D07)]",
       "source": "agent-27-classification.md",
       "proposal_count": 81
     },
@@ -45271,9 +45271,9 @@
         7289,
         7290
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/code_iac_audit.py:660` (`detect_moved_duplicates`: unchanged/moved/ambiguous/introduced, `line_delta`); `docs/W3_15A.md:37`; tests imported in `tests/test_w3_15a.py:14`",
-      "notes": "Domain-specific, deterministic change detection on SAST findings; ambiguous candidates never guessed.",
+      "notes": "Domain-specific, deterministic change detection on SAST findings; ambiguous candidates never guessed. [debug correction: finding-level implementation judged as domain-level (debug D07)]",
       "source": "agent-27-classification.md",
       "proposal_count": 81
     },
@@ -45817,9 +45817,9 @@
         6965,
         6966
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/code_iac_audit.py:871` (`validate_baseline`: per-entry reasons, ISO date, staleness); `garbage_intel/sarif_code.py:129` (`validate_sarif`); `garbage_intel/code_iac_audit.py:1579` (`validate_provider_constraints`); `tests/test_w3_15a.py:283`; `docs/W3_15A.md:48`",
-      "notes": "Tested, domain-specific validation returning structured problem reports instead of raising per record.",
+      "notes": "Tested, domain-specific validation returning structured problem reports instead of raising per record. [debug correction: finding-level implementation judged as domain-level (debug D07)]",
       "source": "agent-27-classification.md",
       "proposal_count": 81
     },
@@ -55463,9 +55463,9 @@
         9557,
         9558
       ],
-      "status": "planned",
+      "status": "needs_research",
       "evidence": "No match after searching `README.md`, `docs/`, `garbage_intel/**` (incl. `modules/`), `tools/**`, `web/**`, `tests/**` for `schemathesis",
-      "notes": "openapi",
+      "notes": "openapi [debug correction: harmonize tool-blocked family to needs_research (debug D09)]",
       "source": "agent-33-classification.md",
       "proposal_count": 81
     },
@@ -55554,9 +55554,9 @@
         8828,
         8829
       ],
-      "status": "planned",
+      "status": "needs_research",
       "evidence": "No match after the same repo-wide search as row 1; `garbage_intel/schema_audit.py:1-5` audits **SQLite** schema/migrations/WAL, not OpenAPI or HTTP responses. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:8788`.",
-      "notes": "No inventory of API operations/responses exists. Distinct operation (inventory) from row 1 (index) — not a duplicate.",
+      "notes": "No inventory of API operations/responses exists. Distinct operation (inventory) from row 1 (index) — not a duplicate. [debug correction: harmonize tool-blocked family to needs_research (debug D09)]",
       "source": "agent-33-classification.md",
       "proposal_count": 81
     },
@@ -55645,9 +55645,9 @@
         8909,
         8910
       ],
-      "status": "planned",
+      "status": "needs_research",
       "evidence": "No match after the same repo-wide search as row 1. `garbage_intel/validation.py:1-13` is shared *input* validation for the loopback API/CLI (strings, ids, paths), not schema/response conformance validation. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:8869`.",
-      "notes": "No spec-conformance or response-validation code. Distinct from rows 1-2.",
+      "notes": "No spec-conformance or response-validation code. Distinct from rows 1-2. [debug correction: harmonize tool-blocked family to needs_research (debug D09)]",
       "source": "agent-33-classification.md",
       "proposal_count": 81
     },
@@ -55736,9 +55736,9 @@
         9719,
         9720
       ],
-      "status": "planned",
+      "status": "needs_research",
       "evidence": "No match after the same repo-wide search as row 1; integrity primitives exist for **evidence/custody** (`garbage_intel/evidence.py`, `garbage_intel/custody.py`) and case packages, not for OpenAPI documents or captured responses. Proposal: `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:9679`.",
-      "notes": "No hashing/integrity check for API specs or responses. Distinct from rows 1-3.",
+      "notes": "No hashing/integrity check for API specs or responses. Distinct from rows 1-3. [debug correction: harmonize tool-blocked family to needs_research (debug D09)]",
       "source": "agent-33-classification.md",
       "proposal_count": 81
     },
@@ -58921,9 +58921,9 @@
         17657,
         17658
       ],
-      "status": "planned",
+      "status": "needs_research",
       "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:79495`; `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:17617`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for `rekor`, `inclusion proof`, `signed entry timestamp` or a transparency-log proof parser (the only `Rekor` hits are backlog docs and the slice). Adjacent local checks: `garbage_intel/acquisition_workflow.py:808` (`verify_timestamp_token`), `:822-823` (\"TSA signature and certificate trust path require an external, trusted verifier\"), `:1135` (`verify_receipt`), `garbage_intel/acquisition_ops.py:1924` (`verify_export_receipt`).",
-      "notes": "Documented only as backlog proposals; those adjacent functions validate local receipts/RFC 3161 message imprints, not Rekor log entries. Distinct from #2 (structural validation vs integrity check), not a duplicate.",
+      "notes": "Documented only as backlog proposals; those adjacent functions validate local receipts/RFC 3161 message imprints, not Rekor log entries. Distinct from #2 (structural validation vs integrity check), not a duplicate. [debug correction: harmonize Rekor transparency family to needs_research (debug D09)]",
       "source": "agent-35-classification.md",
       "proposal_count": 81
     },
@@ -59012,9 +59012,9 @@
         18467,
         18468
       ],
-      "status": "planned",
+      "status": "needs_research",
       "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:79618`; `.orchestra/input/GARBAGE_59292_PROPOSTAS_FUNCIONALIDADES.md:18427`; no Rekor/Merkle/log-proof integrity function after searching `garbage_intel/**`, `tools/**`, `tests/**`. Generic local integrity: `garbage_intel/custody.py:29,74` (hash-chained evidence event log), `garbage_intel/evidence.py:300` (`verify_evidence`), `garbage_intel/supply_chain.py:1520` (`verify_attestation_signature`, an in-toto RSA envelope verifier).",
-      "notes": "Local custody chains and in-toto signatures are not transparency-log proofs; no inclusion-proof or signed-entry-timestamp verification exists. Not a duplicate of #1 (integrity vs validation).",
+      "notes": "Local custody chains and in-toto signatures are not transparency-log proofs; no inclusion-proof or signed-entry-timestamp verification exists. Not a duplicate of #1 (integrity vs validation). [debug correction: harmonize Rekor transparency family to needs_research (debug D09)]",
       "source": "agent-35-classification.md",
       "proposal_count": 81
     },
@@ -63653,9 +63653,9 @@
         47870,
         47871
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/detection_lifecycle.py:3891` (compare_rule_asts, G-0896), `garbage_intel/detection_lifecycle.py:3836` (normalize_rule_ast), `garbage_intel/detection_lifecycle.py:3910` (find_duplicate_rules, G-0897); tests `tests/test_w3_18b.py:520`, `tests/test_w3_18b.py:533`, `tests/test_w3_18b_gaps.py:107`; API `garbage_intel/api.py:610`",
-      "notes": "AST-normalized rule comparison with an equivalence verdict and per-field differences, plus duplicate-rule candidate detection.",
+      "notes": "AST-normalized rule comparison with an equivalence verdict and per-field differences, plus duplicate-rule candidate detection. [debug correction: rule-side only, inconsistent with match-side siblings (debug D10)]",
       "source": "agent-37-classification.md",
       "proposal_count": 81
     },
@@ -63835,9 +63835,9 @@
         48113,
         48114
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/detection_lifecycle.py:3432` (ruleset_drift, G-0891: added/removed/changed/unchanged by digest), `garbage_intel/detection_lifecycle.py:2442` (release_notes, G-0878); tests `tests/test_w3_18b.py:130`, `tests/test_w3_18b.py:418`; API `garbage_intel/api.py:610`",
-      "notes": "Real hash-based change detection on rule packages with a human-review caveat. Overlaps #13 but is a distinct verb with its own tested function.",
+      "notes": "Real hash-based change detection on rule packages with a human-review caveat. Overlaps #13 but is a distinct verb with its own tested function. [debug correction: rule-side only, inconsistent with match-side siblings (debug D10)]",
       "source": "agent-37-classification.md",
       "proposal_count": 81
     },
@@ -64290,9 +64290,9 @@
         47708,
         47709
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/static_triage.py:4056,4081-4125` (`yara_rule_metadata`, G-0838: source_sha256 + per-rule name/tags/version/canonical sha256/string_count + scan summary); `garbage_intel/modules/yara_rules.py:88,94` (`list_rulesets`, `get_ruleset`); `tests/test_w3_17c.py:152,161`; `tests/test_w10_gap_17c.py:167`; `docs/W3_17C.md:31`; `docs/W10_GAP_17C.md:54`",
-      "notes": "Tested, deterministic, provenance-preserving inventory of rule sets; per-match listing is summary-level (`match_count`, `timed_out`, `engine`) rather than one record per match.",
+      "notes": "Tested, deterministic, provenance-preserving inventory of rule sets; per-match listing is summary-level (`match_count`, `timed_out`, `engine`) rather than one record per match. [debug correction: rule-side only, inconsistent with match-side siblings (debug D10)]",
       "source": "agent-38-classification.md",
       "proposal_count": 81
     },
@@ -64381,9 +64381,9 @@
         47789,
         47790
       ],
-      "status": "existing",
+      "status": "partial",
       "evidence": "`garbage_intel/modules/yara_rules.py:47,58,210` (`validate_source`, `check_source`, `test_source`); `garbage_intel/static_triage.py:4182` (`validate_yara_for_bulk`, G-0840); `docs/YARA_ENGINE_IMPROVEMENTS.md:11-46` (line/rule/hint errors, limits); `tests/test_yara.py:34,71,122`; `tests/test_yara_engine_improvements.py`",
-      "notes": "Tested compile/validation with actionable errors; validation against a benign corpus is also covered.",
+      "notes": "Tested compile/validation with actionable errors; validation against a benign corpus is also covered. [debug correction: rule-side only, inconsistent with match-side siblings (debug D10)]",
       "source": "agent-38-classification.md",
       "proposal_count": 81
     },
@@ -66662,5 +66662,6 @@
       "source": "agent-39-classification.md",
       "proposal_count": 81
     }
-  }
+  },
+  "debug_corrections_applied": 20
 }

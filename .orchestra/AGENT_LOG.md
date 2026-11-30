@@ -41,3 +41,13 @@
 | 001 | A | 14 | T014 | done — 19 capabilities: 4 existing, 14 partial, 1 planned; Git history family shallow, vuln reporting incom |
 | 001 | A | 33 | T033 | done — 19 capabilities: 3 existing, 16 planned; threat modeling and API testing absent |
 | 001 | A | 35 | T035 | done — 19 capabilities: 5 existing, 7 partial, 7 planned; Rekor proofs and video frames absent |
+| 001 | B | D09 | — | done — 2 status inconsistencies found |
+| 001 | B | D04 | — | done — 76 checked, citation defects only |
+| 001 | B | D01 | — | done — 1 false existing found |
+| 001 | B | D10 | — | done — 4 YARA status corrections |
+| 001 | B | D03 | — | done — 2 duplicate marks + 1 evidence claim |
+| 001 | B | D07 | — | done — 4 row-level corrections |
+| 001 | B | D06 | — | done — 2 false existing |
+| 001 | B | D02 | — | done — 3 status corrections |
+| 001 | B | D05 | — | done — 8 citation defects |
+| 001 | B | D08 | — | done — 76 verified, no status reversals |

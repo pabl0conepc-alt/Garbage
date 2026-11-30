@@ -44,3 +44,14 @@
 - [01:25] T033 (Stage 01 audit slice 33) — done. 19 capabilities: 3 existing, 16 planned; threat modeling and API testing absent
 - [01:25] T035 (Stage 01 audit slice 35) — done. 19 capabilities: 5 existing, 7 partial, 7 planned; Rekor proofs and video frames absent
 - [01:25] Wave 1 complete — 39/39 Stage-01 audit tasks done. 732/732 capabilities classified (192 existing, 352 partial, 151 planned, 37 needs_research, 0 rejected).
+- [01:29] D09 (Stage 01 debug) — done. 76 classifications checked, 2 status inconsistencies found (Testes de API, Transparência/Rekor).
+- [01:29] D04 (Stage 01 debug) — done. 76 classifications verified; 4 citation defects, no status changes.
+- [01:29] D01 (Stage 01 debug) — done. 76 verified; 1 false existing (comparar Prefetch/Amcache/LNK -> partial).
+- [01:30] D10 (Stage 01 debug) — done. 48 verified, JSON/roadmap consistent, 4 YARA status corrections recommended.
+- [01:30] D03 (Stage 01 debug) — done. 76 verified; 2 duplicate marks and 1 FTS5 evidence claim need correction.
+- [01:30] D07 (Stage 01 debug) — done. 76 verified; 4 row-level corrections (PCAP export, 3 SAST AST rows).
+- [01:31] D06 (Stage 01 debug) — done. 76 verified; 2 false existing (Metadados de rede) corrected.
+- [01:31] D02 (Stage 01 debug) — done. 76 verified; 3 partial->planned corrections (GCP/Configuração segura).
+- [01:31] D05 (Stage 01 debug) — done. 76 verified; 8 citation defects, no status changes.
+- [01:33] D08 (Stage 01 debug) — done. 76 verified; 9 non-blocking evidence defects.
+- [01:33] Fase B complete — 10 debug agents verified 760 classifications; 20 status corrections applied.
