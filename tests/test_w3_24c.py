@@ -7,6 +7,7 @@ compiled helper or modifies an application database.
 
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
 import json
@@ -353,6 +354,131 @@ class MemoryProfileTests(unittest.TestCase):
         self.assertIs(ra.economy_for_ram(4096), ra.STANDARD_PROFILE)
         with self.assertRaises(ValueError):
             ra.memory_profile("unknown")
+
+
+class GapClosureTests(unittest.TestCase):
+    """Regressions for the W10 audit of G-1185..G-1200 (W10_GAP_24C)."""
+
+    API_SOURCE = Path(__file__).resolve().parent.parent / "garbage_intel" / "api.py"
+
+    def test_string_paths_are_read_for_api_and_route_extraction(self):
+        # The published usage examples pass filenames as plain strings; they
+        # used to be parsed as source text, yielding empty surfaces/routes.
+        by_path = ra.extract_api_surface(self.API_SOURCE)
+        by_string = ra.extract_api_surface(str(self.API_SOURCE))
+        self.assertGreater(len(by_path), 100)
+        self.assertEqual(by_string, by_path)
+        routes_by_path = ra.extract_routes(self.API_SOURCE)
+        routes_by_string = ra.extract_routes(str(self.API_SOURCE))
+        self.assertEqual(len(routes_by_path), 190)
+        self.assertEqual(routes_by_string, routes_by_path)
+
+    def test_string_paths_do_not_hide_api_signature_changes(self):
+        with tempfile.TemporaryDirectory(prefix="w3-24c-gap-api-") as root:
+            old = Path(root) / "old.py"
+            new = Path(root) / "new.py"
+            old.write_text("def alpha(a, b=1):\n    return a\n", encoding="utf-8")
+            new.write_text("def alpha(a, b=2):\n    return a\n", encoding="utf-8")
+            report = ra.api_compatibility_report(str(old), str(new), "minor")
+            self.assertEqual(report["changed"], ["alpha"])
+            self.assertFalse(report["ok"])
+
+    def test_literal_source_strings_are_still_supported(self):
+        old = "def alpha(a, b=1):\n    return a\n"
+        new = old + "\ndef beta():\n    return 2\n"
+        report = ra.api_compatibility_report(old, new, "minor")
+        self.assertEqual(report["added"], ["beta"])
+        self.assertTrue(report["ok"])
+        source = '@app.get("/api/ping")\ndef ping():\n    return 1\n'
+        self.assertEqual(len(ra.extract_routes(source)), 1)
+
+    def test_zipapp_network_imports_are_a_failure_even_when_nested(self):
+        for source in (
+            "import socket\nVALUE = 1\n",
+            "def run():\n    import ssl\n    return 1\n",
+        ):
+            with self.subTest(source=source), tempfile.TemporaryDirectory(
+                prefix="w3-24c-gap-zip-"
+            ) as root:
+                archive = Path(root) / "network.pyz"
+                with zipfile.ZipFile(archive, "w") as bundle:
+                    bundle.writestr("__main__.py", source)
+                    bundle.writestr("garbage_intel/__init__.py", "VALUE = 1\n")
+                report = ra.inspect_zipapp(archive)
+                self.assertFalse(report["ok"])
+                self.assertTrue(report["top_level_network_imports"])
+                self.assertTrue(any("network imports" in i for i in report["issues"]))
+
+    def test_positional_only_change_is_detected_as_breaking(self):
+        old = ra.extract_api_surface("def f(a, /, b=1):\n    return a\n")
+        new = ra.extract_api_surface("def f(a, b=1):\n    return a\n")
+        self.assertIn("/", old["f"])
+        self.assertEqual(ra.compare_api_surfaces(old, new)["changed"], ["f"])
+
+    def test_patch_verdict_distinguishes_additions_from_breaking_changes(self):
+        old = ra.extract_api_surface("def a():\n    return 1\n")
+        new = ra.extract_api_surface("def a():\n    return 1\ndef b():\n    return 2\n")
+        addition = ra.compare_api_surfaces(old, new, "patch")
+        self.assertFalse(addition["ok"])
+        self.assertEqual(addition["verdict"], "requires-minor-bump")
+        breaking = ra.compare_api_surfaces(new, old, "patch")
+        self.assertEqual(breaking["verdict"], "requires-major-bump")
+
+    def test_zero_baseline_measurements_are_regressions(self):
+        baseline = {"a": {"median_seconds": 0.0, "peak_bytes": 10}}
+        slower = {"a": {"median_seconds": 5.0, "peak_bytes": 10}}
+        result = ra.compare_benchmark_snapshots(baseline, slower)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["regressions"][0]["kind"], "regression")
+        self.assertIn("no usable baseline time", result["regressions"][0]["reasons"])
+        self.assertTrue(ra.compare_benchmark_snapshots(baseline, baseline)["ok"])
+        peak_baseline = {"a": {"median_seconds": 1.0, "peak_bytes": 0}}
+        bigger = {"a": {"median_seconds": 1.0, "peak_bytes": 100}}
+        peak_result = ra.compare_benchmark_snapshots(peak_baseline, bigger)
+        self.assertFalse(peak_result["ok"])
+        self.assertIn("no usable baseline peak", peak_result["regressions"][0]["reasons"])
+
+    def test_economy_profile_accepts_small_ram_sizes(self):
+        self.assertIs(ra.economy_for_ram(64), ra.ECONOMY_PROFILE)
+        self.assertIs(ra.economy_for_ram(128), ra.ECONOMY_PROFILE)
+        with self.assertRaises(ValueError):
+            ra.economy_for_ram(0)
+
+    def test_every_implemented_id_is_named_in_a_public_docstring(self):
+        ids_to_symbols = {
+            "G-1186": ra.make_fuzz_cases,
+            "G-1187": ra.CrashCorpus,
+            "G-1188": ra.sanitizer_plan,
+            "G-1189": ra.ci_assurance_plan,
+            "G-1190": ra.check_ci_config,
+            "G-1191": ra.release_toolchain_report,
+            "G-1194": ra.inspect_zipapp,
+            "G-1195": ra.check_install_paths,
+            "G-1196": ra.upgrade_matrix,
+            "G-1197": ra.extract_api_surface,
+            "G-1198": ra.extract_routes,
+            "G-1199": ra.compare_benchmark_snapshots,
+            "G-1200": ra.memory_profile,
+        }
+        for identifier, symbol in ids_to_symbols.items():
+            with self.subTest(identifier=identifier):
+                self.assertIn(identifier, symbol.__doc__ or "")
+        for skipped in ("G-1185", "G-1192", "G-1193"):
+            self.assertIn(skipped, ra.__doc__ or "")
+
+    def test_module_keeps_its_offline_import_contract(self):
+        banned = {
+            "socket", "ssl", "http", "urllib", "requests", "httpx", "aiohttp",
+            "subprocess", "ftplib", "smtplib",
+        }
+        tree = ast.parse(Path(ra.__file__).read_text(encoding="utf-8"))
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                imported.add(node.module.split(".")[0])
+        self.assertFalse(imported & banned)
 
 
 if __name__ == "__main__":
