@@ -4003,7 +4003,6 @@ __all__ = [
     'find_duplicate_rules',
     'synthetic_log_examples',
     'sigma_compatibility',
-    'export_package__w3_18b',
 ]
 
 
