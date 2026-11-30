@@ -942,11 +942,14 @@ def load_config_report(source: Any) -> list[dict[str, Any]]:
         status = item.get("ComplianceStatus")
         if status is None and isinstance(compliance, dict):
             status = compliance.get("ComplianceStatus") or compliance.get("ComplianceType")
-        elif isinstance(compliance, list) and compliance:
-            statuses = {
-                _text(entry.get("ComplianceType")) for entry in compliance if isinstance(entry, dict)
-            }
-            status = sorted(statuses)[0] if statuses else None
+        elif status is None and isinstance(compliance, list) and compliance:
+            statuses = sorted({
+                _text(entry.get("ComplianceType") or entry.get("ComplianceStatus")).strip().upper()
+                for entry in compliance if isinstance(entry, dict)
+            } - {""})
+            # A single non-COMPLIANT entry must not be hidden by a COMPLIANT one.
+            status = next((value for value in statuses if value != "COMPLIANT"),
+                          statuses[0] if statuses else None)
         result.append({
             "resource_id": _text(item.get("ResourceId") or item.get("resourceId")) or f"#{index}",
             "resource_type": _text(item.get("ResourceType") or item.get("resourceType")) or "unknown",
@@ -1557,7 +1560,9 @@ def _ec2_resources(source: Any) -> list[dict[str, Any]]:
             continue
         if any(key in record for key in ("InstanceId", "VolumeId", "SnapshotId", "ImageId", "VpcId", "SubnetId")):
             flattened.append(record)
-    return flattened[:_MAX_ITEMS]
+    if len(flattened) > _MAX_ITEMS:
+        raise ValidationError(f"too many EC2 resources (limit {_MAX_ITEMS})")
+    return flattened
 
 def _resource_identity(resource: dict[str, Any], index: int) -> tuple[str, str]:
     for key, kind in (
@@ -1633,6 +1638,24 @@ def audit_ec2_tags(
 # G-0417: VPC Flow Logs import and interval summaries
 # ---------------------------------------------------------------------------
 
+def _is_inline_flow_line(value: str) -> bool:
+    """Recognise one in-memory flow-log record supplied as plain text.
+
+    A single line has no trailing newline, so it is otherwise indistinguishable
+    from a local path. Only digit-versioned records with at least three fields
+    that do not name an existing file are treated as inline text.
+    """
+    stripped = value.strip()
+    if not stripped or stripped.startswith(("{", "[", "#")) or "\n" in stripped or "://" in stripped:
+        return False
+    parts = stripped.split()
+    if len(parts) < 3 or not re.fullmatch(r"\d+", parts[0]):
+        return False
+    try:
+        return not Path(stripped).exists()
+    except OSError:
+        return True
+
 def _flow_lines(source: Any) -> list[str]:
     if isinstance(source, (list, tuple)):
         raw_lines = list(source)[: _MAX_LINES + 1]
@@ -1646,8 +1669,10 @@ def _flow_lines(source: Any) -> list[str]:
             except (OSError, EOFError, zlib.error) as exc:
                 raise ValidationError(f"invalid gzip flow log: {exc}") from exc
         raw_lines = data.decode("utf-8-sig", errors="replace").splitlines()[: _MAX_LINES + 1]
-    elif isinstance(source, str) and not source.strip().startswith("#") and "\n" in source:
+    elif isinstance(source, str) and "\n" in source and not source.strip().startswith(("{", "[")):
         raw_lines = source.splitlines()[: _MAX_LINES + 1]
+    elif isinstance(source, str) and _is_inline_flow_line(source):
+        raw_lines = [source.strip()]
     elif isinstance(source, (str, os.PathLike)):
         path = _local_path(source, "VPC Flow Logs")
         if path.is_dir():
