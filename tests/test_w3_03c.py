@@ -542,5 +542,107 @@ class SyntheticEvtxTests(unittest.TestCase):
             wxa.synthetic_evtx_corpus([])
 
 
+class GapClosureTests(unittest.TestCase):
+    """Regressões das lacunas fechadas no bloco G-0135..G-0150."""
+
+    def test_g0143_counts_every_dropped_person_field(self):
+        result = wxa.parse_appx_inventory(
+            [
+                {
+                    "Name": "App.One",
+                    "Author": "Jane Doe",
+                    "Owner": "Bob",
+                    "Creator": "Carol",
+                    "User": "someone",
+                    "PackageUserInformation": "someone",
+                }
+            ]
+        )
+        self.assertEqual(result["dropped_user_fields"], 5)
+        self.assertNotIn("Jane Doe", json.dumps(result))
+        self.assertNotIn("Bob", json.dumps(result))
+
+    def test_g0144_counts_notification_author_as_dropped(self):
+        result = wxa.analyse_notification_metadata(
+            [{"package": "App.One", "Author": "Jane Doe", "text": "conteúdo privado"}]
+        )
+        self.assertEqual(result["dropped_identity_fields"], 1)
+        self.assertEqual(result["dropped_content_fields"], 1)
+        self.assertNotIn("Jane Doe", json.dumps(result, ensure_ascii=False))
+        self.assertNotIn("privado", json.dumps(result, ensure_ascii=False))
+
+    def test_g0140_application_paths_are_reduced_to_basename(self):
+        report = wxa.parse_wer_reports(
+            [
+                {
+                    "FaultingModule": r"C:\Users\bobwidget\a.dll",
+                    "ApplicationName": r"C:\Users\bob\app.exe",
+                }
+            ]
+        )["reports"][0]
+        self.assertEqual(report["application_name"], "app.exe")
+        grouped = wxa.group_wer_failures([report])
+        self.assertNotIn("bob", json.dumps(grouped))
+        self.assertEqual(grouped["groups"][0]["applications"], ["app.exe"])
+
+    def test_g0145_g0146_accept_mapping_of_collected_source_names(self):
+        collected = {"System.evtx": True, "Prefetch": {"count": 1}}
+        catalogue = {"evtx": ["System.evtx", "Security.evtx"], "misc": ["Prefetch"]}
+        profile = wxa.build_completeness_profile(collected, catalogue)
+        evtx = next(item for item in profile["families"] if item["family"] == "evtx")
+        self.assertEqual(evtx["collected"], ["System.evtx"])
+        self.assertEqual(evtx["missing"], ["Security.evtx"])
+        missing = wxa.list_uncollected_sources(collected, {"evtx": ["System.evtx", "Security.evtx"]})
+        self.assertEqual(missing["missing"], [{"family": "evtx", "source": "Security.evtx"}])
+
+    def test_g0138_accepts_human_readable_export_keys(self):
+        result = wxa.import_bitlocker_inventory(
+            [
+                {
+                    "Volume": "C:",
+                    "Protection Status": "Protection On",
+                    "Encryption Method": "AES 256",
+                    "Key Protectors": "TPM, Numerical Password",
+                }
+            ]
+        )
+        volume = result["volumes"][0]
+        self.assertTrue(volume["protection_on"])
+        self.assertEqual(volume["encryption_method"], "AES 256")
+        self.assertEqual(volume["key_protector_types"], ["TPM", "Numerical Password"])
+
+    def test_g0139_content_fields_are_case_insensitive(self):
+        result = wxa.inspect_paging_files(
+            [{"name": "hiberfil.sys", "Content": b"secret bytes", "RAW": b"secret bytes"}]
+        )
+        self.assertEqual(result["dropped_content_fields"], 2)
+        self.assertNotIn("secret bytes", json.dumps(result, default=str))
+
+    def test_g0148_import_accepts_exported_bookmarks(self):
+        original = wxa.import_evtx_bookmarks(
+            [{"event_record_id": 42, "channel": "System", "source_file": "x.evtx"}]
+        )
+        exported = wxa.export_evtx_bookmarks(original)
+        round_trip = wxa.import_evtx_bookmarks(exported)
+        self.assertEqual(round_trip["count"], 1)
+        self.assertEqual(round_trip["bookmarks"][0]["bookmark_id"], original["bookmarks"][0]["bookmark_id"])
+        self.assertEqual(wxa.import_evtx_bookmarks(original)["count"], 1)
+
+    def test_g0147_triage_results_are_reusable_as_input(self):
+        first = wxa.build_evtx_triage_queries(
+            [{"label": "servicos", "channel": "System", "event_ids": [7045]}]
+        )
+        second = wxa.build_evtx_triage_queries(first)
+        self.assertEqual(second["queries"][0]["xpath"], first["queries"][0]["xpath"])
+        self.assertEqual(second["queries"][0]["id"], first["queries"][0]["id"])
+
+    def test_g0135_service_results_are_reusable_as_input(self):
+        first = wxa.analyse_service_changes(
+            [{"event_id": 7045, "event_record_id": 1, "service_name": "Svc"}]
+        )
+        second = wxa.analyse_service_changes(first)
+        self.assertEqual(second["counts"]["installed"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
