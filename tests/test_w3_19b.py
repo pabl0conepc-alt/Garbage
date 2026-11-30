@@ -382,5 +382,68 @@ class SharedBehaviourTests(unittest.TestCase):
             th.annotate_event("not-an-event", category="review", reason="x", evidence_ref="EV-1")
 
 
+class GapRegressionTests(unittest.TestCase):
+    """Regressions for gaps found while closing the G-0918..G-0934 block."""
+
+    def test_gap_g0923_reports_explicit_cycles(self):
+        cycle = [
+            ev("2024-01-01T00:00:00Z", kind="process", process_guid="gA", parent_guid="gB", event_id="A"),
+            ev("2024-01-01T00:01:00Z", kind="process", process_guid="gB", parent_guid="gA", event_id="B"),
+        ]
+        result = th.build_execution_chain(cycle)
+        self.assertEqual(result["cycles"], ["gA", "gB"])
+
+        declared_children = [
+            ev("2024-01-01T00:00:00Z", kind="process", process_guid="gR", children=["gC"], event_id="R"),
+            ev("2024-01-01T00:01:00Z", kind="process", process_guid="gC", parent_guid="gR",
+               children=["gR"], event_id="C"),
+        ]
+        self.assertIn("gR", th.build_execution_chain(declared_children)["cycles"])
+
+        acyclic = [
+            ev("2024-01-01T00:00:00Z", kind="process", process_guid="g0", event_id="e0"),
+            ev("2024-01-01T00:01:00Z", kind="process", process_guid="g1", parent_guid="g0", event_id="e1"),
+        ]
+        self.assertEqual(th.build_execution_chain(acyclic)["cycles"], [])
+
+    def test_gap_g0924_self_parent_by_pid(self):
+        events = [
+            ev("2024-01-01T00:00:00Z", kind="process", pid=10, parent_pid=10, event_id="pid-self"),
+            ev("2024-01-01T00:01:00Z", kind="process", process_guid="g1", parent_guid="g1",
+               event_id="guid-self"),
+        ]
+        reasons = {item["event_id"]: item["reason"] for item in th.telemetry_gaps(events)["gaps"]}
+        self.assertEqual(reasons["pid-self"], "self_parent")
+        self.assertEqual(reasons["guid-self"], "self_parent")
+
+    def test_gap_g0931_returns_totals_like_every_helper(self):
+        result = th.annotate_event(
+            ev("2024-01-01T00:00:00Z", event_id="e1"),
+            category="review", reason="motivo", evidence_ref="EV-1",
+        )
+        self.assertFalse({"analysis", "totals", "notes"}.difference(result))
+        self.assertEqual(result["totals"], {"events": 1, "annotations": 1})
+
+    def test_gap_g0932_flags_declaration_against_timestamp_offset(self):
+        events = [
+            ev("2024-01-01T00:00:00-03:00", source="host-x", timezone="UTC", event_id="t1"),
+        ]
+        divergences = th.review_timezone_divergence(events)["divergences"]
+        self.assertEqual(len(divergences), 1)
+        self.assertEqual(divergences[0]["source"], "host-x")
+        self.assertEqual(divergences[0]["declared_timezones"], ["UTC"])
+        self.assertEqual(divergences[0]["offsets_minutes"], [-180, 0])
+        self.assertTrue(divergences[0]["requires_review"])
+
+        same = th.review_timezone_divergence([
+            ev("2024-01-01T00:00:00+00:00", source="host-z", timezone="UTC", event_id="t2"),
+        ])
+        self.assertEqual(same["divergences"], [])
+        undeclared = th.review_timezone_divergence([
+            ev("2024-01-01T00:00:00-03:00", source="host-w", event_id="t3"),
+        ])
+        self.assertEqual(undeclared["divergences"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
