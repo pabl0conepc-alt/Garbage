@@ -259,8 +259,20 @@ def redact_text(text: Any) -> str:
         group = 1 if name in _SECRET_GROUP else 0
 
         def substitute(match: re.Match[str]) -> str:
-            found = match.group(group) or match.group(0)
-            return match.group(0).replace(found, mask_secret(found), 1)
+            whole = match.group(0)
+            if group == 0:
+                return mask_secret(whole)
+            found = match.group(group)
+            if not found:
+                return mask_secret(whole)
+            # Replace only the captured value. ``str.replace`` would hit the
+            # first identical token -- often the *key* in ``password=password``
+            # -- leaving the real secret intact in the evidence.
+            start = match.start(group) - match.start(0)
+            end = match.end(group) - match.start(0)
+            if start < 0 or end > len(whole) or start >= end:
+                return mask_secret(whole)
+            return whole[:start] + mask_secret(found) + whole[end:]
 
         source = pattern.sub(substitute, source)
     return source
@@ -1119,6 +1131,17 @@ def import_hadolint(data: Any) -> dict[str, Any]:
     }
 
 
+def _is_loopback_bind(host_ip: Any) -> bool:
+    """True for bind addresses reachable only from the local host."""
+    host = _text(host_ip, 100).strip().strip("[]").lower()
+    if not host:
+        return False
+    if host in ("localhost", "::1", "ip6-localhost", "ip6-loopback",
+                "0:0:0:0:0:0:0:1"):
+        return True
+    return host.startswith("127.")
+
+
 def analyze_compose_exposure(document: Any) -> dict[str, Any]:
     """Analyse Compose services for published ports and declared volumes (G-0735)."""
     parsed = _parse_simple_yaml(document, "compose document")
@@ -1160,7 +1183,7 @@ def analyze_compose_exposure(document: Any) -> dict[str, Any]:
                     "host_port": _text(host, 100),
                     "host_ip": host_ip,
                     "protocol": protocol,
-                    "public": bool(host),
+                    "public": bool(host) and not _is_loopback_bind(host_ip),
                     "index": number,
                 }
             )
@@ -1571,11 +1594,14 @@ def detect_external_endpoints(
                     split = urlsplit(raw)
                 except ValueError:
                     continue
-                host = split.hostname or ""
                 try:
                     port = split.port
                 except ValueError:
+                    # urlsplit does not validate the port; accessing .port does.
+                    # Keep the declared endpoint but do not let a malformed or
+                    # out-of-range port abort the whole scan (G-0742).
                     port = None
+                host = split.hostname or ""
                 local = (
                     host in ("localhost", "127.0.0.1", "::1")
                     or host.endswith(local_suffixes)

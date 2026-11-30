@@ -2016,9 +2016,13 @@ def _bounded_match(
             if state == end_state and (not full or position == len(text)):
                 return True, position, steps
             for edge in program.states[state]:
-                steps += 1
-                if steps > budget:
+                # G-1089: refuse the step that would exceed the budget *before*
+                # counting it, so a ceiling reports exactly ``budget`` steps
+                # instead of ``budget + 1``.  The number of edges actually
+                # evaluated is unchanged.
+                if steps >= budget:
                     return None, position, steps
+                steps += 1
                 kind, value, target = edge
                 if kind == "eps":
                     candidate = (target, position)
@@ -2096,7 +2100,15 @@ def regex_search(
         report.update({"limited": True, "reason": f"{exc.kind}_limit"})
         return report
     starts = range(len(text) + 1) if mode == "search" else (0,)
+    # G-1089: the ceiling is global.  A fresh per-position budget allowed an
+    # 8 KiB input multiplied by max_steps, and ``steps`` reported only the last
+    # position.  Share one budget and accumulate the count across positions.
+    steps_total = 0
     for start in starts:
+        remaining = max_steps - steps_total
+        if remaining <= 0:
+            report.update({"limited": True, "reason": "step_budget"})
+            return report
         matched, end, steps = _bounded_match(
             program,
             start_state,
@@ -2104,9 +2116,10 @@ def regex_search(
             text,
             start,
             full=(mode == "fullmatch"),
-            budget=max_steps,
+            budget=remaining,
         )
-        report["steps"] = steps
+        steps_total += steps
+        report["steps"] = steps_total
         if matched:
             report.update({"matched": True, "span": [start, end]})
             return report

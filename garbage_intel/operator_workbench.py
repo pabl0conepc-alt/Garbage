@@ -1388,7 +1388,10 @@ def _inline(text: str, warnings: list[str]) -> str:
         store[key] = piece
         return key
 
-    escaped = html.escape(text, quote=True)
+    # G-1117: NUL bytes are the internal placeholder delimiter.  html.escape
+    # leaves them untouched, so user text containing the same marker would be
+    # replaced by a stashed fragment and duplicate content.  Fold them first.
+    escaped = html.escape(text, quote=True).replace("\x00", "\ufffd")
 
     def code(match: re.Match[str]) -> str:
         return stash("<code>" + match.group(1) + "</code>")
@@ -2910,6 +2913,24 @@ class ExportResult:
     truncated: bool
     digest: str = ""
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def _export_csv_cell(value: object) -> str:
+    """Keep a CSV/TSV cell inert when a spreadsheet opens the export."""
+    text = str(value)
+    return "'" + text if text.lstrip()[:1] in _FORMULA_PREFIXES else text
+
+
+def _export_truncate(text: str, size_limit: int) -> str:
+    """Cut at a complete line boundary so the remaining CSV/TSV stays valid."""
+    if len(text) <= size_limit:
+        return text
+    cut = text[: size_limit - 1]
+    boundary = cut.rfind("\n")
+    return (cut[: boundary + 1] if boundary >= 0 else cut) + "…"
+
+
 def export_table(
     rows: Sequence[Mapping[str, Any]],
     columns: Sequence[ColumnSpec],
@@ -2937,10 +2958,13 @@ def export_table(
             buffer, delimiter="," if fmt == "csv" else "\t",
             lineterminator="\n", quoting=csv.QUOTE_MINIMAL,
         )
-        writer.writerow([column.label for column in visible])
+        writer.writerow([_export_csv_cell(column.label) for column in visible])
         for row in selected:
             if isinstance(row, Mapping):
-                writer.writerow([_cell_text(row.get(column.key), column.kind) for column in visible])
+                writer.writerow([
+                    _export_csv_cell(_cell_text(row.get(column.key), column.kind))
+                    for column in visible
+                ])
         text = buffer.getvalue()
     else:
         payload = [
@@ -2952,7 +2976,7 @@ def export_table(
         ]
         text = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
     if len(text) > size_limit:
-        text = text[: size_limit - 1] + "…"
+        text = _export_truncate(text, size_limit)
         truncated = True
     columns = tuple(column.key for column in visible)
     row_count = min(len(selected), limit)
@@ -3824,7 +3848,10 @@ def apply_field_masks(record: Mapping[str, Any],
                 raise ValidationError(f"rules[{index}].pattern is not valid regex", field="pattern") from exc
         prepared.append((field, mode, keep, pattern))
     for field, mode, keep, pattern in prepared:
-        value = _path_value(original, field)
+        # G-1141/G-1144: read the *current* masked copy, never the original.
+        # Repeated rules for one field must only ever lose information, so a
+        # later prefix rule cannot restore characters hidden by an earlier one.
+        value = _path_value(masked_record, field)
         if value is None or not isinstance(value, (str, int, float)):
             continue
         text_value = str(value)
@@ -3855,6 +3882,36 @@ def apply_field_masks(record: Mapping[str, Any],
             "field": field, "mode": mode, "characters_hidden": hidden,
             "reason": "masked by operator policy",
         })
+    # G-1144: ``characters_hidden`` counts distinct hidden *original*
+    # characters, not the sum of every rule that touched the field.  Two rules
+    # over 15 characters (``all`` then ``prefix keep=2``) used to report
+    # 15 + 13 = 28.  Compare the original to the final mask once per field and
+    # attribute the total to the first entry; later rules only lose
+    # information, so they add no newly hidden characters.
+    final_hidden: dict[str, int] = {}
+    for entry in masked_fields:
+        field = entry["field"]
+        if field in final_hidden:
+            continue
+        original_value = _path_value(original, field)
+        masked_value = _path_value(masked_record, field)
+        if original_value is None or masked_value is None:
+            final_hidden[field] = 0
+            continue
+        original_text = str(original_value)
+        masked_text = str(masked_value).ljust(len(original_text), MASK_CHAR)
+        final_hidden[field] = sum(
+            1 for before, after in zip(original_text, masked_text)
+            if after == MASK_CHAR
+        )
+    seen_fields: set[str] = set()
+    for entry in masked_fields:
+        field = entry["field"]
+        if field in seen_fields:
+            entry["characters_hidden"] = 0
+        else:
+            entry["characters_hidden"] = final_hidden.get(field, 0)
+            seen_fields.add(field)
     return {
         "value": masked_record,
         "masked_fields": masked_fields,

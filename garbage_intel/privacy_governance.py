@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from .data_governance import detect_category
 from .errors import ConflictError, PayloadTooLargeError, ValidationError
 from .redaction import sanitize_log
 
@@ -271,7 +272,31 @@ FIELD_AUDIENCES: dict[str, str] = {
     "classificacao": "none",
     "sensitivity": "none",
 }
-PERSONAL_ENTITY_TYPES = frozenset({"person", "username", "profile"})
+# G-1042: contact/document entities are people too.  Their records fail closed
+# even when the caller labels them with a generic ``type`` and the field names
+# (``value``/``identifier``) are in the public policy.
+CONTACT_ENTITY_TYPES = frozenset({
+    "email", "e_mail", "email_address", "mail",
+    "phone", "telefone", "celular", "mobile",
+    "cpf", "cnpj", "rg", "passport", "document", "documento",
+    "contact", "contato", "person_name", "fullname", "nome_completo",
+})
+PERSONAL_ENTITY_TYPES = frozenset({"person", "username", "profile"}) | CONTACT_ENTITY_TYPES
+
+# Categories that must never be copied into a shared package.  Detection is a
+# local shape/field-name heuristic (data_governance.detect_category): no lookup,
+# no resolution and no external service is involved.
+_PERSONAL_CATEGORIES = frozenset({
+    "email", "phone", "document", "account-identifier", "person-name",
+})
+
+
+def _personal_content(key: str, value: object) -> bool:
+    """Whether a leaf looks like a person's contact/identity data (G-1042)."""
+    if not isinstance(value, str):
+        return False
+    detected = detect_category(key, value)
+    return bool(detected and detected[1] and detected[0] in _PERSONAL_CATEGORIES)
 
 
 def _audience(value: object) -> str:
@@ -329,6 +354,9 @@ def _share(
                 continue
             if AUDIENCES.index(audience) > AUDIENCES.index(policy.get(key, "none")):
                 dropped.append(f"{path}{key}:audience")
+                continue
+            if _personal_content(key, value[raw_key]):
+                dropped.append(f"{path}{key}:personal-content")
                 continue
             child = _share(value[raw_key], audience, policy, depth + 1, f"{path}{key}.", dropped)
             if child is not None:

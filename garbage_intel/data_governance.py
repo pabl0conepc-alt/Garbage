@@ -776,7 +776,11 @@ class ExportPolicy:
                 # G-1005: unknown identifier-shaped values are pseudonymised
                 # only when the caller supplied a case and no explicit rule.
                 category, _ = detect_category(name, value) or (None, False)
-                if category in ("email", "phone", "document", "account-identifier"):
+                # G-1005: names are identity data too.  detect_category marks
+                # ``name``/``fullname`` as sensitive person-name by field name,
+                # so they must be tokenised like the identifier shapes above.
+                if category in ("email", "phone", "document", "account-identifier",
+                                "person-name"):
                     return tokenizer.token(case_id, value, domain=name or path) if tokenizer else VALUE_MASK
             if decision.pattern:
                 return value
@@ -2432,9 +2436,21 @@ def _looks_like_secret(value: str) -> bool:
     needed = 1.7 if len(value) >= 16 else 2.4
     return _entropy(value) >= needed and (classes >= 2 or len(value) >= 24)
 
-@dataclass(frozen=True)
-class SecretFinding:
-    """Position/type of a possible token; the raw value is not printable."""
+class _SecretValueHolder:
+    """Private slot holding the raw value, outside the dataclass field set."""
+
+    __slots__ = ("_value",)
+
+
+@dataclass(frozen=True, slots=True)
+class SecretFinding(_SecretValueHolder):
+    """Position/type of a possible token; the raw value is not printable.
+
+    G-1029: the value lives in a private slot of a non-dataclass base. Generic
+    ``dataclasses.asdict()`` only sees the declared fields and ``vars()`` has no
+    ``__dict__`` to read, so neither can disclose it. Only the explicit
+    ``as_dict(authorized=True)`` reveals the value on purpose.
+    """
 
     kind: str
     label: str
@@ -2444,7 +2460,27 @@ class SecretFinding:
     column: int
     fingerprint: str
     truncated: bool
-    value: str = field(repr=False, compare=False)
+
+    def __init__(self, kind: str, label: str, offset: int, length: int, line: int,
+                 column: int, fingerprint: str, truncated: bool, value: str) -> None:
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "label", label)
+        object.__setattr__(self, "offset", offset)
+        object.__setattr__(self, "length", length)
+        object.__setattr__(self, "line", line)
+        object.__setattr__(self, "column", column)
+        object.__setattr__(self, "fingerprint", fingerprint)
+        object.__setattr__(self, "truncated", truncated)
+        object.__setattr__(self, "_value", value)
+
+    @property
+    def value(self) -> str:
+        """Only available to callers that deliberately ask for the finding.
+
+        A generic copy/pickle of a slots dataclass drops the private base slot;
+        fail closed to the masked label instead of raising or inventing data.
+        """
+        return getattr(self, "_value", self.masked())
 
     def __repr__(self) -> str:
         return (
