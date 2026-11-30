@@ -457,7 +457,7 @@ def _function_names(functions: Any) -> dict[int, str]:
 
 
 def xrefs_for_function(xrefs: Any, address: Any = None, function: str = "", *, as_target: bool = False) -> list[dict[str, Any]]:
-    """Show references from one function, or to it with ``as_target=True``."""
+    """G-0754 — show references from one function, or to it with ``as_target=True``."""
     source = _as_public_list(xrefs, "xrefs")
     wanted_address = _int(address)
     wanted_name = _text(function)
@@ -692,7 +692,7 @@ def _range(item: Mapping[str, Any], side: str) -> tuple[int, int] | None:
 
 
 def summarize_binary_diff(regions: Any) -> dict[str, Any]:
-    """Summarize diff regions: totals, per-kind counts and overlapping ranges."""
+    """G-0758 — summarize diff regions: totals, per-kind counts and overlapping ranges."""
     entries = _as_public_list(regions, "regions")
     by_kind: Counter[str] = Counter()
     total = 0
@@ -1054,7 +1054,11 @@ def elf_security_sections(data: Any) -> dict[str, Any]:
     segments = _elf_segments(data, layout)
     sections = _elf_sections(data, layout)
     dynamic, _ = _dynamic_entries(data, layout, sections, segments)
-    flags_now = any(item["tag"] in (24, 30) or (item["tag"] == 0x6FFFFFFB and item["value"] & 1)
+    # DT_BIND_NOW (24) requests binding now outright; DT_FLAGS (30) only when
+    # DF_BIND_NOW (bit 8) is set and DT_FLAGS_1 (0x6FFFFFFB) only when DF_1_NOW
+    # (bit 1) is set. The mere presence of DT_FLAGS must not claim BIND_NOW.
+    flags_now = any(item["tag"] == 24 or (item["tag"] == 30 and item["value"] & 8)
+                    or (item["tag"] == 0x6FFFFFFB and item["value"] & 1)
                     for item in dynamic)
 
     stacks = [seg for seg in segments if seg["type"] == PT_GNU_STACK]
