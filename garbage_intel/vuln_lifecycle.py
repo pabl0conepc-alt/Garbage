@@ -1725,10 +1725,14 @@ def _sanitize_config(value: Any, depth: int = 0) -> Any:
         result: dict[str, Any] = {}
         for name, item in list(value.items())[:MAX_CONFIG_KEYS]:
             key = _text(name, 100)
+            # Union: canonical separators (-, _, space) plus every other
+            # separator, and composite names containing a sensitive part
+            # (G-0633, W4-05-12).
             canonical = _canonical_config_key(key)
-            if not key or canonical in _SENSITIVE_CONFIG_CANONICAL or any(
-                part in canonical for part in _SENSITIVE_CONFIG_PARTS
-            ):
+            normalized = re.sub(r"[^a-z0-9]", "", _norm(key))
+            if (not key or canonical in _SENSITIVE_CONFIG_CANONICAL
+                    or normalized in _SENSITIVE_CONFIG_KEYS
+                    or any(part in canonical for part in _SENSITIVE_CONFIG_PARTS)):
                 continue
             result[key] = _sanitize_config(item, depth + 1)
         return result
@@ -2880,38 +2884,40 @@ def compare_patch_baseline(
     missing package or a status other than the expected one is drift.
     """
     expected = dict(_mapping(baseline, "baseline"))
-    statuses: dict[str, str] = {}
-    oses_by_pkg: dict[str, list[str]] = {}
+    # Keep one status per (package, OS) instead of collapsing every OS into a
+    # single package key: the latter made the verdict depend on input order
+    # (W4-05-09).  A package-level baseline applies to every observed OS.
+    observed: dict[str, dict[str, str]] = {}
     for raw in current:
         item = raw.to_dict() if isinstance(raw, PatchStatus) else dict(_mapping(raw, "patch"))
-        package, os_name = str(item.get("package")), str(item.get("os"))
-        statuses[f"{package}|{os_name}"] = str(item.get("status"))
-        statuses[package] = str(item.get("status"))
-        known = oses_by_pkg.setdefault(package, [])
-        if os_name not in known:
-            known.append(os_name)
+        package = str(item.get("package"))
+        observed.setdefault(package, {})[str(item.get("os"))] = str(item.get("status"))
     reports: list[BaselineReport] = []
     for group, packages in _mapping(groups, "groups").items():
         compliant: list[str] = []
         drifted: list[str] = []
         for package in _sequence(list(packages), f"groups.{group}"):
             name = _text__w3_13c(package, "package")
-            want = expected.get(name)
-            lookup = name
-            if want is None:
-                # Baseline keys may be qualified as "package|os" (G-0645);
-                # compare against that OS's status, not a different one.
-                for os_name in oses_by_pkg.get(name, []):
-                    key = f"{name}|{os_name}"
-                    if key in expected:
-                        want, lookup = expected[key], key
-                        break
-            if want is None and f"{name}|any" in expected:
-                want, lookup = expected[f"{name}|any"], name
-            if want is None:
+            # Baseline keys may be qualified as "package|os" (G-0645); check
+            # every declared OS instead of only the first one (W4-05-09).
+            generic = expected[name] if name in expected else expected.get(f"{name}|any")
+            specific = {
+                key.split("|", 1)[1]: want
+                for key, want in expected.items()
+                if "|" in key and key.split("|", 1)[0] == name
+                and key.split("|", 1)[1] != "any"
+            }
+            if generic is None and not specific:
                 continue
-            got = statuses.get(lookup)
-            if got == want:
+            records = observed.get(name, {})
+            if generic is not None:
+                checks = {os_name: generic for os_name in records}
+                checks.update(specific)  # OS-specific baseline overrides
+            else:
+                checks = dict(specific)
+            if not checks:
+                checks = {"any": generic}
+            if records and all(records.get(os_name) == want for os_name, want in checks.items()):
                 compliant.append(name)
             else:
                 drifted.append(name)

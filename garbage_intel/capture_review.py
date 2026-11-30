@@ -1476,6 +1476,28 @@ def _parquet_bytes(columns: dict[str, list[Any]]) -> bytes:
     return b"PAR1" + bytes(pages) + footer + struct.pack("<I", len(footer)) + b"PAR1"
 
 
+def _export_destination(destination: object) -> Path:
+    """Validate an optional on-disk destination for metadata exports.
+
+    Exports never target the evidence store or a symlink: the caller may pick
+    any ordinary local path, but a path *named* ``evidence`` or a path under an
+    ``evidence/`` directory is refused explicitly instead of overwriting case
+    evidence (W4-WIRE-10 A4, R02-N2).  The resolved path itself must be checked:
+    looking only at ``resolved.parent.parts`` lets ``<dir>/evidence`` through
+    (it fails later with ``IsADirectoryError``) and also accepts a regular file
+    named ``evidence``.
+    """
+    if not isinstance(destination, (str, Path)):
+        raise ValidationError("destination deve ser um caminho local")
+    path = Path(destination)
+    if path.is_symlink():
+        raise ValidationError("destination não pode ser um link simbólico")
+    resolved = path.resolve()
+    if any(part.lower() == "evidence" for part in resolved.parts):
+        raise ValidationError("destination não pode ser evidence/ nem estar sob um diretório evidence/")
+    return path
+
+
 def export_flow_metadata(
     flows: object, format: str = "csv", destination: object = None
 ) -> str | bytes:
@@ -1498,12 +1520,9 @@ def export_flow_metadata(
         }
         output = _parquet_bytes(columns)
     if destination is not None:
-        if isinstance(destination, (str, Path)):
-            path = Path(destination)
-            data = output.encode("utf-8") if isinstance(output, str) else output
-            path.write_bytes(data)
-        else:
-            raise ValidationError("destination deve ser um caminho local")
+        path = _export_destination(destination)
+        data = output.encode("utf-8") if isinstance(output, str) else output
+        path.write_bytes(data)
     return output
 
 

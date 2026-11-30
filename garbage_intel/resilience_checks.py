@@ -15,8 +15,8 @@ Groups of controls:
 * storage accounting and evidence moves with a verifiable plan
   (G-1174, G-1175);
 * external-volume disconnect handling (G-1176, G-1177);
-* parser timeouts, subprocess isolation and reference-loop detection
-  (G-1180, G-1181, G-1184).
+* parser timeouts, permanently disabled subprocess isolation and reference-loop
+  detection (G-1180, G-1181, G-1184).
 
 Every entry point is opt in: importing this module has no side effects and no
 existing caller is affected. See ``docs/W3_24B.md``.
@@ -25,7 +25,6 @@ existing caller is affected. See ``docs/W3_24B.md``.
 from __future__ import annotations
 
 import ast
-import base64
 import hashlib
 import json
 import os
@@ -33,7 +32,6 @@ import platform
 import random
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import time
@@ -1268,7 +1266,7 @@ def timeout_policy_report(
     return {
         "schema_version": SCHEMA_VERSION,
         "hard_timer_available": hard,
-        "enforcement": "cooperative-deadline-or-isolated-subprocess",
+        "enforcement": "cooperative-deadline",
         "policies": [
             {"family": name, "seconds": timeout_for(name, overrides=overrides)}
             for name in families
@@ -1277,52 +1275,8 @@ def timeout_policy_report(
 
 
 # ---------------------------------------------------------------------------
-# G-1180: subprocess isolation for third-party parser callables
+# G-1180: parser isolation without subprocesses
 # ---------------------------------------------------------------------------
-
-_RUNNER_SOURCE = r'''
-import base64
-import json
-import os
-import sys
-
-_fd = os.dup(1)
-os.dup2(2, 1)
-sys.stdout = sys.stderr
-try:
-    import socket
-
-    def _blocked(*args, **kwargs):
-        raise PermissionError("network disabled in isolated parser")
-
-    socket.socket = _blocked
-    socket.create_connection = _blocked
-except Exception:
-    pass
-
-module_path = sys.argv[1]
-function_name = sys.argv[2]
-limit = int(sys.argv[3])
-try:
-    sys.path.insert(0, os.path.dirname(os.path.abspath(module_path)))
-    name = os.path.splitext(os.path.basename(module_path))[0]
-    module = __import__(name)
-    function = getattr(module, function_name)
-    payload = base64.b64decode(sys.stdin.buffer.read().strip() or b"")
-    result = function(payload)
-    text = json.dumps({"ok": True, "result": result}, ensure_ascii=False, default=str)
-except BaseException as exc:
-    text = json.dumps(
-        {"ok": False, "error": type(exc).__name__ + ": " + str(exc)[:200]},
-        ensure_ascii=False,
-    )
-raw = text.encode("utf-8", "replace")
-if len(raw) > limit:
-    raw = b'{"ok": false, "error": "output limit exceeded"}'
-os.write(_fd, raw)
-os.close(_fd)
-'''
-
 
 def isolated_parse(
     module_path: str | os.PathLike[str],
@@ -1332,16 +1286,22 @@ def isolated_parse(
     timeout_seconds: float = 5.0,
     max_output_bytes: int = 64 * 1024,
     memory_mb: int = 128,
+    allow_execution: bool = False,
 ) -> dict[str, Any]:
-    """Call an analyst-approved parser module in a fresh child process.
+    """Validate a parser request, but never execute caller-selected code.
 
-    The child gets a minimal environment, no inherited Python settings, a
-    blocked socket constructor, POSIX address-space/CPU/core limits and a hard
-    wall-clock timeout. Only a JSON-serialisable return value crosses the
-    boundary. The module is selected by the caller, never by input bytes, and
-    must still be reviewed before it is executed.
+    A previous revision started a child process when ``allow_execution=True``.
+    That kept invariant I2 ("no module spawns subprocesses") satisfied only on
+    the default path and let any caller run an arbitrary reviewed-or-not module
+    chosen by path (W6-REVIEW-02 R02-N5).  Execution is now removed entirely:
+    ``allow_execution`` is accepted for API compatibility but is inert, no
+    ``subprocess`` is imported and no child is ever started, on every path.
+
+    Arguments are still validated so callers get an early, explicit refusal
+    instead of a late crash.  Use :func:`parser_deadline` for a cooperative
+    wall-clock budget and parse untrusted data with the in-process stdlib
+    parsers, which never import or execute caller-supplied modules.
     """
-
     module = _as_path(module_path).resolve()
     if not module.is_file() or module.suffix != ".py":
         raise ValueError("module_path must be an existing .py file")
@@ -1359,96 +1319,19 @@ def isolated_parse(
     )
     memory_mb = _int(memory_mb, "memory_mb", minimum=32, maximum=1024)
 
-    env = {
-        "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONIOENCODING": "utf-8",
-        "PATH": "",
-    }
-    if os.name == "nt":
-        env["SystemRoot"] = os.environ.get("SystemRoot", "")
-
-    preexec = None
-    if os.name == "posix":
-        import resource
-
-        def preexec() -> None:  # noqa: ANN202 - signature is fixed by subprocess
-            try:
-                ceiling = memory_mb * 1024 * 1024
-                resource.setrlimit(resource.RLIMIT_AS, (ceiling, ceiling))
-                cpu = int(timeout_seconds) + 2
-                resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 1))
-                resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-            except (OSError, ValueError):
-                pass
-
-    command = [
-        sys.executable,
-        "-I",
-        "-c",
-        _RUNNER_SOURCE,
-        str(module),
-        function,
-        str(max_output_bytes),
-    ]
-    with tempfile.TemporaryDirectory(prefix="garbage-isolated-parser-") as folder:
-        try:
-            completed = subprocess.run(
-                command,
-                input=base64.b64encode(data),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=timeout_seconds,
-                env=env,
-                cwd=folder,
-                preexec_fn=preexec,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            return {
-                "schema_version": SCHEMA_VERSION,
-                "ok": False,
-                "value": None,
-                "error": "parser wall-clock timeout",
-                "timed_out": True,
-                "engine": "isolated-subprocess",
-                "stdout_bytes": 0,
-                "stderr_bytes": 0,
-                "memory_limit_mb": memory_mb if preexec else None,
-            }
-        except OSError as exc:
-            return {
-                "schema_version": SCHEMA_VERSION,
-                "ok": False,
-                "value": None,
-                "error": f"child process could not start: {type(exc).__name__}",
-                "timed_out": False,
-                "engine": "isolated-subprocess",
-                "stdout_bytes": 0,
-                "stderr_bytes": 0,
-                "memory_limit_mb": memory_mb if preexec else None,
-            }
-
-    stdout = completed.stdout[: max_output_bytes + 1024]
-    stderr_bytes = len(completed.stderr)
-    try:
-        reply = json.loads(stdout.decode("utf-8", "replace"))
-        ok = bool(reply.get("ok"))
-        value = reply.get("result") if ok else None
-        error = None if ok else str(reply.get("error", "parser error"))[:200]
-    except (ValueError, AttributeError):
-        ok = False
-        value = None
-        error = "invalid parser reply"
     return {
         "schema_version": SCHEMA_VERSION,
-        "ok": ok,
-        "value": value,
-        "error": error,
+        "ok": False,
+        "value": None,
+        "error": (
+            "allow_execution=True is not sufficient: isolated parser subprocesses "
+            "are disabled (I2)"
+        ),
         "timed_out": False,
-        "engine": "isolated-subprocess",
-        "stdout_bytes": len(stdout),
-        "stderr_bytes": stderr_bytes,
-        "memory_limit_mb": memory_mb if preexec else None,
+        "engine": "disabled",
+        "stdout_bytes": 0,
+        "stderr_bytes": 0,
+        "memory_limit_mb": None,
     }
 
 
