@@ -421,6 +421,24 @@ def _eval_ast(ast: Any, results: dict[str, bool]) -> bool:
         )
     return False
 
+def _eval_rendered_selection(
+    groups: list[dict[str, Any]], event: dict[str, Any]
+) -> bool:
+    """Evaluate only clauses that the backend could actually render (G-0867)."""
+    for group in groups:
+        if not isinstance(group, list) or not group:
+            continue
+        if any(
+            not isinstance(clause, dict) or clause.get("expression") is None
+            for clause in group
+        ):
+            # A dropped clause has no query representation, so this branch of
+            # the selection can never match in the converted query.
+            continue
+        if all(_eval_clause(clause, event) for clause in group):
+            return True
+    return False
+
 def _eval_rule_event(rule: dict[str, Any], event: dict[str, Any]) -> bool:
     selections = _selections(rule)
     groups = {name: _alternatives(value) for name, value in selections.items()}
@@ -866,6 +884,8 @@ def parse_correlation_rule(data: Any) -> dict[str, Any]:
     else:
         groups = []
         errors.append("correlation.group-by must be a field or a list of fields")
+    if not groups:
+        errors.append("missing correlation.group-by")
     condition = correlation.get("condition")
     if condition is None or (isinstance(condition, str) and not condition.strip()):
         errors.append("missing correlation.condition")
@@ -966,15 +986,45 @@ def _all_clauses(rule: dict[str, Any]) -> list[dict[str, Any]]:
 
 def backend_field_matrix(rules: Any, backends: Any) -> dict[str, Any]:
     """G-0863: field compatibility matrix for rules and destination backends."""
-    if isinstance(backends, dict) and "fields" not in backends:
-        names = sorted(backends)
+    spec_keys = {
+        "name", "fields", "operators", "modifiers", "style", "table", "field_aliases"
+    }
+    is_spec = isinstance(backends, dict) and (
+        ("name" in backends and isinstance(backends["name"], str))
+        or any(
+            key in spec_keys and not isinstance(value, (dict, str))
+            for key, value in backends.items()
+        )
+    )
+    if is_spec:
+        # A single custom backend declaration, not a name -> declaration map.
+        specs: list[tuple[str, Any]] = [
+            (_text(backends.get("name")) or "custom", backends)
+        ]
+    elif isinstance(backends, dict):
+        specs = []
+        for key in sorted(backends):
+            name = _required_text(key, "backend")
+            value = backends[key]
+            if isinstance(value, dict):
+                specs.append((name, {**value, "name": name}))
+            elif isinstance(value, str):
+                specs.append((name, value))
+            else:
+                raise DetectionLifecycleError(
+                    f"backend {name!r} must be a mapping or a name"
+                )
     elif isinstance(backends, (list, tuple)):
-        names = [_required_text(item, "backend") for item in _bounded(backends, "backends", MAX_ENTRIES)]
+        specs = [
+            (_required_text(item, "backend"), item)
+            for item in _bounded(backends, "backends", MAX_ENTRIES)
+        ]
     else:
-        names = [_required_text(backends, "backend")]
-    prepared: list[tuple[str, set[str]]] = []
-    for name in names:
-        backend = _backend(name if isinstance(backends, (list, tuple)) or isinstance(backends, str) else {**backends[name], "name": name})
+        name = _required_text(backends, "backend")
+        specs = [(name, name)]
+    prepared: list[tuple[str, set[str] | None]] = []
+    for name, spec in specs:
+        backend = _backend(spec)
         fields = backend.get("fields")
         supported: set[str] | None = None
         if fields is None:
@@ -986,7 +1036,7 @@ def backend_field_matrix(rules: Any, backends: Any) -> dict[str, Any]:
             supported = {str(key).lower() for key in fields}
         else:
             raise DetectionLifecycleError("backend.fields must be a list or mapping")
-        prepared.append((_text(backend.get("name")), supported))
+        prepared.append((_text(backend.get("name")) or name, supported))
     rows: list[dict[str, Any]] = []
     for item in _bounded(rules, "rules", MAX_RULES):
         loaded = _load(item)
@@ -1315,7 +1365,7 @@ def validate_conversion(
             groups = predicate.get("groups")
             if not isinstance(groups, list):
                 groups = []
-            selection_results[name] = _eval_selection(groups, event)
+            selection_results[name] = _eval_rendered_selection(groups, event)
         converted_match = _eval_ast(ast, selection_results)
         same = rule_match == converted_match
         equivalent += int(same)
@@ -1327,14 +1377,18 @@ def validate_conversion(
                 "equivalent": same,
             }
         )
-    warnings = [item["reason"] for item in conversion.get("dropped", []) if item.get("reason")]
+    dropped = [
+        item for item in conversion.get("dropped", []) if isinstance(item, dict)
+    ]
+    warnings = [item["reason"] for item in dropped if item.get("reason")]
     return {
         "rule_id": _rule_id(loaded, conversion.get("rule_id")),
         "backend": _text(conversion.get("backend")),
         "total": len(fixtures),
         "equivalent": equivalent,
         "mismatches": len(fixtures) - equivalent,
-        "valid": equivalent == len(fixtures),
+        "dropped": len(dropped),
+        "valid": equivalent == len(fixtures) and not dropped,
         "warnings": warnings,
         "results": results,
     }
@@ -1359,7 +1413,12 @@ def approve_rule(
     rid = _required_text(rule_id, "rule_id")
     who = _required_text(reviewer, "reviewer", limit=128)
     rev = _required_text(revision, "revision", limit=128)
-    current = _text(state) or rule_state(rid, registry=registry)["state"]
+    recorded = rule_state(rid, registry=registry)["state"]
+    current = _text(state).lower() or recorded
+    if state is not None and current != recorded:
+        raise DetectionLifecycleError(
+            f"state {current!r} does not match recorded state {recorded!r}"
+        )
     if current not in LIFECYCLE_STATES:
         raise DetectionLifecycleError(f"invalid rule state: {current!r}")
     if current in ("draft", "obsolete", "retired"):
@@ -1546,10 +1605,18 @@ def import_siem_alerts(alerts: Any, *, registry: Any = None) -> dict[str, Any]:
         if not isinstance(item, dict):
             skipped.append({"index": index, "id": "", "reason": "alert must be a mapping"})
             continue
-        alert_id = _required_text(
-            item.get("alert_id", item.get("id")), f"alerts[{index}].id", limit=128
-        )
-        rid = _required_text(item.get("rule_id"), f"alerts[{index}].rule_id")
+        try:
+            alert_id = _required_text(
+                item.get("alert_id", item.get("id")), f"alerts[{index}].id", limit=128
+            )
+        except DetectionLifecycleError as exc:
+            skipped.append({"index": index, "id": "", "reason": str(exc)})
+            continue
+        try:
+            rid = _required_text(item.get("rule_id"), f"alerts[{index}].rule_id")
+        except DetectionLifecycleError as exc:
+            skipped.append({"index": index, "id": alert_id, "reason": str(exc)})
+            continue
         try:
             moment = _parse_time(
                 item.get("timestamp", item.get("time")),
