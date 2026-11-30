@@ -441,6 +441,12 @@ def summarize_firewall(entries: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         by_action[action] += 1
         by_protocol[protocol] += 1
         by_pair[(action, protocol)] += 1
+    notes = [
+        "counts describe only the rows supplied; missing log rows are not known traffic",
+        "action/protocol labels are observed decisions, not by themselves proof of compromise",
+    ]
+    if by_action.get("(unknown)") or by_protocol.get("(unknown)"):
+        notes.append("rows without action or protocol were grouped under (unknown)")
     return {
         "by_action": dict(sorted(by_action.items())),
         "by_protocol": dict(sorted(by_protocol.items())),
@@ -448,6 +454,7 @@ def summarize_firewall(entries: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             f"{action}/{protocol}": count for (action, protocol), count in sorted(by_pair.items())
         },
         "entry_count": sum(by_action.values()),
+        "notes": _notes(notes),
     }
 
 
@@ -1551,6 +1558,7 @@ def parse_shell_item_list(data: bytes) -> dict[str, Any]:
             }
         )
         position += size
+    notes.append("shellbags record persisted view state, not access times or proof of browsing")
     return {"segments": segments, "count": len(segments), "notes": _notes(notes)}
 
 
