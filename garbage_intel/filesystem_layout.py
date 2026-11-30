@@ -113,6 +113,21 @@ def _bytes(data: Any) -> bytes:
     return bytes(data)
 
 
+def _validate_names(names: Any, label: str) -> None:
+    """Validate the optional list of caller supplied .efi names up front.
+
+    Argument errors are raised even when no partition looks like EFI, so the
+    public contract ("invalid types raise TypeError") does not depend on the
+    content of the supplied image.
+    """
+    if names is None:
+        return
+    if not isinstance(names, list):
+        raise TypeError(f"{label} must be a list of strings")
+    if any(not isinstance(name, str) for name in names):
+        raise TypeError(f"{label} entries must be strings")
+
+
 def _offset(value: Any, label: str = "offset") -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{label} must be an integer")
@@ -251,6 +266,7 @@ def _utf16_raw(raw: bytes) -> str:
 
 def identify_efi_content(data: bytes, *, names: list[str] | None = None) -> dict[str, Any]:
     """Identify EFI payload types by magic bytes (never by executing them)."""
+    _validate_names(names, "names")
     data = _chunk(_bytes(data), 0, min(len(data), MAX_SCAN_BYTES)) or b""
     content: list[dict[str, Any]] = []
     if data[:2] == b"MZ":
@@ -268,8 +284,6 @@ def identify_efi_content(data: bytes, *, names: list[str] | None = None) -> dict
             )
         content.append(entry)
     for index, name in enumerate(names or []):
-        if not isinstance(name, str):
-            raise TypeError("names entries must be strings")
         lowered = name.lower()
         if lowered.endswith((".efi", ".efisys", "bootx64.efi", "bootia32.efi")):
             content.append({"kind": "efi_application_name", "name": name, "index": index})
@@ -356,6 +370,7 @@ def classify_regions(
     """
     if not isinstance(partitions, list):
         raise TypeError("partitions must be a list")
+    _validate_names(efi_names, "efi_names")
     block_size = _limit(block_size, "block_size", 1, 65536)
     sniff_bytes = _limit(sniff_bytes, "sniff_bytes", 1, MAX_SCAN_BYTES)
     raw = _bytes(data) if data is not None else b""
@@ -832,6 +847,9 @@ def parse_md_superblock(data: bytes, *, offset: int = 0) -> dict[str, Any]:
         "dev_number": _u32(sb, 160),
         "devflags": _u8(sb, 184),
         "role_slots": roles,
+        # Documented name in docs/W3_02A.md; kept as an alias of role_slots so
+        # both the catalogue wording and existing callers are satisfied.
+        "dev_roles": roles,
         "role_count": len(roles),
     }
     if level_name is None and level is not None:
@@ -1090,6 +1108,9 @@ def _decode_ext_inode(
             0x2: "character_device", 0x6: "fifo", 0xE: "socket",
         }.get(file_type, "unknown"),
         "size": size,
+        # ext4 i_size_high (i_dir_acl for directories); folded into ``size``
+        # only for regular files, but preserved here as raw evidence.
+        "i_size_high": size_high,
         "uid": _u16(raw, 2),
         "gid": _u16(raw, 24),
         "links_count": links,
@@ -1617,57 +1638,115 @@ def parse_usn_journal(
     offset: int = 0,
     max_records: int = MAX_USN_RECORDS,
 ) -> dict[str, Any]:
-    """Read USN_RECORD v2/v4 entries from a captured journal data stream."""
+    """Read USN_RECORD v2/v3/v4 entries from a captured journal data stream.
+
+    The three versions do not share field offsets: v2 uses 64-bit file
+    references, v3/v4 use 128-bit ones, and v4 carries byte-range extents
+    instead of a name. Version-specific layouts are applied here so a v3 or
+    v4 record is never decoded with v2 offsets (which would fabricate data).
+    """
     data = _bytes(data)
     offset = _offset(offset, "offset")
     max_records = _limit(max_records, "max_records", 1, 16384)
     report = _result("ntfs_usn", offset=offset, records=[], scanned_bytes=0)
     window = _chunk(data, offset, min(len(data) - offset, MAX_SCAN_BYTES)) or b""
     cursor = 0
-    while cursor + 64 <= len(window) and len(report["records"]) < max_records:
+    while cursor + 8 <= len(window) and len(report["records"]) < max_records:
         length = _u32(window, cursor)
         major = _u16(window, cursor + 4)
-        if length is None or length < 64 or length > len(window) - cursor or cursor + length > len(window):
+        if length is None or length < 64 or length > len(window) - cursor:
             cursor += 8
             continue
-        if major not in (2, 3, 4):
+        if major == 2:
+            # 64-bit references: name length/offset at 0x38/0x3A.
+            usn_at, time_at, reason_at, source_at, attrs_at = 24, 32, 40, 44, 52
+            name_len_at, name_off_at, name_min = 56, 58, 64
+            reference_width = 8
+        elif major == 3:
+            # 128-bit references: name length/offset at 0x48/0x4A.
+            usn_at, time_at, reason_at, source_at, attrs_at = 40, 48, 56, 60, 68
+            name_len_at, name_off_at, name_min = 72, 74, 76
+            reference_width = 16
+        elif major == 4:
+            # Range-tracking records carry extents, not a name or timestamp.
+            usn_at, reason_at, source_at = 40, 56, 60
+            time_at = attrs_at = None
+            name_len_at = name_off_at = None
+            reference_width = 16
+        else:
             cursor += 8
             continue
-        name_length = _u16(window, cursor + 56)
-        name_offset = _u16(window, cursor + 58)
-        if name_length is None or name_offset is None:
-            cursor += 8
-            continue
+        if name_len_at is None:
+            name_length = name_offset = 0
+        else:
+            name_length = _u16(window, cursor + name_len_at)
+            name_offset = _u16(window, cursor + name_off_at)
+            if (
+                name_length is None or name_offset is None
+                or name_offset < name_min or name_offset + name_length > length
+            ):
+                cursor += 8
+                continue
+        reason = _u32(window, cursor + reason_at) or 0
+        source = _u32(window, cursor + source_at) or 0
+        file_attributes = (_u32(window, cursor + attrs_at) or 0) if attrs_at is not None else 0
+        entry: dict[str, Any] = {
+            "offset": offset + cursor,
+            "record_length": length,
+            "version": f"{major}.{_u16(window, cursor + 6)}",
+            "file_reference": _u64(window, cursor + 8),
+            "parent_reference": _u64(window, cursor + 8 + reference_width),
+            "usn": _u64(window, cursor + usn_at),
+            "timestamp": (
+                _filetime(_u64(window, cursor + time_at))
+                if time_at is not None else None
+            ),
+            "reason_codes": _flags(reason, _NTFS_USN_REASONS),
+            "reason_raw": f"0x{reason:08x}",
+            "source_info": source,
+            "file_attributes": _flags(file_attributes, _NTFS_FILE_ATTRS),
+            "name": (
+                _utf16(window[cursor + name_offset : cursor + name_offset + name_length])
+                if name_len_at is not None else ""
+            ),
+        }
+        if reference_width == 16:
+            entry["file_reference_hex"] = _hex(_chunk(window, cursor + 8, 16))
+            entry["parent_reference_hex"] = _hex(_chunk(window, cursor + 24, 16))
         if major == 4:
-            name_length = _u16(window, cursor + 72)
-            name_offset = _u16(window, cursor + 74)
-        if name_length is None or name_offset is None or name_offset + name_length > length:
-            cursor += 8
-            continue
-        reason = _u32(window, cursor + 40) or 0
-        source = _u32(window, cursor + 44) or 0
-        file_attributes = _u32(window, cursor + 52) or 0
-        name_at = cursor + (name_offset or 0)
-        report["records"].append(
-            {
-                "offset": offset + cursor,
-                "record_length": length,
-                "version": f"{major}.{_u16(window, cursor + 6)}",
-                "file_reference": _u64(window, cursor + 8),
-                "parent_reference": _u64(window, cursor + 16),
-                "usn": _u64(window, cursor + 24),
-                "timestamp": _filetime(_u64(window, cursor + 32)),
-                "reason_codes": _flags(reason, _NTFS_USN_REASONS),
-                "reason_raw": f"0x{reason:08x}",
-                "source_info": source,
-                "file_attributes": _flags(file_attributes, _NTFS_FILE_ATTRS),
-                "name": _utf16(window[name_at : name_at + (name_length or 0)]),
-            }
-        )
+            remaining = _u32(window, cursor + 64)
+            count = _u16(window, cursor + 68)
+            extent_size = _u16(window, cursor + 70)
+            extents: list[dict[str, int | None]] = []
+            step = extent_size or 16
+            if step < 16:
+                _warn(report, f"USN v4 record declares implausible extent size {extent_size}")
+            else:
+                for index in range(min(count or 0, 4096)):
+                    at = cursor + 72 + index * step
+                    if at + 16 > cursor + length:
+                        _warn(report, f"USN v4 extent {index} lies outside the record")
+                        break
+                    extents.append(
+                        {
+                            "offset": _u64(window, at),
+                            "length": _u64(window, at + 8),
+                        }
+                    )
+            entry.update(
+                {
+                    "remaining_extents": remaining,
+                    "number_of_extents": count,
+                    "extent_size": extent_size,
+                    "extents": extents,
+                    "partial": True,
+                }
+            )
+        report["records"].append(entry)
         cursor += length
     report["scanned_bytes"] = cursor
     if not report["records"]:
-        _warn(report, "no plausible USN_RECORD v2/v4 entry was found in the supplied bytes")
+        _warn(report, "no plausible USN_RECORD v2/v3/v4 entry was found in the supplied bytes")
     if len(report["records"]) == max_records:
         _warn(report, f"USN record limit ({max_records}) reached; more records may exist")
     return _finish(report)
@@ -1709,16 +1788,21 @@ def parse_ntfs_logfile(
                 ),
                 "file_size": _u64(area, 0x18),
                 "revision": _u32(area, 0x28),
+                "record_header_length": _u16(area, 0x24),
+                "page_data_offset": _u16(area, 0x26),
             }
             report["restart_pages"].append(entry)
             if entry["log_page_size"] and 512 <= entry["log_page_size"] <= 65536:
                 page_size = entry["log_page_size"]
-            record_header_length = _u16(area, 0x24)
-            page_data_offset = _u16(area, 0x26)
-            if page_data_offset and page_data_offset < page_size:
+            record_header_length = entry["record_header_length"]
+            page_data_offset = entry["page_data_offset"]
+            if page_data_offset and 0x20 <= page_data_offset < page_size:
                 data_offset = page_data_offset
-            if record_header_length:
-                data_offset = max(data_offset, 0)
+            if record_header_length and not 0x30 <= record_header_length <= page_size // 2:
+                _warn(
+                    report,
+                    f"NTFS $LogFile declares implausible record header length {record_header_length}",
+                )
         elif signature == b"RCRD":
             next_offset = _u16(page, 0x18)
             entry = {
@@ -2062,6 +2146,7 @@ def parse_fat(
         orphan_chains=[],
         free_clusters=[],
         bad_clusters=[],
+        fat_area=None,
     )
     boot = _chunk(data, offset, 512)
     if boot is None:
@@ -2105,6 +2190,15 @@ def parse_fat(
     if fat_area is None:
         _warn(report, "FAT table area is outside the supplied bytes")
         return _finish(report)
+    # Documented in docs/W3_02A.md: the FAT table itself is read as ``fat_area``.
+    # A bounded summary keeps the report JSON-friendly without copying the
+    # whole table a second time.
+    report["fat_area"] = {
+        "offset": offset + reserved * bytes_per_sector,
+        "sectors": fat_size,
+        "length_bytes": len(fat_area),
+        "sha256": hashlib.sha256(fat_area).hexdigest(),
+    }
     data_start = reserved + fat_count * fat_size + root_dir_sectors
     cluster_size = sectors_per_cluster * bytes_per_sector
     root_at = offset + (reserved + fat_count * fat_size) * bytes_per_sector
