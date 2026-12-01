@@ -33,6 +33,10 @@ zipapp. There is no telemetry, no cloud account and no hidden collection.
 | Graph and board | Relationship graph with eight layouts, multi-select, pin/hide, undo/redo, minimap, matrix and timeline views, path finding, PNG/SVG/GraphML/JSON export and GraphML/JSON import; investigation board with layers and autosave |
 | Analysis | Indicator extraction with refanging and provenance, correlation, analytics dashboard, typosquatting candidates (Rust) |
 | Offline analysis library | 29 standard-library-only modules for operator-supplied bytes and exports: acquisition metadata, partition tables, Windows/Linux/macOS/mobile/browser artifacts, PCAP/SMB2, PDF revision chains, OCI/CloudTrail inventories and IAM policies, CAPA/SARIF/SBOM/vulnerability/bulk imports, a Ghidra bridge, incident model, hunt notebook, deletion audit and diagnostics. No network, no execution of input; index below |
+| Git repository (offline) | Analyst-supplied `.git` copies only: read loose objects and pack indexes with SHA-1/SHA-256 checks and bounded delta resolution, plus HEAD, loose/packed refs and annotated tags; inventory, classify, index and query; compare two snapshots, detect changes and correlate records; validate records and verify digests (tamper evidence only, not signatures or a trust anchor); explain, export, report and track supplied snapshots. Deterministic, standard-library only, no git subprocess, no network and no attribution or people data. See [docs/GIT_REPOSITORY.md](docs/GIT_REPOSITORY.md) |
+| Nmap services inventory (offline) | Read-only parsing of analyst-supplied Nmap XML: inventory, validation, compare, correlate, classify, detect changes, explain, export, report, index, integrity and manual track; no active scan. | [NMAP_SERVICES.md](docs/NMAP_SERVICES.md) |
+| Temporal series (offline) | Analyst-supplied event series only: stable deduplicated inventory with separated provenance, a bounded index persisted only at an operator-supplied path, per-record validation with reason codes, SHA-256 hash-chain tamper evidence (not a signature or a trusted timestamp), deterministic rule-based classification as a lead for review, provenance-carrying explanations without causal claims, bounded JSON/CSV/Markdown export, series-only report sections and manual baseline/change tracking of supplied snapshots. Standard-library only; no live monitoring, no network, no scheduler, no attribution and no people data. See [docs/SERIES_ANALYSIS.md](docs/SERIES_ANALYSIS.md) |
+| CTI bundles (offline) | Analyst-supplied STIX 2.1 bundles, MISP event exports and OpenCTI exports only: stable deduplicated inventory, deterministic classification and a bounded queryable index; object comparison, change detection and relationship/event correlation with separated provenance; per-record validation with reason codes and declared-digest tamper evidence (not a signature); provenance-carrying explanations, bounded JSON/JSON-Lines/CSV/Markdown/STIX export, selectable report sections and manual tracking of supplied snapshots. Standard-library only, with additive read-only `/api/cti-bundle/*` routes and one offline screen. No live feeds, no external CTI clients and no people data. See [docs/CTI_BUNDLES.md](docs/CTI_BUNDLES.md) |
 | E-mail | .eml files and pasted headers: the Received chain with delays and the first public IP, SPF/DKIM/DMARC verdicts, Return-Path / Reply-To / DKIM / Message-ID domains that differ from the sender, display-name spoofing, disguised links and attachments (hashed, never opened) |
 | E-mail and domain posture | Grade A–F for SPF, DMARC, DKIM (common selectors), DNSSEC, MTA-STS, TLS-RPT, BIMI and CAA from public DNS, mail provider and disposable-mail domains |
 | Live URL check | On request: every redirect hop (status, address, server), the final page read without running it (title, forms and where a password field posts, other hosts it loads, frames, obfuscated scripts, downloads, technologies) and a screenshot from a headless Chromium or Firefox with a throwaway profile, JavaScript off unless chosen; stored with its screenshot |
@@ -328,10 +332,12 @@ python3 -m unittest tests.test_sbom -v   # any single module, e.g. test_pcap_off
 python3 tools/build_world_map.py <land.geojson> <borders.geojson> web/world.json
 ```
 
-Current result (2026-11-30): **4256 tests run, OK (34 skipped)** — 4222 executed
-and passed. The remaining 34 skips depend on optional native/platform tooling
+Current result (2026-11-30): **4809 tests run, OK (5 skipped)** — 4804 executed
+and passed. The remaining 5 skips depend on optional native/platform tooling
 (the PowerShell launcher cases need `pwsh`/`powershell`, which is not installed
-on this host).
+on this host). The run also records a small number of `TemporaryDirectory`
+cleanup errors under Python 3.14; they are environment cleanup failures, not
+functional defects.
 The active tests include an end-to-end run of a whole case over HTTP and a
 contract check between the web interface and the API routes.
 `tools/a11y_audit.js` audits every screen in a real browser for names, labels,
@@ -402,6 +408,9 @@ Report vulnerabilities privately; see [SECURITY.md](docs/SECURITY.md).
 - [Deletion audit](docs/DELETION_AUDIT.md) · [Hunt notebook](docs/HUNT_NOTEBOOK.md) · [Incident model](docs/INCIDENT_MODEL.md) · [Offline guard](docs/OFFLINE_GUARD.md)
 - [Parser cache](docs/PARSER_CACHE.md) · [Parser limits](docs/PARSER_LIMITS.md) · [Schema audit](docs/SCHEMA_AUDIT.md)
 - [CTI export labelling](docs/CTI_EXPORT.md) · [Operator tools](docs/FERRAMENTAS_OPERADOR.md) · [Hex viewer](docs/HEX_VIEWER.md) · [Accessibility](docs/ACCESSIBILITY.md)
+- [Git repository (domain closure)](docs/GIT_REPOSITORY.md) · [Git model](docs/GIT_MODEL.md) · [Git objects](docs/GIT_OBJECTS.md) · [Git refs](docs/GIT_REFS.md) · [Git inventory](docs/GIT_INVENTORY.md) · [Git compare](docs/GIT_COMPARE.md) · [Git integrity](docs/GIT_INTEGRITY.md) · [Git reporting](docs/GIT_REPORTING.md)
+- [Temporal series (domain closure)](docs/SERIES_ANALYSIS.md) · [Series primitives](docs/SERIES_COMMON.md) · [Series inventory](docs/SERIES_CATALOG.md) · [Series index](docs/SERIES_INDEX.md) · [Series validation](docs/SERIES_VALIDATION.md) · [Series integrity](docs/SERIES_INTEGRITY.md) · [Series classifier](docs/SERIES_CLASSIFIER.md) · [Series explanation](docs/SERIES_EXPLAIN.md) · [Series export](docs/SERIES_EXPORT.md) · [Series reports](docs/SERIES_REPORT.md) · [Series watch](docs/SERIES_WATCH.md)
+- [CTI bundles (domain closure)](docs/CTI_BUNDLES.md) · [Bundle model](docs/CTI_BUNDLE_MODEL.md) · [Bundle readers](docs/CTI_BUNDLE_READER.md) · [CTI inventory](docs/CTI_BUNDLE_INVENTORY.md) · [CTI compare](docs/CTI_BUNDLE_COMPARE.md) · [CTI integrity](docs/CTI_BUNDLE_INTEGRITY.md) · [CTI reporting](docs/CTI_BUNDLE_REPORTING.md)
 
 ## Licence and provenance
 

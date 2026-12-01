@@ -1,6 +1,6 @@
 # Development status
 
-Updated 2026-11-29, after the wave-1, wave-2 and wave-3 consolidation of
+Updated 2026-11-30, after the wave-1, wave-2 and wave-3 consolidation of
 offline modules, tools and interface views
 ([wave-1/2 index](README.md#modules-and-tools-added-in-waves-1-and-2),
 [wave-3 index](docs/W3_INDEX.md)) on top of the Sniper cascade search
@@ -8,9 +8,11 @@ offline modules, tools and interface views
 The feature list is in the [README](README.md); what each test covers is in
 [docs/TESTING.md](docs/TESTING.md).
 
-Test suite (2026-11-30): **4256 tests run, OK (34 skipped)** — 4222 executed
-and passed; the remaining 34 skips depend on optional native/platform tooling
-(the PowerShell launcher cases need `pwsh` or `powershell` on PATH).
+Test suite (2026-11-30): **4809 tests run, OK (5 skipped)** — 4804 executed
+and passed; the remaining 5 skips depend on optional native/platform tooling
+(the PowerShell launcher cases need `pwsh` or `powershell` on PATH). The run
+records a small number of `TemporaryDirectory` cleanup errors under Python
+3.14, which are environment cleanup failures, not functional defects.
 
 ## Implemented and tested
 

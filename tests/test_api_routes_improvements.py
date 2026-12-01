@@ -60,10 +60,11 @@ class ApiRoutesImprovementTests(unittest.TestCase):
             parsed = raw
         return status, parsed, response_headers
 
-    def test_route_catalogue_stays_at_297_routes(self):
+    def test_route_catalogue_stays_at_336_routes(self):
         routes = api.ROUTES
-        # 190 rotas anteriores + 107 rotas canônicas W3 (W4_WIRE_07 §3).
-        self.assertEqual(len(routes), 297)
+        # 190 rotas anteriores + 107 rotas canônicas W3 (W4_WIRE_07 §3)
+        # + 9 rotas Git (ETAPA 002) + 9 rotas de séries (ETAPA 003) + 9 rotas CTI (ETAPA 004) + 12 rotas Nmap (ETAPA 005).
+        self.assertEqual(len(routes), 336)
         signatures = [(method, pattern.pattern) for method, pattern, _, _ in routes]
         self.assertEqual(len(signatures), len(set(signatures)))
         w3 = [route for route in routes if route[1].pattern.startswith("^/api/w3/")]

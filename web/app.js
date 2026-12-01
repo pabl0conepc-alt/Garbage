@@ -68,6 +68,7 @@ G.NAV = [
       { view: "evidence", label: "Gerenciador de evidências", tab: "Evidências", icon: "evidence", module: "evidence" },
       { view: "sources", label: "Gerenciador de fontes", tab: "Fontes", icon: "sources", module: "source-manager" },
       { view: "files", label: "Análise de arquivos", tab: "Arquivos", icon: "files", module: "file-intelligence" },
+      { view: "git", label: "Git e histórico", tab: "Git", icon: "files", module: "file-intelligence" },
     ],
   },
   {
@@ -90,6 +91,7 @@ G.NAV = [
     items: [
       { view: "board", label: "Quadro de investigação", tab: "Quadro", icon: "board", module: "investigation-board" },
       { view: "analytics", label: "Painel analítico", tab: "Painel", icon: "chart", module: "analytics" },
+      { view: "series", label: "Séries temporais", tab: "Séries", icon: "chart", module: "analytics" },
       { view: "resolution", label: "Resolução de entidades", tab: "Resolução", icon: "merge", module: "entity-resolution" },
       { view: "geoint", label: "Mapa GEOINT", tab: "GEOINT", icon: "globe", module: "geoint" },
     ],
@@ -102,6 +104,8 @@ G.NAV = [
       { view: "attack", label: "MITRE ATT&CK", tab: "MITRE ATT&CK", icon: "matrix", module: "attack-matrix" },
       { view: "actors", label: "Atores de ameaça", tab: "Atores", icon: "radar", module: "attack-matrix" },
       { view: "feeds", label: "Feeds CTI", tab: "Feeds CTI", icon: "feed", module: "taxii-feeds" },
+      { view: "ctiBundle", label: "Pacotes CTI", tab: "Pacotes CTI", icon: "feed", module: "cti-export" },
+      { view: "nmap", label: "Nmap offline", tab: "Nmap", icon: "feed", module: "file-intelligence" },
       { view: "kev", label: "CISA KEV", tab: "CISA KEV", icon: "kev", module: "cisa-kev" },
     ],
   },

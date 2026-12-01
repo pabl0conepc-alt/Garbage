@@ -140,6 +140,7 @@ TEST_METHODS = {
     "G-1179": ("test_invalidate_only_removes_the_exact_variant",),
     "G-1180": (
         "test_execution_is_never_available",
+        "test_execution_requires_explicit_approval",
         "test_errors_and_network_are_never_reached",
         "test_arguments_are_validated",
     ),
