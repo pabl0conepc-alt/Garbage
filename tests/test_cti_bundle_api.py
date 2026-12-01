@@ -236,8 +236,10 @@ class CtiBundleApiTests(unittest.TestCase):
                         any(r[0] == other and r[1].pattern == pattern.pattern
                             for r in api.ROUTES)
                     )
-        # 190 pre-existing + 107 W3 + 9 Git + 9 series + these 9 = 324.
-        self.assertEqual(len(api.ROUTES), 324)
+        # The CTI surface is exactly these 9 routes; the global total grows
+        # with other domains, so it is not pinned here.
+        cti = [route for route in api.ROUTES if route[1].pattern.startswith("^/api/cti-bundle/")]
+        self.assertEqual(len(cti), 9)
 
     def test_static_asset_and_schema_version_are_registered(self):
         self.assertIn("views-cti-bundle.js", api._STATIC_FILES)

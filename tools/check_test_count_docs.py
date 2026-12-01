@@ -5,11 +5,8 @@ Usage: python3 tools/check_test_count_docs.py [--expected N] [--skipped N] [path
 By default the guard checks the three documents that claim a *current* suite
 result -- ``README.md`` (Testing section), ``DEVELOPMENT_STATUS.md`` and
 ``docs/TESTING.md`` (Current result) -- against the count measured on
-2026-11-29 and confirmed by reviewer 4 in ``docs/W12_REVIEW_04.md``: **3723
-tests run, OK (34 skipped)**, i.e. 3689 executed and passed. The run also
-reported ``TemporaryDirectory`` cleanup errors under Python 3.14, which are
-environment cleanup failures rather than functional defects. Dated snapshots
-such as ``docs/AUDITORIA_PLATAFORMA.md`` and ``docs/ROADMAP.md`` record
+2026-11-30: **5137 tests run, OK (34 skipped)**, i.e. 5103 executed and
+passed. Dated snapshots such as ``docs/AUDITORIA_PLATAFORMA.md`` and ``docs/ROADMAP.md`` record
 historical baselines and are intentionally out of scope.
 
 Pass ``--expected N`` (and optionally ``--skipped N``) after re-measuring the
@@ -38,10 +35,11 @@ DEFAULT_PATHS = (
 )
 
 # Measured with `python3 -m unittest discover -s tests` on 2026-11-30 after
-# integrating orchestration/tudo with main: Ran 4256 tests, OK (skipped=34);
-# 4256 - 34 = 4222 tests executed and passed. The skips depend on
-# optional native/platform tooling (the PowerShell launcher needs pwsh).
-MEASURED_RUN = 4256
+# adding the offline Git, series, CTI bundle and Nmap domains: Ran 5137
+# tests, OK (skipped=34); 5103 executed and passed. The skips
+# depend on optional native/platform tooling (the PowerShell launcher
+# needs pwsh).
+MEASURED_RUN = 5137
 MEASURED_SKIPPED = 34
 
 # Matches "**3723 tests run, OK (34 skipped)**" and
