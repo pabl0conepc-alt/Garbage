@@ -29,20 +29,37 @@
     { key: "track", label: "Rastreio", pair: true },
   ]);
   const FORMATS = Object.freeze(["json", "jsonl", "csv", "markdown", "html"]);
+  // Binary domains travel as base64 in a 6 MiB body: about 4.4 MiB of image.
+  const MAX_BINARY_BYTES = 4 * 1024 * 1024 + 400 * 1024;
+
+  function readBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
+      reader.onerror = () => reject(reader.error || new Error("leitura do arquivo falhou"));
+      reader.readAsDataURL(file);
+    });
+  }
 
   function render(config, root) {
     const ROUTES = config.routes;
     let active = OPS[0];
-    const current = el("textarea", {
-      class: "input", rows: 12, spellcheck: "false",
-      placeholder: config.placeholder,
-      "aria-label": config.inputLabel,
-    });
-    const previous = el("textarea", {
-      class: "input", rows: 8, spellcheck: "false",
-      placeholder: "Export anterior (comparação, mudanças e rastreio)",
-      "aria-label": config.inputLabel + " (anterior)",
-    });
+    const binary = Boolean(config.binary);
+    const current = binary
+      ? el("input", { class: "input", type: "file", "aria-label": config.inputLabel })
+      : el("textarea", {
+        class: "input", rows: 12, spellcheck: "false",
+        placeholder: config.placeholder,
+        "aria-label": config.inputLabel,
+      });
+    const previous = binary
+      ? el("input", { class: "input", type: "file", "aria-label": config.inputLabel + " (anterior)" })
+      : el("textarea", {
+        class: "input", rows: 8, spellcheck: "false",
+        placeholder: "Export anterior (comparação, mudanças e rastreio)",
+        "aria-label": config.inputLabel + " (anterior)",
+      });
+    const filled = (input) => (binary ? Boolean(input.files && input.files.length) : Boolean(input.value.trim()));
     const format = el("select", { class: "input", "aria-label": "Formato de exportação" },
       ...FORMATS.map((value) => el("option", { value }, value)));
     const digest = el("input", {
@@ -53,7 +70,7 @@
     const output = el("pre", { class: "output" });
     const status = el("div");
     const tabHost = el("div");
-    const previousRow = el("label", {}, "Export anterior", previous);
+    const previousRow = el("label", {}, binary ? "Imagem anterior" : "Export anterior", previous);
     const formatRow = el("label", {}, "Formato", format);
     const digestRow = el("label", {}, "Digest declarado (opcional)", digest);
 
@@ -77,15 +94,26 @@
       event.preventDefault();
       status.replaceChildren();
       output.textContent = "";
-      if (!current.value.trim() || (active.pair && !previous.value.trim())) {
+      if (!filled(current) || (active.pair && !filled(previous))) {
         status.replaceChildren(inlineError(active.pair
-          ? "Cole os dois exports: o anterior e o atual."
+          ? (binary ? "Escolha as duas imagens: a anterior e a atual." : "Cole os dois exports: o anterior e o atual.")
           : config.missingMessage));
         return;
       }
-      const payload = active.pair
-        ? { left: previous.value, right: current.value }
-        : { export: current.value };
+      let payload;
+      if (binary) {
+        const files = active.pair ? [previous.files[0], current.files[0]] : [current.files[0]];
+        if (files.some((file) => file.size > MAX_BINARY_BYTES)) {
+          status.replaceChildren(inlineError("Imagem acima de 4,4 MiB: use a biblioteca Python localmente."));
+          return;
+        }
+        const encoded = await Promise.all(files.map(readBase64));
+        payload = active.pair ? { left_b64: encoded[0], right_b64: encoded[1] } : { image_b64: encoded[0] };
+      } else {
+        payload = active.pair
+          ? { left: previous.value, right: current.value }
+          : { export: current.value };
+      }
       if (active.key === "exported") payload.format = format.value;
       if (active.key === "integrity" && digest.value.trim()) {
         const text = digest.value.trim();
@@ -111,7 +139,7 @@
     }
 
     const form = el("form", { onSubmit: submit },
-      el("label", {}, "Export atual", current),
+      el("label", {}, binary ? "Imagem atual" : "Export atual", current),
       previousRow,
       formatRow,
       digestRow,

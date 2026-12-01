@@ -28,7 +28,7 @@ Measured on **2026-11-30** (consolidated suite) with:
 python3 -m unittest discover -s tests -v
 ```
 
-- **5194 tests run: OK (34 skipped)** — 5160 executed and passed; the remaining
+- **5209 tests run: OK (34 skipped)** — 5175 executed and passed; the remaining
   skips depend on optional native/platform tooling (including the PowerShell
   launcher cases; `pwsh`/`powershell` is not installed on this host). A full run takes a few minutes on this host. The added tests cover
   the offline modules and the new tools and UI views listed in the

@@ -265,6 +265,8 @@ _STATIC_FILES = {
     "views-endpoint.js": "text/javascript; charset=utf-8",
     # Backlog stage 007: database schema and grants audit over /api/db-audit/*.
     "views-db-audit.js": "text/javascript; charset=utf-8",
+    # Backlog stage 008: firmware partitions and strings over /api/firmware/*.
+    "views-firmware.js": "text/javascript; charset=utf-8",
     "board.js": "text/javascript; charset=utf-8",
     "graph.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
@@ -4748,7 +4750,16 @@ class RequestHandler(BaseHTTPRequestHandler):
             "correlate": "correlate_db", "explain": "explain_db", "index": "index_db",
             "export": "export_db", "report": "report_db", "integrity": "verify_db_integrity",
             "compare": "compare_db", "detect-changes": "detect_db_changes", "track": "track_db"}),
+        "firmware": ("firmware_offline", "FirmwareError", "MAX_SIGNATURES", {
+            "inventory": "inventory_firmware", "validate": "validate_firmware",
+            "classify": "classify_firmware", "correlate": "correlate_firmware",
+            "explain": "explain_firmware", "index": "index_firmware", "export": "export_firmware",
+            "report": "report_firmware", "integrity": "verify_firmware_integrity",
+            "compare": "compare_firmware", "detect-changes": "detect_firmware_changes",
+            "track": "track_firmware"}),
     }
+    # Domains whose input is a binary image, sent as base64 in *_b64 fields.
+    _OFFLINE_BINARY = frozenset({"firmware"})
 
     @classmethod
     def _offline_call(cls, domain: str, payload: object, verb: str) -> object:
@@ -4758,16 +4769,24 @@ class RequestHandler(BaseHTTPRequestHandler):
         mod = importlib.import_module(f".{module_name}", __package__)
         error = getattr(mod, error_name)
         pair = verb in ("compare", "detect-changes", "track")
-        names = ("left", "right") if pair else ("export",)
+        binary = domain in cls._OFFLINE_BINARY
+        names = ("left", "right") if pair else ("image",) if binary else ("export",)
+        if binary:
+            names = tuple(name + "_b64" for name in names)
         extra = {"export": {"format"}, "report": {"sections"}, "integrity": {"declared_digest"}}.get(verb, set())
         if not isinstance(payload, dict):
             raise ValidationError(f"{domain} payload must be an object")
         _reject_unknown_fields(payload, set(names) | extra, f"{domain} fields")
-        sources = []
+        sources: list[object] = []
         for name in names:
             value = payload.get(name)
             if not isinstance(value, str) or not value.strip():
-                raise ValidationError(f"{name} must be the export text")
+                raise ValidationError(f"{name} must be {'base64 image bytes' if binary else 'the export text'}")
+            if binary:
+                try:
+                    value = base64.b64decode(value, validate=True)
+                except (ValueError, binascii.Error) as exc:
+                    raise ValidationError(f"{name} is not valid base64") from exc
             sources.append(value)
         function = getattr(mod, verbs[verb])
         try:
@@ -4872,6 +4891,42 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def api_db_audit_track(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
         self._offline_route("db-audit", payload, "track")
+
+    def api_firmware_inventory(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "inventory")
+
+    def api_firmware_validate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "validate")
+
+    def api_firmware_classify(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "classify")
+
+    def api_firmware_correlate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "correlate")
+
+    def api_firmware_explain(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "explain")
+
+    def api_firmware_export(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "export")
+
+    def api_firmware_report(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "report")
+
+    def api_firmware_index(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "index")
+
+    def api_firmware_integrity(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "integrity")
+
+    def api_firmware_compare(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "compare")
+
+    def api_firmware_detect_changes(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "detect-changes")
+
+    def api_firmware_track(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("firmware", payload, "track")
 
     # 107 aliases estáticos; nenhum handler é escolhido por nome do cliente.
     def _w3_route_handler(
@@ -5652,6 +5707,18 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
     ("POST", re.compile(r"^/api/db-audit/compare$"), "api_db_audit_compare", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/db-audit/detect-changes$"), "api_db_audit_detect_changes", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/db-audit/track$"), "api_db_audit_track", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/inventory$"), "api_firmware_inventory", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/validate$"), "api_firmware_validate", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/classify$"), "api_firmware_classify", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/correlate$"), "api_firmware_correlate", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/explain$"), "api_firmware_explain", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/export$"), "api_firmware_export", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/report$"), "api_firmware_report", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/index$"), "api_firmware_index", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/integrity$"), "api_firmware_integrity", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/compare$"), "api_firmware_compare", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/detect-changes$"), "api_firmware_detect_changes", MAX_FILE_BODY_BYTES),
+    ("POST", re.compile(r"^/api/firmware/track$"), "api_firmware_track", MAX_FILE_BODY_BYTES),
     ("GET", re.compile(r"^/api/w3/acquisition/catalog$"), "api_w3_acquisition_catalog", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/preflight$"), "api_w3_acquisition_preflight", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/inspect$"), "api_w3_acquisition_inspect", MAX_BODY_BYTES),

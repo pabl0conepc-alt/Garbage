@@ -10,9 +10,9 @@
   "needs_research"
  ],
  "counts": {
-  "existing": 276,
-  "partial": 307,
-  "planned": 109,
+  "existing": 288,
+  "partial": 298,
+  "planned": 106,
   "needs_research": 40
  },
  "capabilities": {
@@ -2298,123 +2298,123 @@
   },
   "Firmware — acompanhar partições e strings": {
    "category": "Firmware",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "52327-52407"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `README.md`, `docs/**`, `garbage_intel/**`, `web/**` for firmware partition/string tracking; `garbage_intel/monitoring.py:146` and `:262` only run generic asset monitors; plan at `docs/implementation/BACKLOG_CLUSTERS.json:28081` and `.orchestra/input/proposal #51556`",
-   "notes": "No flow follows firmware partitions/strings over time; monitor is for own configured connectors, not files."
+   "evidence": "`garbage_intel/firmware_offline.py` `track_firmware`; `tests/test_firmware_offline.py` `test_compare_detect_track`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status planned. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Firmware — classificar partições e strings": {
    "category": "Firmware",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "51841-51921"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/fs_structures.py:1604` (`classify_android_partitions`, G-0090), `:1620` (`classify_recovery_partitions`, G-0091); `garbage_intel/static_triage.py:406` and `garbage_intel/malware_triage.py:351` (`classify_strings`, G-0805); `garbage_intel/modules/embedded_scan.py:21-54` (`KINDS`); docs `docs/W3_02B.md:33-35`, `docs/W3_17A.md:14`, `docs/W3_17B.md:56`",
-   "notes": "Real classifiers exist but as separate GUID/kind/string heuristics; no classifier that takes firmware partitions and strings together."
+   "evidence": "`garbage_intel/firmware_offline.py` `classify_firmware`, `_role`; `tests/test_firmware_offline.py` `test_classify`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status partial. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Firmware — comparar partições e strings": {
    "category": "Firmware",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "51679-51759"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/macos_inventory.py:391-436` (`compare_firmware_inventories`, G-0226: changed/added/removed/unchanged firmware versions); docs `docs/W3_05B.md:35` and `:74-80`; `garbage_intel/compare.py:1-9` is account/persona comparison, not firmware",
-   "notes": "Only firmware *versions* in exported inventories are compared; no diff of partition layout or extracted strings from two firmware images."
+   "evidence": "`garbage_intel/firmware_offline.py` `compare_firmware`; `tests/test_firmware_offline.py` `test_compare_detect_track`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status partial. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Firmware — correlacionar partições e strings": {
    "category": "Firmware",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "51760-51840"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**` and `docs/**` for correlation of firmware partitions with strings; the only correlator, `garbage_intel/compare.py:1-9`, correlates account/persona signals (out of scope under the security policy)",
-   "notes": "No implementation linking a partition/offset to the strings found inside it."
+   "evidence": "`garbage_intel/firmware_offline.py` `correlate_firmware`; `tests/test_firmware_offline.py` `test_correlate_index_explain`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status planned. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Firmware — detectar alterações partições e strings": {
    "category": "Firmware",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "51922-52002"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/macos_inventory.py:391-436` reports firmware version `changed`/`added`/`removed`; `garbage_intel/monitoring.py:231` (`_signature`) and `:262` (`run_monitor`) detect changes in generic monitored runs",
-   "notes": "Change detection is version-level or generic; no before/after diff of firmware partition tables or string sets."
+   "evidence": "`garbage_intel/firmware_offline.py` `detect_firmware_changes`; `tests/test_firmware_offline.py` `test_compare_detect_track`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status partial. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Firmware — explicar partições e strings": {
    "category": "Firmware",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "52003-52083"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**`, `web/**`, `docs/**` for an explain/narrative entry point over firmware partitions or strings",
-   "notes": "No code produces a human-readable explanation of detected firmware partitions/strings."
+   "evidence": "`garbage_intel/firmware_offline.py` `explain_firmware`; `tests/test_firmware_offline.py` `test_correlate_index_explain`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status planned. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Firmware — exportar partições e strings": {
    "category": "Firmware",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "52084-52164"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/reporting.py:234`, `:390`, `:659`, `:856` (CSV/HTML/Markdown/JSON renderers); `garbage_intel/transforms.py:417` (`run_transforms`); no firmware-specific exporter found in `garbage_intel/**`",
-   "notes": "Generic investigation renderers can serialise a dict, but no dedicated export flow for firmware partition/string inventories (JSON Lines, STIX, SARIF variants)."
+   "evidence": "`garbage_intel/firmware_offline.py` `export_firmware`; `garbage_intel/offline_common.py` `export_table`; `tests/test_firmware_offline.py` `test_export_and_report`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status partial. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Firmware — gerar relatório partições e strings": {
    "category": "Firmware",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "52165-52245"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/reporting.py:1-5` (sanitised interchange renderers), `:172` (`sanitize_report`), `:234`, `:390`, `:659`, `:856`; `garbage_intel/report_sections.py` builds report sections",
-   "notes": "Generic report infrastructure exists; no section/report template dedicated to firmware partitions and strings."
+   "evidence": "`garbage_intel/firmware_offline.py` `report_firmware`; `tests/test_firmware_offline.py` `test_export_and_report`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status partial. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Firmware — indexar partições e strings": {
    "category": "Firmware",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "52246-52326"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/reverse_static.py:3829` (`index_strings`, G-0783 — ASCII/UTF-16 by section and offset; docs `docs/W3_16B.md:31`); `garbage_intel/modules/embedded_scan.py:248` (`python_scan`) and `:276` (`scan_signatures`) return offset-indexed signature hits",
-   "notes": "Indexing exists for executable strings and for signature offsets separately; no unified firmware partition+string index."
+   "evidence": "`garbage_intel/firmware_offline.py` `index_firmware`; `tests/test_firmware_offline.py` `test_correlate_index_explain`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status partial. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Firmware — inventariar partições e strings": {
    "category": "Firmware",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "51517-51597"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/modules/file_intel.py:1327` (`analyze_bytes`), `:1347` (calls `_extract_strings`), `:1604` (calls `scan_signatures`), `:1627-1646` (returns `embedded` signature hits with offsets plus `strings` with offsets/encoding and `file_name`); `_extract_strings` at `:1112`; `garbage_intel/modules/embedded_scan.py:248,276`; docs `docs/FILE_INTEL_IMPROVEMENTS.md:24-42`, `docs/PLANO_OSINT_CSINT.md:58,108`; tests `tests/test_embedded_scan.py:60-64`",
-   "notes": "Closest working implementation: binwalk-like signature scan plus string extraction with offsets. Gaps: signatures are list-only (no carving/extraction), it is generic file analysis rather than firmware-specific partition parsing, and there is no per-field provenance/JSON-Lines flow as the proposals require."
+   "evidence": "`garbage_intel/firmware_offline.py` `inventory_firmware`, `parse_firmware`; `tests/test_firmware_offline.py` `test_partitions_follow_declared_extents`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status partial. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Firmware — validar partições e strings": {
    "category": "Firmware",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "51598-51678"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/partition_tables.py:108` (`parse_mbr`), `:380` (`parse_gpt` — `valid` flag, `issues`, CRC32 and primary/secondary checks), `:571` (`partition_report`); `garbage_intel/acquisition.py:598` (`parse_partition_table`); docs `docs/PARTITION_TABLES.md`",
-   "notes": "Real structural validation of MBR/GPT disk images; no validation of firmware-specific partition structures (UBI/SquashFS headers) or of extracted strings."
+   "evidence": "`garbage_intel/firmware_offline.py` `validate_firmware`; `tests/test_firmware_offline.py` `test_validate_and_integrity_check_embedded_crcs`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status partial. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Firmware — verificar integridade partições e strings": {
    "category": "Firmware",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "52408-52488"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/partition_tables.py:386` (\"validate both CRC32s\"), `:463-467` (declared vs supplied bytes), `:493-499` (primary/secondary field comparison); `garbage_intel/modules/file_intel.py:1633-1639` (SHA-256/SHA-1/MD5/TLSH/ssdeep)",
-   "notes": "GPT/MBR CRC32 and whole-file hashing are real integrity checks; no integrity verification scoped to firmware partitions and their strings."
+   "evidence": "`garbage_intel/firmware_offline.py` `verify_firmware_integrity`; `garbage_intel/offline_common.py` `verify_digests`; `tests/test_firmware_offline.py` `test_trx_crc`; route `POST /api/firmware/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-firmware.js`; `docs/FIRMWARE.md`",
+   "notes": "Stage 008 (2026-12-01): closed over analyst-supplied images (signature scan, declared extents, uImage/TRX CRC32, categorised strings). Previous status partial. Nothing decompressed or executed; filesystems are not unpacked."
   },
   "Gestão de vulnerabilidades — acompanhar achados e exceções": {
    "category": "Gestão de vulnerabilidades",

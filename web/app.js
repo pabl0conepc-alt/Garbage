@@ -71,6 +71,7 @@ G.NAV = [
       { view: "git", label: "Git e histórico", tab: "Git", icon: "files", module: "file-intelligence" },
       { view: "endpoint", label: "Inventário de endpoints", tab: "Endpoints", icon: "files", module: "file-intelligence" },
       { view: "dbAudit", label: "Auditoria de banco", tab: "Banco", icon: "files", module: "file-intelligence" },
+      { view: "firmware", label: "Firmware", tab: "Firmware", icon: "files", module: "file-intelligence" },
     ],
   },
   {
