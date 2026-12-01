@@ -13,6 +13,10 @@ from unittest.mock import patch
 from garbage_intel import series_index as si
 from garbage_intel.series_common import MAX_INDEX_BYTES, Result, ValidationError
 
+# macOS: the temp dir is /var/..., a symlink to /private/var/...; the
+# modules return resolved paths, so create temp dirs under the resolved base.
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
+
 
 def sample_events() -> list[dict[str, object]]:
     return [

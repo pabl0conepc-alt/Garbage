@@ -191,9 +191,24 @@ class GitApiTests(unittest.TestCase):
             self.assertEqual(status, 200, result)
         self.assertEqual(api.list_activities(self.database)["total"], before)
 
+    def _declared_oversize(self, path: str):
+        # Declare the size instead of sending 1 MiB: the server refuses on
+        # Content-Length alone and may close the socket before reading, so a
+        # real oversized body raised BrokenPipeError/ConnectionResetError at
+        # random on CI.
+        connection = http.client.HTTPConnection("127.0.0.1", self.port)
+        connection.putrequest("POST", path)
+        connection.putheader("Origin", f"http://127.0.0.1:{self.port}")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(api.MAX_BODY_BYTES + 16))
+        connection.endheaders()
+        response = connection.getresponse()
+        status, raw = response.status, response.read()
+        connection.close()
+        return status, json.loads(raw)
+
     def test_body_cap_is_the_existing_one(self):
-        payload = {"source": compact_source(), "padding": "x" * (api.MAX_BODY_BYTES + 16)}
-        status, result = self.post("/api/git/inventory", payload)
+        status, result = self._declared_oversize("/api/git/inventory")
         self.assertEqual(status, 413)
         self.assertEqual(result["code"], "PAYLOAD_TOO_LARGE")
 

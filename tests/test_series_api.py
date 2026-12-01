@@ -197,9 +197,24 @@ class SeriesApiTests(unittest.TestCase):
             self.post("/api/series/watch", payload)
         self.assertEqual(sorted(p.name for p in Path(self.temp.name).iterdir()), before)
 
+    def _declared_oversize(self, path: str):
+        # Declare the size instead of sending 1 MiB: the server refuses on
+        # Content-Length alone and may close the socket before reading, so a
+        # real oversized body raised BrokenPipeError/ConnectionResetError at
+        # random on CI.
+        connection = http.client.HTTPConnection("127.0.0.1", self.port)
+        connection.putrequest("POST", path)
+        connection.putheader("Origin", f"http://127.0.0.1:{self.port}")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(api.MAX_BODY_BYTES + 16))
+        connection.endheaders()
+        response = connection.getresponse()
+        status, raw = response.status, response.read()
+        connection.close()
+        return status, json.loads(raw)
+
     def test_body_cap_is_the_existing_one(self):
-        payload = {"source": events(), "padding": "x" * (api.MAX_BODY_BYTES + 16)}
-        status, result = self.post("/api/series/inventory", payload)
+        status, result = self._declared_oversize("/api/series/inventory")
         self.assertEqual(status, 413)
         self.assertEqual(result["code"], "PAYLOAD_TOO_LARGE")
 

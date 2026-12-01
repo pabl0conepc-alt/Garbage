@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -19,6 +20,10 @@ from unittest import mock
 
 from garbage_intel import series_watch as sw
 from garbage_intel.series_watch import SeriesLimitError, ValidationError, WatchResult
+
+# macOS: the temp dir is /var/..., a symlink to /private/var/...; the
+# modules return resolved paths, so create temp dirs under the resolved base.
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
 
 BASE = datetime(2026, 1, 1, tzinfo=timezone.utc)
 

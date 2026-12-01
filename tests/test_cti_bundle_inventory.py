@@ -23,6 +23,10 @@ from pathlib import Path
 
 from garbage_intel import cti_bundle_inventory as ci
 
+# macOS: the temp dir is /var/..., a symlink to /private/var/...; the
+# modules return resolved paths, so create temp dirs under the resolved base.
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
+
 try:  # optional adapter, used by the reader-provenance tests
     from garbage_intel import cti_bundle_reader as reader
 except ImportError:  # pragma: no cover - isolation
