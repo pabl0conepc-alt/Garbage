@@ -10,9 +10,9 @@
   "needs_research"
  ],
  "counts": {
-  "existing": 264,
-  "partial": 311,
-  "planned": 117,
+  "existing": 276,
+  "partial": 307,
+  "planned": 109,
   "needs_research": 40
  },
  "capabilities": {
@@ -258,123 +258,123 @@
   },
   "Auditoria de banco — acompanhar schema e grants": {
    "category": "Auditoria de banco",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "57187-57267"
    ],
    "proposal_count": 81,
-   "evidence": "no match: `garbage_intel/schema_audit.py:763` (`wal_report`) is one-shot; `garbage_intel/monitoring.py` schedules intel queries only (README:32)",
-   "notes": "No continuous schema/grants tracking; no grants model; SQLite-only workspace, no pgAudit/PostgreSQL."
+   "evidence": "`garbage_intel/db_audit_offline.py` `track_db`; `tests/test_db_audit_offline.py` `test_compare_and_detect`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status planned. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "Auditoria de banco — classificar schema e grants": {
    "category": "Auditoria de banco",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "56701-56781"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/schema_audit.py`, `garbage_intel/db.py` for schema/grants classification",
-   "notes": "Tables and indexes are enumerated (`garbage_intel/schema_audit.py:22-126`) but never classified; no grants data."
+   "evidence": "`garbage_intel/db_audit_offline.py` `classify_db`, `credential_like`; `tests/test_db_audit_offline.py` `test_classify_flags_risky_grants_roles_and_columns`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status planned. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "Auditoria de banco — comparar schema e grants": {
    "category": "Auditoria de banco",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "56539-56619"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/schema_audit.py:534-596` (`_snapshot`), `:599-641` (`_differences`), `:717-760` (`check_idempotent_migrations`); `docs/SCHEMA_AUDIT.md:46-76`; `tests/test_schema_audit.py`",
-   "notes": "Compares SQLite schema snapshots (tables/indexes/triggers/columns/migrations/registry counts). No grants, no pgAudit, no cross-database grants comparison. Representative for #10."
+   "evidence": "`garbage_intel/db_audit_offline.py` `compare_db`, `_item_diff`; `tests/test_db_audit_offline.py` `test_compare_and_detect`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status partial. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "Auditoria de banco — correlacionar schema e grants": {
    "category": "Auditoria de banco",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "56620-56700"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/schema_audit.py`, `garbage_intel/db.py` for schema↔grants correlation",
-   "notes": "Grants are not modeled anywhere in the schema-audit code; nothing to correlate."
+   "evidence": "`garbage_intel/db_audit_offline.py` `correlate_db`; `tests/test_db_audit_offline.py` `test_correlate_reaches_credential_columns`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status planned. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "Auditoria de banco — detectar alterações schema e grants": {
    "category": "Auditoria de banco",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "56782-56862"
    ],
    "proposal_count": 81,
-   "evidence": "same code as #8: `garbage_intel/schema_audit.py:599-641,717-760`; `docs/SCHEMA_AUDIT.md:56-61`",
-   "notes": "duplicate-of #8 (\"comparar schema e grants\"): both are the same snapshot-diff behavior (`_differences` reports added/removed/changed objects). Grants alterations not covered."
+   "evidence": "`garbage_intel/db_audit_offline.py` `detect_db_changes`; `tests/test_db_audit_offline.py` `test_compare_and_detect`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status partial. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "Auditoria de banco — explicar schema e grants": {
    "category": "Auditoria de banco",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "56863-56943"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/schema_audit.py`, `garbage_intel/api.py` for an explanation feature",
-   "notes": "Audit returns raw lists of missing/changed objects; no explain/interpretation layer."
+   "evidence": "`garbage_intel/db_audit_offline.py` `explain_db`; `tests/test_db_audit_offline.py` `test_index_explain_export_report`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status planned. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "Auditoria de banco — exportar schema e grants": {
    "category": "Auditoria de banco",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "56944-57024"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/schema_audit.py:589-596,746-760` returns JSON-serializable dicts; no export function or file write; `docs/SCHEMA_AUDIT.md:8-10`",
-   "notes": "Only in-memory snapshots exist; no CSV/JSON-Lines/SQLite/STIX export of schema/grants audits."
+   "evidence": "`garbage_intel/db_audit_offline.py` `export_db`; `garbage_intel/offline_common.py` `export_table`; `tests/test_db_audit_offline.py` `test_index_explain_export_report`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status planned. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "Auditoria de banco — gerar relatório schema e grants": {
    "category": "Auditoria de banco",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "57025-57105"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/reporting.py`, `garbage_intel/report_sections.py`, `garbage_intel/schema_audit.py`",
-   "notes": "No report builder consumes schema-audit results."
+   "evidence": "`garbage_intel/db_audit_offline.py` `report_db`; `tests/test_db_audit_offline.py` `test_index_explain_export_report`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status planned. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "Auditoria de banco — indexar schema e grants": {
    "category": "Auditoria de banco",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "57106-57186"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/schema_audit.py`, `garbage_intel/db.py` (`search_index` FTS5) for schema/grants indexing",
-   "notes": "FTS5 covers case records, not schema/grants audit output."
+   "evidence": "`garbage_intel/db_audit_offline.py` `index_db`; `tests/test_db_audit_offline.py` `test_index_explain_export_report`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status planned. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "Auditoria de banco — inventariar schema e grants": {
    "category": "Auditoria de banco",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "56377-56457"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/schema_audit.py:22-126` (EXPECTED_TABLES/INDEXES), `:131-482` (API_MODELS), `:644-714` (`audit_schema`); `docs/SCHEMA_AUDIT.md:12-35`; `tests/test_schema_audit.py`",
-   "notes": "Inventories SQLite tables, indexes, columns and API-exposed fields; no grants inventory and no PostgreSQL/pgAudit support."
+   "evidence": "`garbage_intel/db_audit_offline.py` `inventory_db`, `parse_db_export`; `tests/test_db_audit_offline.py` `test_postgres_catalog_export`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status partial. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "Auditoria de banco — validar schema e grants": {
    "category": "Auditoria de banco",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "56458-56538"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/schema_audit.py:669-699` (`missing_*`, `api_model_issues`, `consistent`), `:717-760` (idempotency); `docs/SCHEMA_AUDIT.md:25,64-66`",
-   "notes": "Validates structure against curated expectations and API models; no grants validation, not pgAudit; expected names are a manual snapshot (doc limitation at `docs/SCHEMA_AUDIT.md:118-123`)."
+   "evidence": "`garbage_intel/db_audit_offline.py` `validate_db`; `tests/test_db_audit_offline.py` `test_validate`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status partial. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "Auditoria de banco — verificar integridade schema e grants": {
    "category": "Auditoria de banco",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "57268-57348"
    ],
    "proposal_count": 81,
-   "evidence": "no schema/grants integrity verification in `garbage_intel/schema_audit.py`; generic `PRAGMA integrity_check` at `garbage_intel/resilience_checks.py:591,677` and `garbage_intel/local_app_artifacts.py:1276` checks DB pages only",
-   "notes": "No checksum/hash of schema or grants definitions; grants data absent."
+   "evidence": "`garbage_intel/db_audit_offline.py` `verify_db_integrity`; `garbage_intel/offline_common.py` `verify_digests`; `tests/test_db_audit_offline.py` `test_integrity`; route `POST /api/db-audit/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-db-audit.js`; `docs/DB_AUDIT.md`",
+   "notes": "Stage 007 (2026-12-01): closed over analyst-supplied catalog exports (information_schema columns and table_privileges, pg_roles, sqlite_master). Previous status planned. No connection, no column data; column grants, role membership and RLS policies not read yet."
   },
   "CI/CD — acompanhar workflows e pipelines": {
    "category": "CI/CD",
@@ -3263,7 +3263,7 @@
     "22195-22275"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `track_endpoint`; `tests/test_endpoint_offline.py` `test_track`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `track_endpoint`; `tests/test_endpoint_offline.py` `test_track`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — classificar hosts e inventário": {
@@ -3273,7 +3273,7 @@
     "21709-21789"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `classify_endpoint`, `os_family`; `tests/test_endpoint_offline.py` `test_classify`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `classify_endpoint`, `os_family`; `tests/test_endpoint_offline.py` `test_classify`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — comparar hosts e inventário": {
@@ -3283,7 +3283,7 @@
     "21547-21627"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `compare_endpoint`, `_host_diff`; `tests/test_endpoint_offline.py` `test_compare_reports_field_software_and_port_changes`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `compare_endpoint`, `_host_diff`; `tests/test_endpoint_offline.py` `test_compare_reports_field_software_and_port_changes`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — correlacionar hosts e inventário": {
@@ -3293,7 +3293,7 @@
     "21628-21708"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `correlate_endpoint`; `tests/test_endpoint_offline.py` `test_correlate`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `correlate_endpoint`; `tests/test_endpoint_offline.py` `test_correlate`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status planned. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — detectar alterações hosts e inventário": {
@@ -3303,7 +3303,7 @@
     "21790-21870"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `detect_endpoint_changes`; `tests/test_endpoint_offline.py` `test_port_changes`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `detect_endpoint_changes`; `tests/test_endpoint_offline.py` `test_port_changes`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — explicar hosts e inventário": {
@@ -3313,7 +3313,7 @@
     "21871-21951"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `explain_endpoint`; `tests/test_endpoint_offline.py` `test_explain`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `explain_endpoint`; `tests/test_endpoint_offline.py` `test_explain`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status planned. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — exportar hosts e inventário": {
@@ -3323,7 +3323,7 @@
     "21952-22032"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `export_endpoint`; `garbage_intel/offline_common.py` `export_table`; `tests/test_endpoint_offline.py` `test_export_formats`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `export_endpoint`; `garbage_intel/offline_common.py` `export_table`; `tests/test_endpoint_offline.py` `test_export_formats`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — gerar relatório hosts e inventário": {
@@ -3333,7 +3333,7 @@
     "22033-22113"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `report_endpoint`; `tests/test_endpoint_offline.py` `test_report`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `report_endpoint`; `tests/test_endpoint_offline.py` `test_report`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — indexar hosts e inventário": {
@@ -3343,7 +3343,7 @@
     "22114-22194"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `index_endpoint`; `tests/test_endpoint_offline.py` `test_index`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `index_endpoint`; `tests/test_endpoint_offline.py` `test_index`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — inventariar hosts e inventário": {
@@ -3353,7 +3353,7 @@
     "21385-21465"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `inventory_endpoint`, `parse_endpoint_export`; `tests/test_endpoint_offline.py` `test_fleet_hosts_export`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `inventory_endpoint`, `parse_endpoint_export`; `tests/test_endpoint_offline.py` `test_fleet_hosts_export`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — validar hosts e inventário": {
@@ -3363,7 +3363,7 @@
     "21466-21546"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `validate_endpoint`; `tests/test_endpoint_offline.py` `test_validate`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `validate_endpoint`; `tests/test_endpoint_offline.py` `test_validate`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — verificar integridade hosts e inventário": {
@@ -3373,7 +3373,7 @@
     "22276-22356"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/endpoint_offline.py` `verify_endpoint_integrity`; `garbage_intel/offline_common.py` `verify_digests`; `tests/test_endpoint_offline.py` `test_integrity`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "evidence": "`garbage_intel/endpoint_offline.py` `verify_endpoint_integrity`; `garbage_intel/offline_common.py` `verify_digests`; `tests/test_endpoint_offline.py` `test_integrity`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_offline_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
    "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Kubernetes — acompanhar objetos e RBAC": {

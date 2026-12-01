@@ -149,3 +149,33 @@ def export_table(records: Iterable[dict], columns: Sequence[str], fmt: str) -> s
     head = "".join(f"<th>{html.escape(c)}</th>" for c in columns)
     body = "".join("<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in row) + "</tr>" for row in table)
     return f"<table><tr>{head}</tr>{body}</table>"
+
+
+def load_json(source: Any, max_bytes: int, error: type = OfflineError) -> Any:
+    """Decode a JSON export from text, bytes, a dict/list or a ``pathlib.Path``.
+
+    Text is always JSON, never a path: an HTTP caller cannot make the server
+    open a file. Oversize input raises ``TOO_LARGE``, bad or too-deep JSON
+    raises ``JSON_INVALID``; any other type raises ``TypeError``.
+    """
+    from pathlib import Path
+
+    if isinstance(source, Path):
+        with source.open("rb") as handle:
+            source = handle.read(max_bytes + 1)
+    if isinstance(source, (dict, list)):
+        return source
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        data = bytes(source)
+    elif isinstance(source, str):
+        data = source.encode("utf-8")
+    else:
+        raise TypeError("source must be JSON text, bytes, a dict, a list or a pathlib.Path")
+    if len(data) > max_bytes:
+        raise error("TOO_LARGE")
+    try:
+        return json.loads(data.decode("utf-8", "replace").lstrip("﻿"))
+    except RecursionError as exc:
+        raise error("JSON_INVALID: nesting too deep") from exc
+    except ValueError as exc:
+        raise error(f"JSON_INVALID: {exc}") from exc

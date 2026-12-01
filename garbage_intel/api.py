@@ -260,8 +260,11 @@ _STATIC_FILES = {
     # /api/cti-bundle/* routes below.
     "views-cti-bundle.js": "text/javascript; charset=utf-8",
     "views-nmap.js": "text/javascript; charset=utf-8",
-    # Backlog stage 006: endpoint inventory screen over /api/endpoint/*.
+    # Backlog stages 006+: shared screen factory and one screen per domain.
+    "views-offline-domain.js": "text/javascript; charset=utf-8",
     "views-endpoint.js": "text/javascript; charset=utf-8",
+    # Backlog stage 007: database schema and grants audit over /api/db-audit/*.
+    "views-db-audit.js": "text/javascript; charset=utf-8",
     "board.js": "text/javascript; charset=utf-8",
     "graph.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
@@ -4728,95 +4731,147 @@ class RequestHandler(BaseHTTPRequestHandler):
         left, right = self._nmap_source(payload, "left", "right")
         self._nmap_emit(nmap_mod.track_nmap, left, right)
 
-    # Offline endpoint inventory (backlog stage 006). The analyst pastes an
-    # osquery or Fleet export; no endpoint, osquery or Fleet is contacted.
-    @staticmethod
-    def _endpoint_call(payload: object, verb: str, pair: bool = False) -> object:
-        from . import endpoint_offline as ep_mod
+    # Offline backlog domains (stages 006+). The analyst pastes an export
+    # (osquery/Fleet hosts, database catalog, ...); nothing is contacted and
+    # the server never opens a caller-named path. Each domain module exposes
+    # the same twelve verbs; this table maps a route verb to its function.
+    _OFFLINE_DOMAINS = {
+        "endpoint": ("endpoint_offline", "EndpointError", "MAX_HOSTS", {
+            "inventory": "inventory_endpoint", "validate": "validate_endpoint",
+            "classify": "classify_endpoint", "correlate": "correlate_endpoint",
+            "explain": "explain_endpoint", "index": "index_endpoint", "export": "export_endpoint",
+            "report": "report_endpoint", "integrity": "verify_endpoint_integrity",
+            "compare": "compare_endpoint", "detect-changes": "detect_endpoint_changes",
+            "track": "track_endpoint"}),
+        "db-audit": ("db_audit_offline", "DbAuditError", "MAX_ROWS", {
+            "inventory": "inventory_db", "validate": "validate_db", "classify": "classify_db",
+            "correlate": "correlate_db", "explain": "explain_db", "index": "index_db",
+            "export": "export_db", "report": "report_db", "integrity": "verify_db_integrity",
+            "compare": "compare_db", "detect-changes": "detect_db_changes", "track": "track_db"}),
+    }
 
+    @classmethod
+    def _offline_call(cls, domain: str, payload: object, verb: str) -> object:
+        import importlib
+
+        module_name, error_name, limit_name, verbs = cls._OFFLINE_DOMAINS[domain]
+        mod = importlib.import_module(f".{module_name}", __package__)
+        error = getattr(mod, error_name)
+        pair = verb in ("compare", "detect-changes", "track")
         names = ("left", "right") if pair else ("export",)
         extra = {"export": {"format"}, "report": {"sections"}, "integrity": {"declared_digest"}}.get(verb, set())
         if not isinstance(payload, dict):
-            raise ValidationError("endpoint payload must be an object")
-        _reject_unknown_fields(payload, set(names) | extra, "endpoint fields")
+            raise ValidationError(f"{domain} payload must be an object")
+        _reject_unknown_fields(payload, set(names) | extra, f"{domain} fields")
         sources = []
         for name in names:
             value = payload.get(name)
             if not isinstance(value, str) or not value.strip():
-                raise ValidationError(f"{name} must be the export text (JSON or JSON Lines)")
+                raise ValidationError(f"{name} must be the export text")
             sources.append(value)
+        function = getattr(mod, verbs[verb])
         try:
             if pair:
-                return {"compare": ep_mod.compare_endpoint, "detect-changes": ep_mod.detect_endpoint_changes,
-                        "track": ep_mod.track_endpoint}[verb](*sources)
-            source = sources[0]
+                return function(*sources)
             if verb == "export":
                 fmt = payload.get("format", "json")
-                if fmt not in ep_mod.FORMATS:
+                if fmt not in mod.FORMATS:
                     raise ValidationError(f"INVALID_FORMAT: {fmt}")
-                return {"content": ep_mod.export_endpoint(source, fmt)}
+                return {"content": function(sources[0], fmt)}
             if verb == "report":
                 sections = payload.get("sections")
                 if sections is not None and not (
                     isinstance(sections, list) and all(isinstance(item, str) for item in sections)
                 ):
                     raise ValidationError("sections must be a list of names")
-                return ep_mod.report_endpoint(source, sections)
+                return function(sources[0], sections)
             if verb == "integrity":
                 digest = payload.get("declared_digest")
                 if digest is not None and not isinstance(digest, str) and not (
-                    isinstance(digest, list) and len(digest) <= ep_mod.MAX_HOSTS
+                    isinstance(digest, list) and len(digest) <= getattr(mod, limit_name)
                     and all(isinstance(item, str) for item in digest)
                 ):
                     raise ValidationError("declared_digest must be a string or a list of strings")
-                return ep_mod.verify_endpoint_integrity(source, digest)
-            return {
-                "inventory": ep_mod.inventory_endpoint, "validate": ep_mod.validate_endpoint,
-                "classify": ep_mod.classify_endpoint, "correlate": ep_mod.correlate_endpoint,
-                "explain": ep_mod.explain_endpoint, "index": ep_mod.index_endpoint,
-            }[verb](source)
-        except (ep_mod.EndpointError, TypeError) as exc:
+                return function(sources[0], digest)
+            return function(sources[0])
+        except (error, TypeError) as exc:
             raise ValidationError(str(exc)) from exc
 
-    def _endpoint_route(self, payload: object, verb: str, pair: bool = False) -> None:
+    def _offline_route(self, domain: str, payload: object, verb: str) -> None:
         self._module("file-intelligence")
-        self._json(200, _cti_jsonable(self._endpoint_call(payload, verb, pair)))
+        self._json(200, _cti_jsonable(self._offline_call(domain, payload, verb)))
 
     def api_endpoint_inventory(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "inventory")
+        self._offline_route("endpoint", payload, "inventory")
 
     def api_endpoint_validate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "validate")
+        self._offline_route("endpoint", payload, "validate")
 
     def api_endpoint_classify(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "classify")
+        self._offline_route("endpoint", payload, "classify")
 
     def api_endpoint_correlate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "correlate")
+        self._offline_route("endpoint", payload, "correlate")
 
     def api_endpoint_explain(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "explain")
+        self._offline_route("endpoint", payload, "explain")
 
     def api_endpoint_export(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "export")
+        self._offline_route("endpoint", payload, "export")
 
     def api_endpoint_report(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "report")
+        self._offline_route("endpoint", payload, "report")
 
     def api_endpoint_index(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "index")
+        self._offline_route("endpoint", payload, "index")
 
     def api_endpoint_integrity(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "integrity")
+        self._offline_route("endpoint", payload, "integrity")
 
     def api_endpoint_compare(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "compare", pair=True)
+        self._offline_route("endpoint", payload, "compare")
 
     def api_endpoint_detect_changes(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "detect-changes", pair=True)
+        self._offline_route("endpoint", payload, "detect-changes")
 
     def api_endpoint_track(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
-        self._endpoint_route(payload, "track", pair=True)
+        self._offline_route("endpoint", payload, "track")
+
+    def api_db_audit_inventory(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "inventory")
+
+    def api_db_audit_validate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "validate")
+
+    def api_db_audit_classify(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "classify")
+
+    def api_db_audit_correlate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "correlate")
+
+    def api_db_audit_explain(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "explain")
+
+    def api_db_audit_export(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "export")
+
+    def api_db_audit_report(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "report")
+
+    def api_db_audit_index(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "index")
+
+    def api_db_audit_integrity(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "integrity")
+
+    def api_db_audit_compare(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "compare")
+
+    def api_db_audit_detect_changes(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "detect-changes")
+
+    def api_db_audit_track(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._offline_route("db-audit", payload, "track")
 
     # 107 aliases estáticos; nenhum handler é escolhido por nome do cliente.
     def _w3_route_handler(
@@ -5585,6 +5640,18 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
     ("POST", re.compile(r"^/api/endpoint/compare$"), "api_endpoint_compare", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/endpoint/detect-changes$"), "api_endpoint_detect_changes", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/endpoint/track$"), "api_endpoint_track", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/inventory$"), "api_db_audit_inventory", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/validate$"), "api_db_audit_validate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/classify$"), "api_db_audit_classify", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/correlate$"), "api_db_audit_correlate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/explain$"), "api_db_audit_explain", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/export$"), "api_db_audit_export", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/report$"), "api_db_audit_report", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/index$"), "api_db_audit_index", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/integrity$"), "api_db_audit_integrity", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/compare$"), "api_db_audit_compare", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/detect-changes$"), "api_db_audit_detect_changes", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/db-audit/track$"), "api_db_audit_track", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/w3/acquisition/catalog$"), "api_w3_acquisition_catalog", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/preflight$"), "api_w3_acquisition_preflight", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/inspect$"), "api_w3_acquisition_inspect", MAX_BODY_BYTES),
