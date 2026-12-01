@@ -10,9 +10,9 @@
   "needs_research"
  ],
  "counts": {
-  "existing": 252,
-  "partial": 321,
-  "planned": 119,
+  "existing": 264,
+  "partial": 311,
+  "planned": 117,
   "needs_research": 40
  },
  "capabilities": {
@@ -3258,123 +3258,123 @@
   },
   "Inventário endpoint — acompanhar hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "22195-22275"
    ],
    "proposal_count": 81,
-   "evidence": "No osquery/Fleet code anywhere in source. Generic scheduling/diff support: `garbage_intel/monitoring.py:146` `create_monitor`, `:262` `run_monitor`, `:231` `_signature` (diff of previous run); `garbage_intel/data_workbench.py:2641` `DriftMonitor`. Host snapshots: `garbage_intel/macos_inventory.py:1815` `parse_mdm_inventory`.",
-   "notes": "Gap: no tracked timeline of host/inventory states from osquery/Fleet snapshots; monitors track saved connector queries, not host inventory records. Overlaps #10 but is not the same behavior."
+   "evidence": "`garbage_intel/endpoint_offline.py` `track_endpoint`; `tests/test_endpoint_offline.py` `test_track`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — classificar hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "21709-21789"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/macos_inventory.py:2064` `classify_findings`, `:53` `classify_metadata_name`; generic `garbage_intel/cloud_native_audit.py:1448` `detect_host_mounts` (severity classes). No osquery/Fleet classifier.",
-   "notes": "Gap: no host-role/OS/classification from osquery tables; only macOS artifact classification and generic severity labels."
+   "evidence": "`garbage_intel/endpoint_offline.py` `classify_endpoint`, `os_family`; `tests/test_endpoint_offline.py` `test_classify`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — comparar hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "21547-21627"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/macos_inventory.py:391` `compare_firmware_inventories`, `:61` `compare_tcc_snapshots`, `:66` `compare_code_signatures`; `garbage_intel/fs_structures.py:1776` `compare_directory_trees`. No osquery/Fleet comparison.",
-   "notes": "Gap: cannot diff two osquery/Fleet host snapshots or inventory generations."
+   "evidence": "`garbage_intel/endpoint_offline.py` `compare_endpoint`, `_host_diff`; `tests/test_endpoint_offline.py` `test_compare_reports_field_software_and_port_changes`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — correlacionar hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "21628-21708"
    ],
    "proposal_count": 81,
-   "evidence": "No match for host/inventory correlation after searching garbage_intel/**, tests/**, docs/. Only identity-masking that *allows* later suffix correlation (`garbage_intel/macos_inventory.py:1791-1797`, `garbage_intel/data_governance.py:592` `mask_device_identifiers`) and indicator correlation (`garbage_intel/modules/correlation.py`), which is a different domain.",
-   "notes": "No host-to-inventory or host-to-host correlation engine; correlating people is out of scope, but host correlation itself is lawful and simply unimplemented."
+   "evidence": "`garbage_intel/endpoint_offline.py` `correlate_endpoint`; `tests/test_endpoint_offline.py` `test_correlate`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status planned. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — detectar alterações hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "21790-21870"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/macos_inventory.py:51/61/66/71` compare_firmware_inventories / compare_tcc_snapshots / compare_code_signatures / compare_file_sharing; `garbage_intel/data_workbench.py:2614` `schema_diff`, `:2641` `DriftMonitor`; `garbage_intel/monitoring.py:231` `_signature`. No osquery/Fleet change detection.",
-   "notes": "Gap: no before/after diff of osquery/Fleet inventory with field-level provenance and change summary."
+   "evidence": "`garbage_intel/endpoint_offline.py` `detect_endpoint_changes`; `tests/test_endpoint_offline.py` `test_port_changes`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — explicar hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "21871-21951"
    ],
    "proposal_count": 81,
-   "evidence": "No explain/describe function for hosts or inventory after searching garbage_intel/** and tests/**. Nearest are `garbage_intel/data_workbench.py:1105` `explain_query` (SQLite read-only queries) and `garbage_intel/modules/indicator_tools.py:274` `describe_value` (indicators, not hosts).",
-   "notes": "No narrative/provenance explanation of a host or inventory record."
+   "evidence": "`garbage_intel/endpoint_offline.py` `explain_endpoint`; `tests/test_endpoint_offline.py` `test_explain`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status planned. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — exportar hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "21952-22032"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/fs_structures.py:1919` `export_inventory_jsonl` (JSON Lines); `garbage_intel/reporting.py:234/390/659/856` CSV/HTML/Markdown/JSON renderers; `tools/evidence_export.py:263` `export_case_evidence`. No osquery/Fleet exporter.",
-   "notes": "Gap: no direct export from parsed osquery/Fleet snapshots into the 9 backlog formats; generic renderers would need a new adapter."
+   "evidence": "`garbage_intel/endpoint_offline.py` `export_endpoint`; `garbage_intel/offline_common.py` `export_table`; `tests/test_endpoint_offline.py` `test_export_formats`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — gerar relatório hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "22033-22113"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/reporting.py:390` `render_html_report`, `:659` `render_markdown_report`, `:856` `render_json_report`, `:234` `render_csv_report`; `garbage_intel/report_sections.py:129` `custody_summary`; `garbage_intel/macos_inventory.py:2000` `artifact_completeness_profile`. No host-inventory report section.",
-   "notes": "Gap: reporting is case/evidence oriented; no host-inventory report generator with the requested provenance/limits."
+   "evidence": "`garbage_intel/endpoint_offline.py` `report_endpoint`; `tests/test_endpoint_offline.py` `test_report`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — indexar hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "22114-22194"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/workspace.py:1029` `global_search` (FTS5 over cases/records/indicators), `:1598` `search_index_status`; `garbage_intel/data_workbench.py:1565` `build_prefix_index`, `:1171` `DatasetRegistry`. No host-inventory index.",
-   "notes": "Gap: osquery/Fleet host records are not indexable/searchable records in the workspace."
+   "evidence": "`garbage_intel/endpoint_offline.py` `index_endpoint`; `tests/test_endpoint_offline.py` `test_index`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — inventariar hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "21385-21465"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/macos_inventory.py:1815` `parse_mdm_inventory` (devices from operator-supplied MDM exports, identifiers redacted); `garbage_intel/unix_artifacts.py:1485/1540/1843` inventory_openrc / inventory_systemd_units / inventory_cron_sources; `garbage_intel/fs_structures.py:1919` `export_inventory_jsonl`. No osquery/Fleet snapshot parser.",
-   "notes": "Gap: inventories of *exported artifacts* exist, but no osquery/Fleet JSON/CSV snapshot importer or unified host inventory."
+   "evidence": "`garbage_intel/endpoint_offline.py` `inventory_endpoint`, `parse_endpoint_export`; `tests/test_endpoint_offline.py` `test_fleet_hosts_export`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — validar hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "21466-21546"
    ],
    "proposal_count": 81,
-   "evidence": "Generic validators `garbage_intel/validation.py:55-524`; `garbage_intel/macos_inventory.py:2191` `validate_synthetic_fixtures`, `:79` `parser_compatibility_report`; `garbage_intel/schema_audit.py`. No host-inventory schema validation.",
-   "notes": "Gap: no osquery/Fleet table schema validator, no per-record error reporting for host snapshots."
+   "evidence": "`garbage_intel/endpoint_offline.py` `validate_endpoint`; `tests/test_endpoint_offline.py` `test_validate`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Inventário endpoint — verificar integridade hosts e inventário": {
    "category": "Inventário endpoint",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "22276-22356"
    ],
    "proposal_count": 81,
-   "evidence": "Generic integrity: `garbage_intel/evidence.py:300` `verify_evidence`, `garbage_intel/custody.py:74` `chain`, `garbage_intel/runtime_reliability.py:1279` `check_sqlite_integrity`, `garbage_intel/bagit.py:438` `verify_bag`. None applied to host inventory exports.",
-   "notes": "Gap: no digest/provenance verification of osquery/Fleet snapshot files or of fields within them."
+   "evidence": "`garbage_intel/endpoint_offline.py` `verify_endpoint_integrity`; `garbage_intel/offline_common.py` `verify_digests`; `tests/test_endpoint_offline.py` `test_integrity`; route `POST /api/endpoint/*` in `garbage_intel/api.py` `_endpoint_call`; screen `web/views-endpoint.js`; `docs/ENDPOINT_INVENTORY.md`",
+   "notes": "Stage 006 (2026-12-01): closed over analyst-supplied osquery/Fleet exports. Previous status partial. Offline only; people tables and fields omitted."
   },
   "Kubernetes — acompanhar objetos e RBAC": {
    "category": "Kubernetes",

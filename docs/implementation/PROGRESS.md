@@ -29,6 +29,9 @@ endpoint response actions or active API testing).
 `existing` entry; `tests/test_check_feature_status.py` runs it in CI, so a
 rename or deletion that breaks a claim fails the suite.
 
+Current counts (2026-12-01): 264 existing / 311 partial / 117 planned /
+0 rejected / 40 needs_research.
+
 ## Stage ledger
 
 | Stage | Domain | Capabilities | Status |
@@ -38,7 +41,7 @@ rename or deletion that breaks a claim fails the suite.
 | 003 | Anomalias (temporal series) | 12 | done (PR #66) |
 | 004 | STIX/TAXII, MISP, OpenCTI | 36 | done (PR #66) |
 | 005 | Inventário de serviços (Nmap XML) | 12 | done (PR #66); reviewed in stage 006 |
-| 006 | Inventário endpoint (osquery/Fleet exports) | 12 | in progress |
+| 006 | Inventário endpoint (osquery/Fleet exports) | 12 | done ([ENDPOINT_INVENTORY.md](../ENDPOINT_INVENTORY.md)) |
 | 007+ | Auditoria de banco, Firmware, Carving, DAST, OCR, Áudio, Vídeo, ... | | planned |
 
 ## Review notes

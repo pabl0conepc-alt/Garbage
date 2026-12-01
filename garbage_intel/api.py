@@ -260,6 +260,8 @@ _STATIC_FILES = {
     # /api/cti-bundle/* routes below.
     "views-cti-bundle.js": "text/javascript; charset=utf-8",
     "views-nmap.js": "text/javascript; charset=utf-8",
+    # Backlog stage 006: endpoint inventory screen over /api/endpoint/*.
+    "views-endpoint.js": "text/javascript; charset=utf-8",
     "board.js": "text/javascript; charset=utf-8",
     "graph.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
@@ -4726,6 +4728,96 @@ class RequestHandler(BaseHTTPRequestHandler):
         left, right = self._nmap_source(payload, "left", "right")
         self._nmap_emit(nmap_mod.track_nmap, left, right)
 
+    # Offline endpoint inventory (backlog stage 006). The analyst pastes an
+    # osquery or Fleet export; no endpoint, osquery or Fleet is contacted.
+    @staticmethod
+    def _endpoint_call(payload: object, verb: str, pair: bool = False) -> object:
+        from . import endpoint_offline as ep_mod
+
+        names = ("left", "right") if pair else ("export",)
+        extra = {"export": {"format"}, "report": {"sections"}, "integrity": {"declared_digest"}}.get(verb, set())
+        if not isinstance(payload, dict):
+            raise ValidationError("endpoint payload must be an object")
+        _reject_unknown_fields(payload, set(names) | extra, "endpoint fields")
+        sources = []
+        for name in names:
+            value = payload.get(name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValidationError(f"{name} must be the export text (JSON or JSON Lines)")
+            sources.append(value)
+        try:
+            if pair:
+                return {"compare": ep_mod.compare_endpoint, "detect-changes": ep_mod.detect_endpoint_changes,
+                        "track": ep_mod.track_endpoint}[verb](*sources)
+            source = sources[0]
+            if verb == "export":
+                fmt = payload.get("format", "json")
+                if fmt not in ep_mod.FORMATS:
+                    raise ValidationError(f"INVALID_FORMAT: {fmt}")
+                return {"content": ep_mod.export_endpoint(source, fmt)}
+            if verb == "report":
+                sections = payload.get("sections")
+                if sections is not None and not (
+                    isinstance(sections, list) and all(isinstance(item, str) for item in sections)
+                ):
+                    raise ValidationError("sections must be a list of names")
+                return ep_mod.report_endpoint(source, sections)
+            if verb == "integrity":
+                digest = payload.get("declared_digest")
+                if digest is not None and not isinstance(digest, str) and not (
+                    isinstance(digest, list) and len(digest) <= ep_mod.MAX_HOSTS
+                    and all(isinstance(item, str) for item in digest)
+                ):
+                    raise ValidationError("declared_digest must be a string or a list of strings")
+                return ep_mod.verify_endpoint_integrity(source, digest)
+            return {
+                "inventory": ep_mod.inventory_endpoint, "validate": ep_mod.validate_endpoint,
+                "classify": ep_mod.classify_endpoint, "correlate": ep_mod.correlate_endpoint,
+                "explain": ep_mod.explain_endpoint, "index": ep_mod.index_endpoint,
+            }[verb](source)
+        except (ep_mod.EndpointError, TypeError) as exc:
+            raise ValidationError(str(exc)) from exc
+
+    def _endpoint_route(self, payload: object, verb: str, pair: bool = False) -> None:
+        self._module("file-intelligence")
+        self._json(200, _cti_jsonable(self._endpoint_call(payload, verb, pair)))
+
+    def api_endpoint_inventory(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "inventory")
+
+    def api_endpoint_validate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "validate")
+
+    def api_endpoint_classify(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "classify")
+
+    def api_endpoint_correlate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "correlate")
+
+    def api_endpoint_explain(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "explain")
+
+    def api_endpoint_export(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "export")
+
+    def api_endpoint_report(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "report")
+
+    def api_endpoint_index(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "index")
+
+    def api_endpoint_integrity(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "integrity")
+
+    def api_endpoint_compare(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "compare", pair=True)
+
+    def api_endpoint_detect_changes(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "detect-changes", pair=True)
+
+    def api_endpoint_track(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._endpoint_route(payload, "track", pair=True)
+
     # 107 aliases estáticos; nenhum handler é escolhido por nome do cliente.
     def _w3_route_handler(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
@@ -5481,6 +5573,18 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
     ("POST", re.compile(r"^/api/nmap/compare$"), "api_nmap_compare", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/nmap/detect-changes$"), "api_nmap_detect_changes", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/nmap/track$"), "api_nmap_track", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/inventory$"), "api_endpoint_inventory", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/validate$"), "api_endpoint_validate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/classify$"), "api_endpoint_classify", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/correlate$"), "api_endpoint_correlate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/explain$"), "api_endpoint_explain", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/export$"), "api_endpoint_export", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/report$"), "api_endpoint_report", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/index$"), "api_endpoint_index", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/integrity$"), "api_endpoint_integrity", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/compare$"), "api_endpoint_compare", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/detect-changes$"), "api_endpoint_detect_changes", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/endpoint/track$"), "api_endpoint_track", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/w3/acquisition/catalog$"), "api_w3_acquisition_catalog", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/preflight$"), "api_w3_acquisition_preflight", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/inspect$"), "api_w3_acquisition_inspect", MAX_BODY_BYTES),
