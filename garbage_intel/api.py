@@ -4685,8 +4685,11 @@ class RequestHandler(BaseHTTPRequestHandler):
         from . import nmap_offline as nmap_mod
         source = self._nmap_source(payload, "xml")
         digest = payload.get("declared_digest")
-        if digest is not None and not isinstance(digest, str):
-            raise ValidationError("declared_digest must be a string")
+        if digest is not None and not isinstance(digest, str) and not (
+            isinstance(digest, list) and len(digest) <= nmap_mod.MAX_HOSTS
+            and all(isinstance(item, str) for item in digest)
+        ):
+            raise ValidationError("declared_digest must be a string or a list of strings")
         self._nmap_emit(nmap_mod.verify_nmap_integrity, source, digest)
 
     def api_nmap_export(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:

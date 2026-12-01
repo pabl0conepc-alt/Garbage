@@ -59,15 +59,22 @@
     });
     const format = el("select", { class: "input", "aria-label": "Formato de exportação" },
       ...FORMATS.map((value) => el("option", { value }, value)));
+    const digest = el("input", {
+      class: "input", spellcheck: "false",
+      placeholder: "head (texto) ou item_digests (lista JSON) de uma análise anterior",
+      "aria-label": "Digest declarado",
+    });
     const output = el("pre", { class: "output" });
     const status = el("div");
     const tabHost = el("div");
     const previousRow = el("label", {}, "XML anterior", previous);
     const formatRow = el("label", {}, "Formato", format);
+    const digestRow = el("label", {}, "Digest declarado (opcional)", digest);
 
     function sync() {
       previousRow.hidden = !active.pair;
       formatRow.hidden = active.key !== "exported";
+      digestRow.hidden = active.key !== "integrity";
       tabHost.replaceChildren(tabs({
         items: OPS.map((op) => ({ key: op.key, label: op.label })),
         active: active.key,
@@ -94,6 +101,19 @@
         ? { left: previous.value, right: current.value }
         : { xml: current.value };
       if (active.key === "exported") payload.format = format.value;
+      if (active.key === "integrity" && digest.value.trim()) {
+        const text = digest.value.trim();
+        if (text.startsWith("[")) {
+          try {
+            payload.declared_digest = JSON.parse(text);
+          } catch (_error) {
+            status.replaceChildren(inlineError("A lista de digests não é JSON válido."));
+            return;
+          }
+        } else {
+          payload.declared_digest = text;
+        }
+      }
       try {
         const result = await api(ROUTES[active.key], { method: "POST", body: JSON.stringify(payload) });
         output.textContent = active.key === "exported" && result && typeof result.content === "string"
@@ -108,6 +128,7 @@
       el("label", {}, "XML atual", current),
       previousRow,
       formatRow,
+      digestRow,
       el("button", { class: "button button-primary", type: "submit" }, "Analisar"));
     sync();
     root.replaceChildren(
