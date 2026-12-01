@@ -117,3 +117,4 @@
 | 004 | B | D03 | — | done — 4 compare/integrity bugs fixed |
 | 004 | B | D08 | — | done — 289 CTI tests OK |
 | 004 | B | D05 | — | done — 3 API defects fixed |
+| 004 | C | ORCH | — | blocked — free usage limit; direct verification only |
