@@ -259,6 +259,7 @@ _STATIC_FILES = {
     # ETAPA 004/T007: CTI bundle screen, driven only by the read-only
     # /api/cti-bundle/* routes below.
     "views-cti-bundle.js": "text/javascript; charset=utf-8",
+    "views-nmap.js": "text/javascript; charset=utf-8",
     "board.js": "text/javascript; charset=utf-8",
     "graph.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
@@ -4622,6 +4623,101 @@ class RequestHandler(BaseHTTPRequestHandler):
         )
         self._json(200, _cti_jsonable(result))
 
+    # Offline Nmap read-only surface (ETAPA 005/T005). No active scanning,
+    # no network; the analyst supplies the XML export in the request body.
+    @staticmethod
+    def _nmap_source(payload: object, *names: str) -> object:
+        _reject_unknown_fields(payload, set(names) | {"format", "sections", "declared_digest"}, "nmap fields")
+        if not isinstance(payload, dict):
+            raise ValidationError("nmap payload must be an object")
+        from . import nmap_offline as nmap_mod
+        try:
+            if len(names) == 1:
+                value = payload.get(names[0])
+                if not isinstance(value, (str, bytes)):
+                    raise ValidationError(f"{names[0]} must be XML text")
+                return nmap_mod.coerce_source(value)
+            return tuple(nmap_mod.coerce_source(payload.get(n)) for n in names)
+        except (nmap_mod.NmapError, TypeError) as exc:
+            raise ValidationError(str(exc)) from exc
+
+    def _nmap_emit(self, handler: object, *args: object, **kwargs: object) -> None:
+        _reject_unknown_fields({}, set(), "nmap empty fields")
+        self._json(200, _cti_jsonable(handler(*args, **kwargs)))
+
+    def api_nmap_inventory(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.inventory_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_validate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.validate_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_classify(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.classify_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_correlate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.correlate_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_explain(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.explain_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_index(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.index_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_integrity(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        source = self._nmap_source(payload, "xml")
+        digest = payload.get("declared_digest")
+        if digest is not None and not isinstance(digest, str):
+            raise ValidationError("declared_digest must be a string")
+        self._nmap_emit(nmap_mod.verify_nmap_integrity, source, digest)
+
+    def api_nmap_export(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        fmt = payload.get("format", "json")
+        if fmt not in nmap_mod.FORMATS:
+            raise ValidationError(f"INVALID_FORMAT: {fmt}")
+        self._json(200, {"content": nmap_mod.export_nmap(self._nmap_source(payload, "xml"), fmt)})
+
+    def api_nmap_report(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        sections = payload.get("sections")
+        if sections is not None and not isinstance(sections, list):
+            raise ValidationError("sections must be a list")
+        self._nmap_emit(nmap_mod.report_nmap, self._nmap_source(payload, "xml"), sections)
+
+    def api_nmap_compare(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        left, right = self._nmap_source(payload, "left", "right")
+        self._nmap_emit(nmap_mod.compare_nmap, left, right)
+
+    def api_nmap_detect_changes(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        left, right = self._nmap_source(payload, "left", "right")
+        self._nmap_emit(nmap_mod.detect_nmap_changes, left, right)
+
+    def api_nmap_track(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        left, right = self._nmap_source(payload, "left", "right")
+        self._nmap_emit(nmap_mod.track_nmap, left, right)
+
     # 107 aliases estáticos; nenhum handler é escolhido por nome do cliente.
     def _w3_route_handler(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
@@ -5364,6 +5460,19 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
     ("POST", re.compile(r"^/api/cti-bundle/report$"), "api_cti_bundle_report", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/cti-bundle/index$"), "api_cti_bundle_index", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/cti-bundle/track$"), "api_cti_bundle_track", MAX_BODY_BYTES),
+    # Nmap offline read-only surface (ETAPA 005). Twelve verbs, no active scan.
+    ("POST", re.compile(r"^/api/nmap/inventory$"), "api_nmap_inventory", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/validate$"), "api_nmap_validate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/classify$"), "api_nmap_classify", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/correlate$"), "api_nmap_correlate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/explain$"), "api_nmap_explain", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/export$"), "api_nmap_export", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/report$"), "api_nmap_report", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/index$"), "api_nmap_index", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/integrity$"), "api_nmap_integrity", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/compare$"), "api_nmap_compare", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/detect-changes$"), "api_nmap_detect_changes", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/track$"), "api_nmap_track", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/w3/acquisition/catalog$"), "api_w3_acquisition_catalog", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/preflight$"), "api_w3_acquisition_preflight", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/inspect$"), "api_w3_acquisition_inspect", MAX_BODY_BYTES),

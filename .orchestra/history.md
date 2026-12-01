@@ -134,3 +134,4 @@
 - [11:39] T007 — done. P07 read-only CTI API, 13 tests passing
 - [12:40] D07 (ETAPA 004 debug) — PROGRESS/KNOWN_FAILURES synced to ETAPA 004 closure.
 - [21:06] ETAPA 004 Fase C — reviewer sub-agents blocked by free usage limit; orchestrator direct verification recorded (293 CTI tests OK).
+- [21:11] ETAPA 005 implemented directly by orchestrator: 12 Nmap capabilities, 20 offline tests, 12 API routes, UI.

@@ -1,5 +1,5 @@
 {
-  "generated": "2026-11-30T04:40:08+00:00",
+  "generated": "2026-12-01T00:11:09+00:00",
   "source": "59,292 proposals collapsed to 732 capabilities",
   "audit_files": [
     "agent-01-classification.md",
@@ -43,9 +43,9 @@
     "agent-39-classification.md"
   ],
   "counts": {
-    "existing": 240,
+    "existing": 252,
     "partial": 321,
-    "planned": 131,
+    "planned": 119,
     "rejected": 0,
     "needs_research": 40
   },
@@ -28528,9 +28528,9 @@
         43658,
         43659
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38413`; `proposal #43618`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a discovery-results monitor",
-      "notes": "`garbage_intel/monitoring.py:146,262` schedules saved queries, not Nmap XML result sets.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`track_nmap`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -28619,9 +28619,9 @@
         43172,
         43173
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38536`; `proposal #43132`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap host/port/service classification",
-      "notes": "No classifier for Nmap `host`/`port`/`service` elements.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`classify_nmap`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -28710,9 +28710,9 @@
         43010,
         43011
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38659`; `proposal #42970`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for comparison of Nmap XML result sets",
-      "notes": "No side-by-side comparison of discovery runs.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`compare_nmap`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -28801,9 +28801,9 @@
         43091,
         43092
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38782`; `proposal #43051`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for discovery-result correlation",
-      "notes": "Correlation would be of hosts/ports/services, not people (`README.md:56-59`), so it is not rejected.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`correlate_nmap`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -28892,9 +28892,9 @@
         43253,
         43254
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:38905`; `proposal #43213`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for before/after Nmap result diffs",
-      "notes": "`garbage_intel/monitoring.py` diffs saved queries, not imported discovery results.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`detect_nmap_changes`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -28983,9 +28983,9 @@
         43334,
         43335
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39028`; `proposal #43294`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap discovery-result explanation",
-      "notes": "No parser, so no explanatory notes/reason codes for hosts, ports or services.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`explain_nmap`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -29074,9 +29074,9 @@
         43415,
         43416
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39151`; `proposal #43375`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap discovery-result export",
-      "notes": "JSON/CSV/HTML serializers (`garbage_intel/reporting.py`) are generic; no discovery records to export.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`export_nmap`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -29165,9 +29165,9 @@
         43496,
         43497
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39274`; `proposal #43456`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a discovery-result report",
-      "notes": "No report section or API route for service inventory.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`report_nmap`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -29256,9 +29256,9 @@
         43577,
         43578
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39397`; `proposal #43537`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for a discovery-result index",
-      "notes": "FTS5/parser cache are generic; no host/port/service keys.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`index_nmap`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -29347,9 +29347,9 @@
         42848,
         42849
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39520`; `proposal #42808`; no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for an Nmap XML parser/inventory",
-      "notes": "`garbage_intel/supply_chain.py:3203` `import_service_inventory` (G-0691) normalizes declared SaaSBOM services — different input and semantics. No `<host>`/`<port>` parsing.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`inventory_nmap`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -29438,9 +29438,9 @@
         42929,
         42930
       ],
-      "status": "planned",
-      "evidence": "`BACKLOG_CLUSTERS.json:39643`; `proposal #42889`; no match after searching `garbage_intel/**`, `tools/**`, `web/**` for Nmap XML schema validation",
-      "notes": "`garbage_intel/validation.py` and XML parsers for other formats (`garbage_intel/vuln_import.py:354`, `garbage_intel/graph_io.py:167`) are unrelated domains.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`validate_nmap`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-17-classification.md",
       "proposal_count": 81
     },
@@ -29529,9 +29529,9 @@
         43739,
         43740
       ],
-      "status": "planned",
-      "evidence": "No match after searching README.md, docs/, garbage_intel/**, tools/**, web/**, tests/** for an Nmap XML parser or integrity check of discovery results. \"nmap\" appears only at `tests/test_w3_15b.py:312` as a `tool=` label in a generic secret-report importer and in backlog docs (`docs/implementation/BACKLOG_CLUSTERS.json:38499`, slice file line 4). Generic integrity helpers exist (`garbage_intel/evidence.py:300` `verify_evidence`, `garbage_intel/custody.py:74` `chain`, `garbage_intel/runtime_reliability.py:1279` `check_sqlite_integrity`) but none is applied to Nmap/discovery exports; `garbage_intel/vuln_import.py:1-6` imports only SARIF, GVM and Nessus XML.",
-      "notes": "Documented only in the 81 backlog proposals. Active port verification is explicitly deferred behind `intel.allow_target_contact` (`docs/CATALOGO_FERRAMENTAS.md:46`), but offline parse+verify of an operator's own Nmap XML is in scope.",
+      "status": "existing",
+      "evidence": "`garbage_intel/nmap_offline.py` (`verify_nmap_integrity`); `tests/test_nmap_offline.py` (offline Nmap suite)",
+      "notes": "offline reader over analyst-supplied XML; no active scan, no network, no people data",
       "source": "agent-18-classification.md",
       "proposal_count": 81
     },

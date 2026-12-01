@@ -257,19 +257,7 @@ Ordered by domain so each stage assigns non-overlapping file scopes.
 - [partial] IaC — indexar Terraform e Kubernetes YAML
 - [partial] IaC — verificar integridade Terraform e Kubernetes YAML
 
-### Inventário de serviços (12 open capabilities)
-- [planned] Inventário de serviços — acompanhar resultados de descoberta
-- [planned] Inventário de serviços — classificar resultados de descoberta
-- [planned] Inventário de serviços — comparar resultados de descoberta
-- [planned] Inventário de serviços — correlacionar resultados de descoberta
-- [planned] Inventário de serviços — detectar alterações resultados de descoberta
-- [planned] Inventário de serviços — explicar resultados de descoberta
-- [planned] Inventário de serviços — exportar resultados de descoberta
-- [planned] Inventário de serviços — gerar relatório resultados de descoberta
-- [planned] Inventário de serviços — indexar resultados de descoberta
-- [planned] Inventário de serviços — inventariar resultados de descoberta
-- [planned] Inventário de serviços — validar resultados de descoberta
-- [planned] Inventário de serviços — verificar integridade resultados de descoberta
+### Inventário de serviços (0 open capabilities — closed in ETAPA 005)
 
 ### Inventário endpoint (12 open capabilities)
 - [partial] Inventário endpoint — acompanhar hosts e inventário
