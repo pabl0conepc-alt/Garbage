@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import dataclasses
+import functools
 import hashlib
+import importlib
+import inspect
 import json
 import re
 import sqlite3
@@ -40,6 +44,7 @@ from .errors import (
     ConflictError,
     ModuleDisabledError,
     NotFoundError,
+    PayloadTooLargeError,
     ValidationError,
 )
 from .evidence import (
@@ -83,6 +88,45 @@ from .intel import (
     run_query,
 )
 from . import ai_agent, compare, deletion_audit, geoint, preservation, schema_audit
+# Git surface (ETAPA 002/T008): additive, read-only and offline. These modules
+# only inspect data supplied in the request; no path is opened and nothing is
+# written to the workspace database.
+from .git_compare import compare_git_sources, correlate_git_records, detect_git_changes
+from .git_integrity import validate_git, verify_git_integrity
+from .git_inventory import (
+    classify_git,
+    index_git,
+    inventory_git,
+    query_git_index,
+)
+from .git_model import (
+    GitLimitError,
+    ValidationError as GitValidationError,
+    check_limits,
+)
+from .git_reporting import (
+    explain_git,
+    export_git,
+    git_report_sections,
+    track_git,
+)
+# Series surface (ETAPA 003/T011): additive, read-only and offline. These
+# verbs only inspect data supplied in the request; no path is opened, no case
+# or schema is written and no work is scheduled.
+from .series_catalog import inventory_series
+from .series_classifier import classify_series
+from .series_common import (
+    SeriesLimitError,
+    ValidationError as SeriesValidationError,
+    coerce_events,
+    series_id,
+)
+from .series_explain import explain_series
+from .series_export import exportar_result
+from .series_index import build_series_index, query_series_index
+from .series_integrity import seal_series, series_digest, verify_series_seal
+from .series_report import render_series_report, series_report_sections
+from .series_validation import validate_series
 from .parser_cache import CacheKey, ParserCache
 from .modules.cisa_kev import CisaKevError, list_cached, refresh_cisa_kev
 from .modules.file_intel import (
@@ -206,6 +250,16 @@ _STATIC_FILES = {
     "views-actors.js": "text/javascript; charset=utf-8",
     "views-monitors.js": "text/javascript; charset=utf-8",
     "views-sniper.js": "text/javascript; charset=utf-8",
+    # ETAPA 002/T009: Git screen, served only after the module guard passes in
+    # the client. The route surface itself is read-only.
+    "views-git.js": "text/javascript; charset=utf-8",
+    # ETAPA 003/T011: series screen, driven by the read-only /api/series/*
+    # routes below. No new stylesheet is needed.
+    "views-series.js": "text/javascript; charset=utf-8",
+    # ETAPA 004/T007: CTI bundle screen, driven only by the read-only
+    # /api/cti-bundle/* routes below.
+    "views-cti-bundle.js": "text/javascript; charset=utf-8",
+    "views-nmap.js": "text/javascript; charset=utf-8",
     "board.js": "text/javascript; charset=utf-8",
     "graph.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
@@ -342,6 +396,651 @@ def _report_filename(investigation_name: str, suffix: str) -> str:
         or "investigation"
     )
     return f"{slug}-report.{suffix}"
+
+
+# --- Git read-only HTTP surface (ETAPA 002/T008) ---------------------------
+# The Git verbs are pure functions over analyst-supplied data. Nothing here
+# opens a filesystem path, writes to the database, schedules work or contacts
+# the network. Byte payloads cross the JSON boundary as strict base64 text and
+# are decoded into bytes only in memory, where the shared Git limits apply.
+
+_GIT_MODULE_ID = "file-intelligence"
+_GIT_SOURCE_FIELDS = frozenset({"objects", "refs", "packed_refs", "packs"})
+_GIT_COMPARE_MODES = frozenset({"diff", "changes", "correlate"})
+_GIT_EXPORT_FORMATS = frozenset({"json", "jsonl", "csv", "markdown", "html"})
+_GIT_INDEX_QUERY_FIELDS = frozenset({"key", "oid", "ref", "category", "source"})
+_GIT_ALGORITHMS = frozenset({"sha1", "sha256"})
+_GIT_MAX_KEY_CHARS = 240
+_GIT_MAX_TEXT_CHARS = 4096
+_GIT_MAX_PACKED_REFS_CHARS = MAX_BODY_BYTES
+_GIT_MAX_NOTES = 100
+_GIT_MAX_SNAPSHOTS = 50
+
+
+def _git_endpoint(handler):
+    """Use the repository's standard error codes on the whole Git surface.
+
+    Core Git modules raise their own ``ValidationError`` (code
+    ``GIT_VALIDATION_ERROR``) and ``GitLimitError`` (code
+    ``GIT_LIMIT_EXCEEDED``). At the HTTP boundary malformed requests become
+    the standard ``VALIDATION_ERROR`` and oversized sources become the
+    standard 413 ``PAYLOAD_TOO_LARGE``, exactly like the ordinary body cap.
+    Disabled modules keep their existing ``MODULE_DISABLED`` path.
+    """
+
+    @functools.wraps(handler)
+    def wrapped(self, match, query, payload):
+        try:
+            return handler(self, match, query, payload)
+        except GitLimitError as error:
+            raise PayloadTooLargeError(
+                str(error), field=error.detail or None, detail=error.kind
+            ) from error
+        except GitValidationError as error:
+            raise ValidationError(
+                str(error), field=error.field, detail=error.detail
+            ) from error
+
+    return wrapped
+
+
+def _git_int(
+    payload: dict[str, object], key: str, default: int, low: int, high: int
+) -> int:
+    value = payload.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    if not low <= value <= high:
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    return value
+
+
+def _git_bool(payload: dict[str, object], key: str, default: bool = False) -> bool:
+    value = payload.get(key, default)
+    if not isinstance(value, bool):
+        raise ValidationError(f"{key} must be a boolean")
+    return value
+
+
+def _git_text(value: object, label: str, limit: int = _GIT_MAX_TEXT_CHARS) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{label} must be a string")
+    if not value:
+        raise ValidationError(f"{label} must not be empty")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must be at most {limit} characters")
+    return value
+
+
+def _git_bytes_map(value: object, label: str) -> dict[str, bytes]:
+    """Decode a strict-base64 object/pack map without touching the filesystem."""
+    if not isinstance(value, dict):
+        raise ValidationError(f"{label} must be a JSON object")
+    decoded: dict[str, bytes] = {}
+    for key, item in value.items():
+        name = _git_text(key, f"{label} key")
+        raw = _git_text(item, f"{label}[{name}]", MAX_BODY_BYTES)
+        try:
+            decoded[name] = base64.b64decode(raw, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValidationError(f"{label}[{name}] must be strict base64") from exc
+    return decoded
+
+
+def _git_source(value: object, label: str = "source") -> dict[str, object]:
+    """Validate one in-memory Git source carried by an HTTP request.
+
+    ``root`` is deliberately not accepted: HTTP callers cannot ask the server
+    to open a path, even though the offline core accepts paths from local
+    callers. Every field is checked here before the bounded core coercion.
+    """
+    if not isinstance(value, dict):
+        raise ValidationError(f"{label} must be a JSON object")
+    _reject_unknown_fields(value, _GIT_SOURCE_FIELDS, f"{label} fields")
+
+    refs = value.get("refs", {})
+    if not isinstance(refs, dict):
+        raise ValidationError(f"{label}.refs must be a JSON object")
+    clean_refs: dict[str, str] = {}
+    for name, target in refs.items():
+        clean_refs[_git_text(name, f"{label}.refs key")] = _git_text(
+            target, f"{label}.refs[{name}]"
+        )
+
+    packed_refs = value.get("packed_refs")
+    if packed_refs is not None:
+        packed_refs = _git_text(
+            packed_refs, f"{label}.packed_refs", _GIT_MAX_PACKED_REFS_CHARS
+        )
+
+    source = {
+        "objects": _git_bytes_map(value.get("objects", {}), f"{label}.objects"),
+        "refs": clean_refs,
+        "packed_refs": packed_refs,
+        "packs": _git_bytes_map(value.get("packs", {}), f"{label}.packs"),
+    }
+    # Apply the shared Git ceilings at the boundary, before any verb-specific
+    # handling. Otherwise tolerant verbs would silently accept an oversized
+    # source while strict ones raised, giving the nine routes different codes.
+    check_limits(source)
+    return source
+
+
+def _git_choice(value: object, label: str, allowed: frozenset[str]) -> str:
+    if not isinstance(value, str) or value not in allowed:
+        raise ValidationError(
+            f"{label} must be one of: {', '.join(sorted(allowed))}"
+        )
+    return value
+
+
+def _git_string_list(value: object, label: str, limit: int) -> list[str]:
+    if not isinstance(value, list):
+        raise ValidationError(f"{label} must be a list of strings")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must contain at most {limit} items")
+    return [_git_text(item, f"{label}[{index}]") for index, item in enumerate(value)]
+
+
+def _git_one_of(payload: dict[str, object], names: tuple[str, ...]) -> str:
+    present = [name for name in names if name in payload]
+    if len(present) != 1:
+        raise ValidationError(f"exactly one of {', '.join(names)} is required")
+    return present[0]
+
+
+# --- Series read-only HTTP surface (ETAPA 003/T011) ------------------------
+# The nine verbs below are pure functions of the JSON body: they never open a
+# caller-supplied path, write to the case database, change the schema, schedule
+# work or contact the network. ``events`` is the documented field; ``source``
+# is accepted as its alias (the offline modules call the same input "source",
+# and the web screen sends that spelling). Exactly one of them is required.
+# Every field is validated at this boundary before a core verb is called.
+
+_SERIES_MODULE_ID = "analytics"
+_SERIES_EVENT_KEYS = ("events", "source")
+_SERIES_EXPORT_FORMATS = frozenset({"json", "csv", "markdown", "md"})
+_SERIES_REPORT_FORMATS = frozenset({"json", "csv", "markdown"})
+_SERIES_REPORT_SECTIONS = frozenset(
+    {"inventory", "validation", "classification", "explanation", "integrity"}
+)
+_SERIES_INTEGRITY_MODES = frozenset({"digest", "seal", "verify"})
+_SERIES_SCHEMA_FIELDS = frozenset(
+    {"required", "allowed", "timestamp_fields", "id_fields"}
+)
+_SERIES_INDEX_QUERY_FIELDS = frozenset(
+    {"signature", "provenance", "since", "until", "limit"}
+)
+_SERIES_WATCH_STATE_FIELDS = frozenset({"series", "head", "name"})
+_SERIES_MAX_TEXT_CHARS = MAX_BODY_BYTES
+_SERIES_MAX_FIELD_CHARS = 240
+_SERIES_MAX_ITEMS = 500
+_SERIES_MAX_COLUMNS = 64
+
+
+def _series_endpoint(handler):
+    """Use the standard error codes on the whole series surface.
+
+    The core modules raise their own ``ValidationError`` (pinned to the shared
+    class, code ``VALIDATION_ERROR``) and ``SeriesLimitError`` (code
+    ``SERIES_LIMIT_EXCEEDED``). At the HTTP boundary malformed requests keep
+    the standard 400 ``VALIDATION_ERROR`` and oversized sources become the
+    standard 413 ``PAYLOAD_TOO_LARGE``, exactly like the ordinary body cap.
+    A disabled analytics module keeps the existing ``MODULE_DISABLED`` path.
+    """
+
+    @functools.wraps(handler)
+    def wrapped(self, match, query, payload):
+        try:
+            return handler(self, match, query, payload)
+        except SeriesLimitError as error:
+            raise PayloadTooLargeError(
+                str(error),
+                field=getattr(error, "field", None),
+                detail=getattr(error, "kind", None),
+            ) from error
+        except PayloadTooLargeError as error:
+            # A strict core verb may raise the shared oversize error directly;
+            # keep its 413 instead of downgrading it to a validation error.
+            raise PayloadTooLargeError(
+                str(error),
+                field=getattr(error, "field", None),
+                detail=getattr(error, "detail", None),
+            ) from error
+        except SeriesValidationError as error:
+            raise ValidationError(
+                str(error),
+                field=getattr(error, "field", None),
+                detail=getattr(error, "detail", None),
+            ) from error
+
+    return wrapped
+
+
+def _series_int(
+    payload: dict[str, object], key: str, default: int, low: int, high: int
+) -> int:
+    value = payload.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    if not low <= value <= high:
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    return value
+
+
+def _series_number(
+    payload: dict[str, object], key: str, default: float, low: float, high: float
+) -> float:
+    value = payload.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValidationError(f"{key} must be a number between {low} and {high}")
+    number = float(value)
+    if not low <= number <= high or number != number or number in (float("inf"), float("-inf")):
+        raise ValidationError(f"{key} must be a number between {low} and {high}")
+    return number
+
+
+def _series_bool(payload: dict[str, object], key: str, default: bool = False) -> bool:
+    value = payload.get(key, default)
+    if not isinstance(value, bool):
+        raise ValidationError(f"{key} must be a boolean")
+    return value
+
+
+def _series_text(value: object, label: str, limit: int = _SERIES_MAX_FIELD_CHARS) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{label} must be a string")
+    if not value:
+        raise ValidationError(f"{label} must not be empty")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must be at most {limit} characters")
+    return value
+
+
+def _series_choice(value: object, label: str, allowed: frozenset[str]) -> str:
+    if not isinstance(value, str) or value.strip().casefold() not in allowed:
+        raise ValidationError(f"{label} must be one of: {', '.join(sorted(allowed))}")
+    return value.strip().casefold()
+
+
+def _series_string_list(
+    value: object, label: str, limit: int = _SERIES_MAX_ITEMS
+) -> list[str]:
+    if not isinstance(value, list):
+        raise ValidationError(f"{label} must be a list of strings")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must contain at most {limit} items")
+    return [
+        _series_text(item, f"{label}[{index}]", _SERIES_MAX_FIELD_CHARS)
+        for index, item in enumerate(value)
+    ]
+
+
+def _series_one_of(payload: dict[str, object], names: tuple[str, ...], label: str) -> str:
+    present = [name for name in names if name in payload]
+    if len(present) != 1:
+        raise ValidationError(f"exactly one of {', '.join(names)} is required for {label}")
+    return present[0]
+
+
+def _series_source(payload: dict[str, object]) -> object:
+    """Validate the event container carried by a series request."""
+    field = _series_one_of(payload, _SERIES_EVENT_KEYS, "events")
+    value = payload[field]
+    if isinstance(value, (list, dict)):
+        return value
+    if isinstance(value, str):
+        return _series_text(value, field, _SERIES_MAX_TEXT_CHARS)
+    raise ValidationError(f"{field} must be a list, a JSON object or JSON text")
+
+
+def _series_jsonable(result: object) -> object:
+    """Project a core verb result onto plain JSON values."""
+    if hasattr(result, "as_dict"):
+        return result.as_dict()
+    if result is None or isinstance(result, (dict, list, str, int, float, bool)):
+        return result
+    raise ValidationError("series verb returned an unsupported result type")
+
+
+def _series_content(value: object) -> str:
+    """Rendered exports and reports cross JSON as text, never as raw bytes."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if isinstance(value, str):
+        return value
+    raise ValidationError("series renderer returned an unsupported content type")
+
+
+# --- CTI bundle read-only HTTP surface (ETAPA 004/T007) --------------------
+# The nine verbs below are pure functions of the JSON body: they open no
+# caller-supplied path, write no case/schema state, schedule no work, contact
+# no network and change no module state. The core CTI modules are authored in
+# parallel with this wiring, so they are imported lazily and called only with
+# keyword arguments; this keeps the route registry importable while those
+# modules are still being written and lets each verb adopt their final
+# signatures without touching the HTTP layer again.
+
+_CTI_MODULE_ID = "cti-exchange"
+_CTI_BUNDLE_KEYS = ("bundle", "source", "objects")
+_CTI_COMPARE_MODES = frozenset({"diff", "changes", "correlate"})
+_CTI_EXPORT_FORMATS = frozenset({"json", "jsonl", "csv", "markdown", "md", "stix"})
+_CTI_REPORT_FORMATS = frozenset({"json", "csv", "markdown"})
+_CTI_REPORT_SECTIONS = frozenset(
+    {
+        "summary", "inventory", "classification", "index", "validation",
+        "integrity", "correlation", "explanation", "methodology", "limitations",
+    }
+)
+_CTI_INDEX_QUERY_FIELDS = frozenset(
+    {
+        "object_id", "stable_id", "type", "family", "source", "field",
+        "value", "reason_code", "provenance", "since", "until", "limit",
+    }
+)
+_CTI_MAX_TEXT_CHARS = MAX_BODY_BYTES
+_CTI_MAX_FIELD_CHARS = 240
+_CTI_MAX_ITEMS = 500
+_CTI_MAX_OBJECTS = 20_000
+_CTI_MAX_SNAPSHOTS = 50
+_CTI_MAX_NOTES = 100
+_CTI_MAX_NESTING = 32
+_CTI_PEOPLE_FIELDS = frozenset(
+    {
+        "people", "person", "persons", "username", "user", "author",
+        "creator", "owner", "employee", "full_name", "email_address",
+    }
+)
+# Person-field aliases mirror the offline CTI modules' person-key filter: a
+# separator, camelCase or a longer identifier must not smuggle a people field
+# past the HTTP boundary. These are key *names* only; values stay opaque.
+_CTI_PERSON_MARKERS = (
+    "username", "user_id", "full_name", "first_name", "last_name", "email",
+    "phone", "mobile", "password", "passport", "credential", "ssn",
+    "birthdate", "contact_information", "contact_info", "account_login",
+    "national_id", "social_security", "surname", "given_name", "login",
+)
+_CTI_PERSON_KEYS = frozenset(
+    {
+        "person", "people", "persons", "user", "username", "author",
+        "creator", "owner", "employee", "full_name", "email_address",
+        "updater", "account", "individual", "profile", "committer",
+    }
+)
+_CTI_KEY_SEPARATOR_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _cti_endpoint(handler):
+    """Use the standard error codes on the whole CTI bundle surface.
+
+    Core CTI modules define their own ``ValidationError`` and
+    ``CtiLimitError``. At the HTTP boundary malformed requests keep the
+    standard 400 ``VALIDATION_ERROR`` and oversized sources become the
+    standard 413 ``PAYLOAD_TOO_LARGE``, exactly like the ordinary body cap.
+    A disabled CTI module keeps the existing ``MODULE_DISABLED`` path.
+    """
+
+    @functools.wraps(handler)
+    def wrapped(self, match, query, payload):
+        try:
+            return handler(self, match, query, payload)
+        except AppError as error:
+            # The shared errors already carry the standard HTTP code and
+            # envelope; ModuleDisabledError keeps its existing 409 path.
+            raise
+        except Exception as error:
+            module_name = getattr(type(error), "__module__", "") or ""
+            if type(error).__name__ in {
+                "CtiLimitError", "BundleLimitError", "LimitExceeded", "LimitError",
+            } or (
+                hasattr(error, "limit")
+                and hasattr(error, "kind")
+                and isinstance(getattr(error, "limit", None), int)
+            ):
+                raise PayloadTooLargeError(
+                    str(error),
+                    field=getattr(error, "field", None),
+                    detail=getattr(error, "kind", None),
+                ) from error
+            if type(error).__name__ == "ValidationError" or (
+                isinstance(error, (TypeError, ValueError))
+                and ("cti_bundle" in module_name or hasattr(error, "field"))
+            ):
+                raise ValidationError(
+                    str(error),
+                    field=getattr(error, "field", None),
+                    detail=getattr(error, "detail", None),
+                ) from error
+            raise
+
+    return wrapped
+
+
+def _cti_core(module: str, *names: str):
+    """Lazy import of the parallel CTI modules with graceful fallbacks."""
+    try:
+        source = importlib.import_module(f".{module}", __package__)
+    except ImportError as error:
+        raise ValidationError(f"CTI module {module} is unavailable") from error
+    resolved = []
+    for name in names:
+        function = getattr(source, name, None)
+        if function is None:
+            for candidate in dir(source):
+                if candidate.casefold() == name.casefold():
+                    function = getattr(source, candidate)
+                    break
+        resolved.append(function)
+    return resolved
+
+
+def _cti_int(
+    payload: dict[str, object], key: str, default: int, low: int, high: int
+) -> int:
+    value = payload.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    if not low <= value <= high:
+        raise ValidationError(f"{key} must be an integer between {low} and {high}")
+    return value
+
+
+def _cti_bool(payload: dict[str, object], key: str, default: bool = False) -> bool:
+    value = payload.get(key, default)
+    if not isinstance(value, bool):
+        raise ValidationError(f"{key} must be a boolean")
+    return value
+
+
+def _cti_text(value: object, label: str, limit: int = _CTI_MAX_FIELD_CHARS) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{label} must be a string")
+    if not value:
+        raise ValidationError(f"{label} must not be empty")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must be at most {limit} characters")
+    return value
+
+
+def _cti_choice(value: object, label: str, allowed: frozenset[str]) -> str:
+    if not isinstance(value, str) or value.strip().casefold() not in allowed:
+        raise ValidationError(f"{label} must be one of: {', '.join(sorted(allowed))}")
+    return value.strip().casefold()
+
+
+def _cti_string_list(
+    value: object, label: str, limit: int = _CTI_MAX_ITEMS
+) -> list[str]:
+    if not isinstance(value, list):
+        raise ValidationError(f"{label} must be a list of strings")
+    if len(value) > limit:
+        raise ValidationError(f"{label} must contain at most {limit} items")
+    return [
+        _cti_text(item, f"{label}[{index}]", _CTI_MAX_FIELD_CHARS)
+        for index, item in enumerate(value)
+    ]
+
+
+def _cti_one_of(payload: dict[str, object], names: tuple[str, ...], label: str) -> str:
+    present = [name for name in names if name in payload]
+    if len(present) != 1:
+        raise ValidationError(f"exactly one of {', '.join(names)} is required for {label}")
+    return present[0]
+
+
+def _cti_is_people_key(key: object) -> bool:
+    """Detect a person/account field name, including separator aliases."""
+    if not isinstance(key, str):
+        return False
+    text = key.strip().casefold()
+    if text in _CTI_PEOPLE_FIELDS:
+        return True
+    compact = _CTI_KEY_SEPARATOR_RE.sub("", text)
+    tokens = tuple(token for token in _CTI_KEY_SEPARATOR_RE.split(text) if token)
+    candidates = {compact, *tokens}
+    for marker in (*_CTI_PERSON_MARKERS, *_CTI_PERSON_KEYS):
+        needle = _CTI_KEY_SEPARATOR_RE.sub("", marker)
+        if any(needle in candidate for candidate in candidates):
+            return True
+    return False
+
+
+def _cti_check_fields(value: object, label: str, depth: int = 0) -> None:
+    """Reject people fields at every nesting level, with a bounded depth."""
+    if depth > _CTI_MAX_NESTING:
+        raise ValidationError(f"{label} nesting exceeds {_CTI_MAX_NESTING} levels")
+    if isinstance(value, dict):
+        people = sorted({str(key) for key in value if _cti_is_people_key(key)})
+        if people:
+            raise ValidationError(f"unsupported {label} fields: {', '.join(people)}")
+        for item in value.values():
+            _cti_check_fields(item, label, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _cti_check_fields(item, label, depth + 1)
+
+
+def _cti_bundle_value(value: object, label: str = "bundle") -> object:
+    """Validate one in-memory CTI bundle without ever resolving a path.
+
+    JSON text is parsed here into a plain object before the offline core sees
+    it, so a caller can never smuggle a filesystem path through the core's
+    local-caller path support. Known people fields are rejected at every
+    nesting level, and both the object count and the encoded size are bounded
+    for dictionary and list-shaped bundles alike.
+    """
+    if isinstance(value, (dict, list)):
+        parsed: object = value
+    elif isinstance(value, str):
+        text = _cti_text(value, label, _CTI_MAX_TEXT_CHARS)
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError, RecursionError) as error:
+            raise ValidationError(f"{label} must be JSON text") from error
+        if not isinstance(parsed, (dict, list)):
+            raise ValidationError(f"{label} must decode to a JSON object or list")
+    else:
+        raise ValidationError(f"{label} must be a list, a JSON object or JSON text")
+
+    # Fail fast on size before walking the whole structure.
+    if isinstance(parsed, dict):
+        objects = parsed.get("objects")
+        if isinstance(objects, (list, dict)) and len(objects) > _CTI_MAX_OBJECTS:
+            raise PayloadTooLargeError(
+                f"{label} objects limit exceeded", field=label, detail="objects"
+            )
+    elif isinstance(parsed, list) and len(parsed) > _CTI_MAX_OBJECTS:
+        raise PayloadTooLargeError(
+            f"{label} objects limit exceeded", field=label, detail="objects"
+        )
+    try:
+        encoded = json.dumps(parsed, ensure_ascii=False, default=str)
+    except (TypeError, ValueError, RecursionError) as error:
+        raise ValidationError(f"{label} must be JSON serializable") from error
+    if len(encoded.encode("utf-8")) > MAX_BODY_BYTES:
+        raise PayloadTooLargeError(
+            f"{label} is too large", field=label, detail="bytes"
+        )
+    _cti_check_fields(parsed, label)
+    return parsed
+
+
+def _cti_bundle(payload: dict[str, object]) -> object:
+    """Validate the analyst-supplied bundle carried by a CTI request."""
+    field = _cti_one_of(payload, _CTI_BUNDLE_KEYS, "bundle")
+    return _cti_bundle_value(payload[field], field)
+
+
+def _cti_jsonable(result: object) -> object:
+    """Project a core verb result onto plain JSON values."""
+    if result is None or isinstance(result, (dict, list, str, int, float, bool)):
+        return result
+    if hasattr(result, "as_dict"):
+        return _cti_jsonable(result.as_dict())
+    if dataclasses.is_dataclass(result) and not isinstance(result, type):
+        return _cti_jsonable(dataclasses.asdict(result))
+    if hasattr(result, "__dict__"):
+        return _cti_jsonable(dict(vars(result)))
+    raise ValidationError("CTI verb returned an unsupported result type")
+
+
+def _cti_content(value: object) -> str:
+    """Rendered exports and reports cross JSON as text, never as raw bytes."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if isinstance(value, str):
+        return value
+    raise ValidationError("CTI renderer returned an unsupported content type")
+
+
+def _cti_call(function, *args, **kwargs):
+    """Call a core verb with only the arguments it actually accepts.
+
+    Some parallel modules pin explicit signatures while others accept a
+    broader ``**kwargs`` contract. Filtering by the signature keeps the API
+    additive and tolerant of either implementation.
+    """
+    if function is None:
+        raise ValidationError("CTI verb is unavailable")
+    try:
+        signature = inspect.signature(function)
+        accepts_kwargs = any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in signature.parameters.values()
+        )
+    except (TypeError, ValueError):
+        accepts_kwargs = True
+    if accepts_kwargs:
+        return function(*args, **kwargs)
+    accepted = {
+        name: value
+        for name, value in kwargs.items()
+        if name in signature.parameters
+    }
+    return function(*args, **accepted)
+
+
+def _cti_report_call(function, bundle: object, sections: object, max_items: int):
+    """Call ``cti_report_sections`` in either documented argument order.
+
+    The Git-style reporting verbs take ``sections`` first and the bundle as a
+    keyword; the series-style verbs take the source first and sections as a
+    keyword. Both orders appear in this codebase, so detect the first
+    parameter instead of guessing.
+    """
+    try:
+        parameters = list(inspect.signature(function).parameters)
+    except (TypeError, ValueError):
+        parameters = []
+    if parameters and parameters[0] == "sections":
+        kwargs: dict[str, object] = {"max_items": max_items}
+        for name in parameters[1:]:
+            if name in {"max_items", "sections", "self"}:
+                continue
+            kwargs[name] = bundle
+            break
+        return function(sections, **kwargs)
+    return _cti_call(function, bundle, sections=sections, max_items=max_items)
 
 
 # --- W3 consolidated HTTP surface -----------------------------------------
@@ -3100,6 +3799,930 @@ class RequestHandler(BaseHTTPRequestHandler):
         )
 
 
+    # --- Git read-only routes (ETAPA 002/T008) -------------------------------
+    # Cada rota começa pelo mesmo guarda de módulo usado pelo resto da API e
+    # só devolve o resultado das funções puras dos módulos Git. Nenhuma rota
+    # escreve no banco, abre caminhos, agenda trabalho ou acessa a rede.
+
+    @_git_endpoint
+    def api_git_inventory(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(payload, {"source", "classify"}, "git inventory fields")
+        report = inventory_git(_git_source(payload.get("source")))
+        if _git_bool(payload, "classify"):
+            result = dict(report)
+            result["classification"] = classify_git(report)
+        else:
+            result = report
+        self._json(200, result)
+
+    @_git_endpoint
+    def api_git_validate(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(payload, {"source"}, "git validate fields")
+        self._json(200, validate_git(_git_source(payload.get("source"))).as_dict())
+
+    @_git_endpoint
+    def api_git_compare(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"before", "after", "mode", "max_entries"}, "git compare fields"
+        )
+        mode = _git_choice(payload.get("mode", "diff"), "mode", _GIT_COMPARE_MODES)
+        limit = _git_int(payload, "max_entries", 1000, 1, 1000)
+        before = _git_source(payload.get("before"), "before")
+        if mode == "correlate":
+            if "after" in payload:
+                raise ValidationError("after is not allowed when mode is correlate")
+            result = correlate_git_records(before, max_links=limit)
+        else:
+            after = _git_source(payload.get("after"), "after")
+            verb = compare_git_sources if mode == "diff" else detect_git_changes
+            result = verb(before, after, max_entries=limit)
+        self._json(200, result.as_dict())
+
+    @_git_endpoint
+    def api_git_integrity(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"source", "declared_hashes", "algorithm"}, "git integrity fields"
+        )
+        declared = payload.get("declared_hashes")
+        if declared is not None:
+            if not isinstance(declared, dict) or len(declared) > 2000:
+                raise ValidationError("declared_hashes must be a JSON object of at most 2000 entries")
+            declared = {
+                _git_text(key, "declared_hashes key", 64): _git_text(
+                    value, f"declared_hashes[{key}]", 128
+                )
+                for key, value in declared.items()
+            }
+        algorithm = payload.get("algorithm")
+        if algorithm is not None:
+            algorithm = _git_choice(algorithm, "algorithm", _GIT_ALGORITHMS)
+        result = verify_git_integrity(
+            _git_source(payload.get("source")), declared, algorithm=algorithm
+        )
+        self._json(200, result.as_dict())
+
+    @_git_endpoint
+    def api_git_explain(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"source", "max_statements"}, "git explain fields"
+        )
+        limit = _git_int(payload, "max_statements", 200, 1, 200)
+        self._json(
+            200,
+            explain_git(_git_source(payload.get("source")), max_statements=limit),
+        )
+
+    @_git_endpoint
+    def api_git_export(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"source", "records", "format", "columns", "max_rows", "max_columns"},
+            "git export fields",
+        )
+        field = _git_one_of(payload, ("source", "records"))
+        if field == "source":
+            records: object = _git_source(payload["source"])
+        else:
+            records = payload["records"]
+            if not isinstance(records, (list, dict)) or len(records) > 500:
+                raise ValidationError("records must be a JSON object or a list of at most 500 objects")
+            if isinstance(records, list) and not all(
+                isinstance(item, dict) for item in records
+            ):
+                raise ValidationError("records must contain JSON objects")
+        fmt = _git_choice(payload.get("format", "json"), "format", _GIT_EXPORT_FORMATS)
+        columns = payload.get("columns")
+        if columns is not None:
+            columns = _git_string_list(columns, "columns", 64)
+        self._json(
+            200,
+            export_git(
+                records,
+                format=fmt,
+                columns=columns,
+                max_rows=_git_int(payload, "max_rows", 500, 1, 500),
+                max_columns=_git_int(payload, "max_columns", 64, 1, 64),
+            ),
+        )
+
+    @_git_endpoint
+    def api_git_report(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"source", "sections", "max_items"}, "git report fields"
+        )
+        sections = payload.get("sections")
+        if sections is not None:
+            sections = _git_string_list(sections, "sections", 8)
+        self._json(
+            200,
+            git_report_sections(
+                sections,
+                snapshot=_git_source(payload.get("source")),
+                max_items=_git_int(payload, "max_items", 100, 1, 100),
+            ),
+        )
+
+    @_git_endpoint
+    def api_git_index(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(payload, {"source", "query"}, "git index fields")
+        report = index_git(_git_source(payload.get("source")))
+        filters = payload.get("query")
+        if filters is None:
+            result: object = report
+        else:
+            if not isinstance(filters, dict):
+                raise ValidationError("query must be a JSON object")
+            _reject_unknown_fields(filters, _GIT_INDEX_QUERY_FIELDS, "git index query fields")
+            result = dict(report)
+            result["query"] = query_git_index(
+                report,
+                **{
+                    name: _git_text(value, f"query.{name}")
+                    for name, value in filters.items()
+                },
+            )
+        self._json(200, result)
+
+    @_git_endpoint
+    def api_git_track(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_GIT_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"snapshots", "max_changes", "notes"}, "git track fields"
+        )
+        snapshots = payload.get("snapshots")
+        if not isinstance(snapshots, list) or not 1 <= len(snapshots) <= _GIT_MAX_SNAPSHOTS:
+            raise ValidationError(
+                f"snapshots must be a list of 1 to {_GIT_MAX_SNAPSHOTS} sources"
+            )
+        notes = payload.get("notes")
+        if notes is not None:
+            notes = _git_string_list(notes, "notes", _GIT_MAX_NOTES)
+        self._json(
+            200,
+            track_git(
+                [
+                    _git_source(item, f"snapshots[{index}]")
+                    for index, item in enumerate(snapshots)
+                ],
+                max_changes=_git_int(payload, "max_changes", 500, 1, 500),
+                notes=notes,
+            ),
+        )
+
+    # --- Series read-only routes (ETAPA 003/T011) ---------------------------
+    # Cada rota começa pelo guarda de módulo "analytics" e devolve apenas o
+    # resultado das funções puras das séries. Nenhuma rota escreve no banco,
+    # aceita caminhos, agenda trabalho ou acessa a rede.
+
+    @_series_endpoint
+    def api_series_inventory(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(payload, {"events", "source"}, "series inventory fields")
+        self._json(200, _series_jsonable(inventory_series(_series_source(payload))))
+
+    @_series_endpoint
+    def api_series_validate(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"events", "source", "provenance", "schema", "max_issues"},
+            "series validate fields",
+        )
+        kwargs: dict[str, object] = {}
+        if "provenance" in payload:
+            kwargs["source"] = _series_text(
+                payload["provenance"], "provenance", _SERIES_MAX_FIELD_CHARS
+            )
+        if "schema" in payload:
+            schema = payload["schema"]
+            if not isinstance(schema, dict) or len(schema) > len(_SERIES_SCHEMA_FIELDS):
+                raise ValidationError("schema must be a JSON object of known schema fields")
+            _reject_unknown_fields(schema, _SERIES_SCHEMA_FIELDS, "series schema fields")
+            kwargs["schema"] = {
+                name: _series_string_list(value, f"schema.{name}", 64)
+                for name, value in schema.items()
+            }
+        if "max_issues" in payload:
+            kwargs["max_issues"] = _series_int(payload, "max_issues", 500, 1, 500)
+        self._json(
+            200,
+            _series_jsonable(validate_series(_series_source(payload), **kwargs)),
+        )
+
+    @_series_endpoint
+    def api_series_classify(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {
+                "events", "source", "bucket_seconds", "window", "threshold",
+                "min_count", "min_samples", "gap_factor", "series_id_value",
+            },
+            "series classify fields",
+        )
+        kwargs: dict[str, object] = {}
+        for name, default, low, high in (
+            ("bucket_seconds", 3600, 1, 604_800),
+            ("window", 3, 1, 30),
+            ("min_count", 1, 1, 1000),
+            ("min_samples", 4, 1, 20_000),
+        ):
+            if name in payload:
+                kwargs[name] = _series_int(payload, name, default, low, high)
+        for name, default, low, high in (
+            ("threshold", 2.0, 1.0, 1000.0),
+            ("gap_factor", 3.0, 1.0, 1000.0),
+        ):
+            if name in payload:
+                kwargs[name] = _series_number(payload, name, default, low, high)
+        if "series_id_value" in payload:
+            kwargs["series_id_value"] = _series_text(
+                payload["series_id_value"], "series_id_value", 200
+            )
+        result = classify_series(_series_source(payload), **kwargs)
+        self._json(200, _series_jsonable(result))
+
+    @_series_endpoint
+    def api_series_explain(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {
+                "events", "source", "provenance", "annotations", "annotated_at",
+                "bucket_seconds", "window", "threshold", "max_statements",
+                "max_evidence_refs",
+            },
+            "series explain fields",
+        )
+        kwargs: dict[str, object] = {}
+        if "provenance" in payload:
+            kwargs["source"] = _series_text(
+                payload["provenance"], "provenance", _SERIES_MAX_FIELD_CHARS
+            )
+        if "annotations" in payload:
+            annotations = payload["annotations"]
+            if not isinstance(annotations, (list, dict)) or len(annotations) > _SERIES_MAX_ITEMS:
+                raise ValidationError(
+                    "annotations must be a JSON object or a list of at most "
+                    f"{_SERIES_MAX_ITEMS} annotations"
+                )
+            kwargs["annotations"] = annotations
+        if "annotated_at" in payload:
+            kwargs["annotated_at"] = _series_text(
+                payload["annotated_at"], "annotated_at", 128
+            )
+        if "bucket_seconds" in payload:
+            kwargs["bucket_seconds"] = _series_int(payload, "bucket_seconds", 3600, 1, 604_800)
+        if "window" in payload:
+            kwargs["window"] = _series_int(payload, "window", 3, 1, 30)
+        if "threshold" in payload:
+            kwargs["threshold"] = _series_number(payload, "threshold", 2.0, 1.0, 1000.0)
+        if "max_statements" in payload:
+            kwargs["max_statements"] = _series_int(payload, "max_statements", 300, 1, 300)
+        if "max_evidence_refs" in payload:
+            kwargs["max_evidence_refs"] = _series_int(
+                payload, "max_evidence_refs", 500, 1, 500
+            )
+        self._json(
+            200,
+            _series_jsonable(explain_series(_series_source(payload), **kwargs)),
+        )
+
+    @_series_endpoint
+    def api_series_export(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {
+                "events", "source", "format", "columns", "max_records",
+                "max_columns", "max_bytes", "max_text", "strict",
+            },
+            "series export fields",
+        )
+        file_format = _series_choice(
+            payload.get("format", "json"), "format", _SERIES_EXPORT_FORMATS
+        )
+        kwargs: dict[str, object] = {
+            "max_records": _series_int(payload, "max_records", 2000, 1, 2000),
+            "max_columns": _series_int(payload, "max_columns", 64, 1, 64),
+            "max_bytes": _series_int(payload, "max_bytes", 4 * 1024 * 1024, 1, 4 * 1024 * 1024),
+            "max_text": _series_int(payload, "max_text", 100_000, 1, 100_000),
+            "strict": _series_bool(payload, "strict"),
+        }
+        if "columns" in payload:
+            kwargs["columns"] = _series_string_list(
+                payload["columns"], "columns", _SERIES_MAX_COLUMNS
+            )
+        result = exportar_result(_series_source(payload), format=file_format, **kwargs)
+        data = dict(result.as_dict())
+        data["content"] = _series_content(data.get("content", ""))
+        self._json(200, data)
+
+    @_series_endpoint
+    def api_series_report(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"events", "source", "sections", "format", "max_items"},
+            "series report fields",
+        )
+        sections = payload.get("sections")
+        if sections is not None:
+            if isinstance(sections, str):
+                sections = _series_text(sections, "sections", 4096)
+            else:
+                sections = _series_string_list(sections, "sections", 8)
+        file_format = _series_choice(
+            payload.get("format", "json"), "format", _SERIES_REPORT_FORMATS
+        )
+        max_items = _series_int(payload, "max_items", 100, 1, 100)
+        events = _series_source(payload)
+        report = series_report_sections(events, sections=sections, max_items=max_items)
+        content = render_series_report(
+            events, sections=sections, format=file_format, report=report,
+            max_items=max_items,
+        )
+        self._json(
+            200,
+            {
+                "format": file_format,
+                "content": _series_content(content),
+                "report": _series_jsonable(report),
+            },
+        )
+
+    @_series_endpoint
+    def api_series_integrity(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"events", "source", "seal", "declared_digest", "algorithm", "mode"},
+            "series integrity fields",
+        )
+        events = _series_source(payload)
+        mode = _series_choice(
+            payload.get("mode", "verify" if ("seal" in payload or "declared_digest" in payload) else "seal"),
+            "mode",
+            _SERIES_INTEGRITY_MODES,
+        )
+        if mode == "verify":
+            if "seal" not in payload and "declared_digest" not in payload:
+                raise ValidationError("seal or declared_digest is required when mode is verify")
+            # The core reader accepts only a digest string or a mapping: any
+            # other shape raises TypeError, which the generic dispatcher does
+            # not turn into an HTTP response. Validate the declaration here so
+            # malformed input keeps the standard 400 envelope.
+            declared_digest: str | None = None
+            if "declared_digest" in payload:
+                declared_digest = _series_text(
+                    payload["declared_digest"], "declared_digest", 200
+                )
+            if "seal" in payload:
+                declared_seal = payload["seal"]
+                if not isinstance(declared_seal, (str, dict)):
+                    raise ValidationError("seal must be a digest string or a JSON object")
+                seal_value: object = declared_seal
+            else:
+                # A declared digest alone is a documented verify mode. Present
+                # it as the declared head: the core fails closed on a headless
+                # mapping, so an empty object could never verify a series.
+                seal_value = {"head": declared_digest} if declared_digest is not None else {}
+            kwargs: dict[str, object] = {}
+            if declared_digest is not None:
+                kwargs["declared_digest"] = declared_digest
+            self._json(
+                200,
+                _series_jsonable(verify_series_seal(events, seal_value, **kwargs)),
+            )
+            return
+        algorithm = payload.get("algorithm", "sha256")
+        if not isinstance(algorithm, str) or algorithm.strip().casefold() != "sha256":
+            raise ValidationError("algorithm must be sha256")
+        digest = series_digest(events, algorithm="sha256")
+        if mode == "digest":
+            self._json(200, {"format": "series-digest", "digest": digest})
+            return
+        self._json(200, _series_jsonable(seal_series(events, algorithm="sha256")))
+
+    @_series_endpoint
+    def api_series_index(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(payload, {"events", "source", "query"}, "series index fields")
+        index = build_series_index(_series_source(payload))
+        result: dict[str, object] = {"index": _series_jsonable(index)}
+        if "query" in payload:
+            filters = payload["query"]
+            if not isinstance(filters, dict):
+                raise ValidationError("query must be a JSON object")
+            _reject_unknown_fields(filters, _SERIES_INDEX_QUERY_FIELDS, "series index query fields")
+            kwargs: dict[str, object] = {}
+            if "signature" in filters:
+                kwargs["signature"] = _series_text(filters["signature"], "query.signature", 256)
+            if "provenance" in filters:
+                value = filters["provenance"]
+                kwargs["provenance"] = (
+                    _series_text(value, "query.provenance", 256)
+                    if isinstance(value, str)
+                    else _series_string_list(value, "query.provenance", 64)
+                )
+            if "since" in filters:
+                kwargs["since"] = _series_text(filters["since"], "query.since", 128)
+            if "until" in filters:
+                kwargs["until"] = _series_text(filters["until"], "query.until", 128)
+            if "limit" in filters:
+                kwargs["limit"] = _series_int(filters, "limit", 50, 1, 1000)
+            result["query"] = _series_jsonable(query_series_index(index, **kwargs))
+        self._json(200, result)
+
+    @_series_endpoint
+    def api_series_watch(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        """Compare an in-memory watch state with the supplied series.
+
+        The offline watch module persists to an explicit operator path. HTTP
+        callers are never allowed to name a path, so this route performs only
+        the read-only baseline/change computation and returns no state file.
+        """
+        self._module(_SERIES_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {
+                "events", "source", "state", "baseline", "name", "max_diff", "notes",
+            },
+            "series watch fields",
+        )
+        if "state" in payload and "baseline" in payload:
+            raise ValidationError("exactly one of state or baseline is allowed")
+        max_diff = _series_int(payload, "max_diff", 500, 1, 500)
+        if "name" in payload:
+            _series_text(payload["name"], "name", 200)
+        if "notes" in payload:
+            _series_string_list(payload["notes"], "notes", 50)
+        events = _series_source(payload)
+        records = coerce_events(events)
+        inventory = _series_jsonable(inventory_series(records))
+        raw_series = inventory.get("series", []) if isinstance(inventory, dict) else []
+        current: list[str] = sorted(
+            {
+                entry["series_id"]
+                for entry in raw_series
+                if isinstance(entry, dict)
+                and isinstance(entry.get("series_id"), str)
+                and entry["series_id"]
+            }
+        )
+        previous: list[str] = []
+        state = payload.get("state")
+        if state is not None:
+            if not isinstance(state, dict):
+                raise ValidationError("state must be a JSON object")
+            _reject_unknown_fields(state, _SERIES_WATCH_STATE_FIELDS, "series watch state fields")
+            if "series" in state:
+                previous = _series_string_list(state["series"], "state.series", max_diff)
+            if "head" in state:
+                _series_text(state["head"], "state.head", 200)
+            if "name" in state:
+                _series_text(state["name"], "state.name", 200)
+        elif "baseline" in payload:
+            # A baseline may be supplied as previously observed events instead
+            # of a state object; it is read only and never persisted.
+            baseline = payload["baseline"]
+            if not isinstance(baseline, (list, dict, str)):
+                raise ValidationError("baseline must be an event list, object or JSON text")
+            if isinstance(baseline, str):
+                baseline = _series_text(baseline, "baseline", _SERIES_MAX_TEXT_CHARS)
+            baseline_inventory = _series_jsonable(
+                inventory_series(coerce_events(baseline))
+            )
+            raw_baseline = (
+                baseline_inventory.get("series", [])
+                if isinstance(baseline_inventory, dict)
+                else []
+            )
+            previous = sorted(
+                {
+                    entry["series_id"]
+                    for entry in raw_baseline
+                    if isinstance(entry, dict)
+                    and isinstance(entry.get("series_id"), str)
+                    and entry["series_id"]
+                }
+            )
+        before, after = set(previous), set(current)
+        added = sorted(after - before)[:max_diff]
+        removed = sorted(before - after)[:max_diff]
+        has_previous = state is not None or "baseline" in payload
+        status = (
+            "baseline" if not has_previous else "changed" if added or removed else "unchanged"
+        )
+        self._json(
+            200,
+            {
+                "format": "series-watch",
+                "status": status,
+                "series_id": series_id(records),
+                "head": series_digest(records),
+                "baseline": previous[:max_diff],
+                "current": current[:max_diff],
+                "added": added,
+                "removed": removed,
+                "valid": True,
+                "issues": [],
+                "notes": [
+                    "Offline comparison only: no watch state file was written.",
+                    "A classification is a lead for review, not an attribution.",
+                ],
+                "totals": {
+                    "series": len(current),
+                    "added": len(added),
+                    "removed": len(removed),
+                    "truncated": len(current) > max_diff,
+                },
+            },
+        )
+
+    # --- CTI bundle read-only routes (ETAPA 004/T007) ----------------------
+    # Cada rota começa pelo guarda de módulo "cti-exchange" e devolve apenas o
+    # resultado das funções puras dos módulos CTI. Nenhuma rota escreve no
+    # banco, aceita caminhos, agenda trabalho ou acessa a rede.
+
+    @_cti_endpoint
+    def api_cti_bundle_inventory(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"bundle", "source", "objects", "max_items"}, "cti inventory fields"
+        )
+        (inventory_cti,) = _cti_core("cti_bundle_inventory", "inventory_cti")
+        result = _cti_call(
+            inventory_cti,
+            _cti_bundle(payload),
+            max_items=_cti_int(payload, "max_items", 100, 1, 1000),
+        )
+        self._json(200, _cti_jsonable(result))
+
+    @_cti_endpoint
+    def api_cti_bundle_validate(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"bundle", "source", "objects", "max_issues", "provenance"},
+            "cti validate fields",
+        )
+        kwargs: dict[str, object] = {}
+        if "max_issues" in payload:
+            kwargs["max_issues"] = _cti_int(payload, "max_issues", 500, 1, 500)
+        if "provenance" in payload:
+            kwargs["source"] = _cti_text(payload["provenance"], "provenance")
+        (validate_cti,) = _cti_core("cti_bundle_integrity", "validate_cti")
+        self._json(200, _cti_jsonable(_cti_call(validate_cti, _cti_bundle(payload), **kwargs)))
+
+    @_cti_endpoint
+    def api_cti_bundle_compare(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"before", "after", "mode", "max_entries"}, "cti compare fields"
+        )
+        mode = _cti_choice(payload.get("mode", "diff"), "mode", _CTI_COMPARE_MODES)
+        before = _cti_bundle_value(payload.get("before"), "before")
+        after = _cti_bundle_value(payload.get("after"), "after")
+        (compare_cti_bundles,) = _cti_core("cti_bundle_compare", "compare_cti_bundles")
+        result = _cti_call(
+            compare_cti_bundles,
+            before,
+            after,
+            mode=mode,
+            max_entries=_cti_int(payload, "max_entries", 1000, 1, 1000),
+        )
+        self._json(200, _cti_jsonable(result))
+
+    @_cti_endpoint
+    def api_cti_bundle_integrity(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {"bundle", "source", "objects", "declared_digests", "algorithm"},
+            "cti integrity fields",
+        )
+        declared = payload.get("declared_digests")
+        if declared is not None:
+            if not isinstance(declared, dict) or len(declared) > 2000:
+                raise ValidationError(
+                    "declared_digests must be a JSON object of at most 2000 entries"
+                )
+            declared = {
+                _cti_text(key, "declared_digests key", 200): _cti_text(
+                    value, f"declared_digests[{key}]", 200
+                )
+                for key, value in declared.items()
+            }
+        algorithm = payload.get("algorithm", "sha256")
+        if not isinstance(algorithm, str) or algorithm.strip().casefold() != "sha256":
+            raise ValidationError("algorithm must be sha256")
+        (verify_cti_integrity,) = _cti_core(
+            "cti_bundle_integrity", "verify_cti_integrity"
+        )
+        result = _cti_call(
+            verify_cti_integrity,
+            _cti_bundle(payload),
+            declared_digests=declared,
+            declared_hashes=declared,
+            algorithm="sha256",
+        )
+        self._json(200, _cti_jsonable(result))
+
+    @_cti_endpoint
+    def api_cti_bundle_explain(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"bundle", "source", "objects", "max_statements"}, "cti explain fields"
+        )
+        (explain_cti,) = _cti_core("cti_bundle_reporting", "explain_cti")
+        result = _cti_call(
+            explain_cti,
+            _cti_bundle(payload),
+            max_statements=_cti_int(payload, "max_statements", 200, 1, 200),
+        )
+        self._json(200, _cti_jsonable(result))
+
+    @_cti_endpoint
+    def api_cti_bundle_export(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload,
+            {
+                "bundle", "source", "objects", "format", "columns",
+                "max_rows", "max_bytes",
+            },
+            "cti export fields",
+        )
+        file_format = _cti_choice(
+            payload.get("format", "json"), "format", _CTI_EXPORT_FORMATS
+        )
+        columns = payload.get("columns")
+        if columns is not None:
+            columns = _cti_string_list(columns, "columns", 64)
+        (export_cti,) = _cti_core("cti_bundle_reporting", "export_cti")
+        result = _cti_call(
+            export_cti,
+            _cti_bundle(payload),
+            format=file_format,
+            columns=columns,
+            max_rows=_cti_int(payload, "max_rows", 500, 1, 500),
+            max_bytes=_cti_int(payload, "max_bytes", 4 * 1024 * 1024, 1, 4 * 1024 * 1024),
+        )
+        if isinstance(result, dict) and "content" in result:
+            data = dict(result)
+            data["content"] = _cti_content(data["content"])
+        else:
+            data = {"format": file_format, "content": _cti_content(result)}
+        self._json(200, data)
+
+    @_cti_endpoint
+    def api_cti_bundle_report(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"bundle", "source", "objects", "sections", "max_items"},
+            "cti report fields",
+        )
+        sections = payload.get("sections")
+        if sections is not None:
+            if isinstance(sections, str):
+                sections = _cti_text(sections, "sections", 4096)
+                chosen = [part.strip().casefold() for part in sections.split(",") if part.strip()]
+            else:
+                sections = _cti_string_list(sections, "sections", 10)
+                chosen = [part.strip().casefold() for part in sections if part.strip()]
+            for name in chosen:
+                if name not in _CTI_REPORT_SECTIONS and name != "all":
+                    raise ValidationError(
+                        "sections must be one of: "
+                        + ", ".join(sorted(_CTI_REPORT_SECTIONS))
+                    )
+        (cti_report_sections,) = _cti_core(
+            "cti_bundle_reporting", "cti_report_sections"
+        )
+        result = _cti_report_call(
+            cti_report_sections,
+            _cti_bundle(payload),
+            sections,
+            _cti_int(payload, "max_items", 100, 1, 100),
+        )
+        self._json(200, _cti_jsonable(result))
+
+    @_cti_endpoint
+    def api_cti_bundle_index(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"bundle", "source", "objects", "query"}, "cti index fields"
+        )
+        (index_cti, query_cti_index) = _cti_core(
+            "cti_bundle_inventory", "index_cti", "query_cti_index"
+        )
+        result = _cti_call(index_cti, _cti_bundle(payload))
+        data: dict[str, object] = {"index": _cti_jsonable(result)}
+        if "query" in payload:
+            filters = payload["query"]
+            if not isinstance(filters, dict):
+                raise ValidationError("query must be a JSON object")
+            _reject_unknown_fields(filters, _CTI_INDEX_QUERY_FIELDS, "cti index query fields")
+            checked: dict[str, object] = {}
+            for name, value in filters.items():
+                if name == "limit":
+                    checked[name] = _cti_int(filters, name, 50, 1, 1000)
+                else:
+                    checked[name] = _cti_text(value, f"query.{name}", 256)
+            data["query"] = _cti_jsonable(
+                _cti_call(query_cti_index, result, **checked)
+            ) if query_cti_index is not None else checked
+        self._json(200, data)
+
+    @_cti_endpoint
+    def api_cti_bundle_track(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: Any
+    ) -> None:
+        self._module(_CTI_MODULE_ID)
+        _reject_unknown_fields(
+            payload, {"snapshots", "max_changes", "notes"}, "cti track fields"
+        )
+        snapshots = payload.get("snapshots")
+        if not isinstance(snapshots, list) or not 1 <= len(snapshots) <= _CTI_MAX_SNAPSHOTS:
+            raise ValidationError(
+                f"snapshots must be a list of 1 to {_CTI_MAX_SNAPSHOTS} bundles"
+            )
+        notes = payload.get("notes")
+        if notes is not None:
+            notes = _cti_string_list(notes, "notes", _CTI_MAX_NOTES)
+        (track_cti,) = _cti_core("cti_bundle_reporting", "track_cti")
+        result = _cti_call(
+            track_cti,
+            [
+                _cti_bundle_value(item, f"snapshots[{index}]")
+                for index, item in enumerate(snapshots)
+            ],
+            max_changes=_cti_int(payload, "max_changes", 500, 1, 500),
+            notes=notes,
+        )
+        self._json(200, _cti_jsonable(result))
+
+    # Offline Nmap read-only surface (ETAPA 005/T005). No active scanning,
+    # no network; the analyst supplies the XML export in the request body.
+    @staticmethod
+    def _nmap_source(payload: object, *names: str) -> object:
+        _reject_unknown_fields(payload, set(names) | {"format", "sections", "declared_digest"}, "nmap fields")
+        if not isinstance(payload, dict):
+            raise ValidationError("nmap payload must be an object")
+        from . import nmap_offline as nmap_mod
+        def body_xml(name: str) -> bytes:
+            value = payload.get(name)
+            if not isinstance(value, str):
+                raise ValidationError(f"{name} must be XML text")
+            # Always bytes: coerce_source treats a str without "<" as a
+            # filesystem path, and an HTTP caller must never name a path.
+            return nmap_mod.coerce_source(value.encode("utf-8"))
+
+        try:
+            if len(names) == 1:
+                return body_xml(names[0])
+            return tuple(body_xml(n) for n in names)
+        except (nmap_mod.NmapError, TypeError) as exc:
+            raise ValidationError(str(exc)) from exc
+
+    def _nmap_emit(self, handler: object, *args: object, **kwargs: object) -> None:
+        _reject_unknown_fields({}, set(), "nmap empty fields")
+        self._json(200, _cti_jsonable(handler(*args, **kwargs)))
+
+    def api_nmap_inventory(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.inventory_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_validate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.validate_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_classify(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.classify_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_correlate(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.correlate_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_explain(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.explain_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_index(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        self._nmap_emit(nmap_mod.index_nmap, self._nmap_source(payload, "xml"))
+
+    def api_nmap_integrity(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        source = self._nmap_source(payload, "xml")
+        digest = payload.get("declared_digest")
+        if digest is not None and not isinstance(digest, str):
+            raise ValidationError("declared_digest must be a string")
+        self._nmap_emit(nmap_mod.verify_nmap_integrity, source, digest)
+
+    def api_nmap_export(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        fmt = payload.get("format", "json")
+        if fmt not in nmap_mod.FORMATS:
+            raise ValidationError(f"INVALID_FORMAT: {fmt}")
+        self._json(200, {"content": nmap_mod.export_nmap(self._nmap_source(payload, "xml"), fmt)})
+
+    def api_nmap_report(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        sections = payload.get("sections")
+        if sections is not None and not isinstance(sections, list):
+            raise ValidationError("sections must be a list")
+        self._nmap_emit(nmap_mod.report_nmap, self._nmap_source(payload, "xml"), sections)
+
+    def api_nmap_compare(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        left, right = self._nmap_source(payload, "left", "right")
+        self._nmap_emit(nmap_mod.compare_nmap, left, right)
+
+    def api_nmap_detect_changes(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        left, right = self._nmap_source(payload, "left", "right")
+        self._nmap_emit(nmap_mod.detect_nmap_changes, left, right)
+
+    def api_nmap_track(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("file-intelligence")
+        from . import nmap_offline as nmap_mod
+        left, right = self._nmap_source(payload, "left", "right")
+        self._nmap_emit(nmap_mod.track_nmap, left, right)
+
     # 107 aliases estáticos; nenhum handler é escolhido por nome do cliente.
     def _w3_route_handler(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
@@ -3806,6 +5429,55 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
         "api_print_report",
         MAX_BODY_BYTES,
     ),
+    # Git read-only surface (ETAPA 002/T008). All verbs are POST because the
+    # analyst-supplied snapshot travels in the JSON body; none of them mutate
+    # workspace state and all keep the ordinary 1 MiB body cap.
+    ("POST", re.compile(r"^/api/git/inventory$"), "api_git_inventory", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/validate$"), "api_git_validate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/compare$"), "api_git_compare", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/integrity$"), "api_git_integrity", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/explain$"), "api_git_explain", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/export$"), "api_git_export", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/report$"), "api_git_report", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/index$"), "api_git_index", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/git/track$"), "api_git_track", MAX_BODY_BYTES),
+    # Series read-only surface (ETAPA 003/T011). All nine verbs take the
+    # event snapshot in the JSON body, keep the ordinary 1 MiB body cap and
+    # gate on the analytics module; none of them mutates case or schema state.
+    ("POST", re.compile(r"^/api/series/inventory$"), "api_series_inventory", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/validate$"), "api_series_validate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/classify$"), "api_series_classify", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/explain$"), "api_series_explain", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/export$"), "api_series_export", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/report$"), "api_series_report", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/integrity$"), "api_series_integrity", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/index$"), "api_series_index", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/series/watch$"), "api_series_watch", MAX_BODY_BYTES),
+    # CTI bundle read-only surface (ETAPA 004/T007). All nine verbs take the
+    # analyst-supplied bundle in the JSON body, keep the ordinary 1 MiB body
+    # cap and gate on cti-exchange; none mutates case or schema state.
+    ("POST", re.compile(r"^/api/cti-bundle/inventory$"), "api_cti_bundle_inventory", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/validate$"), "api_cti_bundle_validate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/compare$"), "api_cti_bundle_compare", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/integrity$"), "api_cti_bundle_integrity", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/explain$"), "api_cti_bundle_explain", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/export$"), "api_cti_bundle_export", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/report$"), "api_cti_bundle_report", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/index$"), "api_cti_bundle_index", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/cti-bundle/track$"), "api_cti_bundle_track", MAX_BODY_BYTES),
+    # Nmap offline read-only surface (ETAPA 005). Twelve verbs, no active scan.
+    ("POST", re.compile(r"^/api/nmap/inventory$"), "api_nmap_inventory", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/validate$"), "api_nmap_validate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/classify$"), "api_nmap_classify", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/correlate$"), "api_nmap_correlate", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/explain$"), "api_nmap_explain", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/export$"), "api_nmap_export", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/report$"), "api_nmap_report", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/index$"), "api_nmap_index", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/integrity$"), "api_nmap_integrity", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/compare$"), "api_nmap_compare", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/detect-changes$"), "api_nmap_detect_changes", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/nmap/track$"), "api_nmap_track", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/w3/acquisition/catalog$"), "api_w3_acquisition_catalog", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/preflight$"), "api_w3_acquisition_preflight", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/w3/acquisition/inspect$"), "api_w3_acquisition_inspect", MAX_BODY_BYTES),
