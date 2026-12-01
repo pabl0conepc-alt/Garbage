@@ -37,6 +37,7 @@ from .offline_common import (
     drop_people,
     export_table,
     is_people_key,
+    json_depth_ok,
     stable_id,
     verify_digests,
 )
@@ -159,11 +160,15 @@ def coerce_source(source: Any) -> Any:
     if not text:
         raise EndpointError("JSON_INVALID: empty export")
     try:
-        return json.loads(text)
+        whole = json.loads(text)
     except RecursionError as exc:
         raise EndpointError("JSON_INVALID: nesting too deep") from exc
     except ValueError:
         pass
+    else:
+        if not json_depth_ok(whole):
+            raise EndpointError("JSON_INVALID: nesting too deep")
+        return whole
     lines = []
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip():
@@ -171,9 +176,12 @@ def coerce_source(source: Any) -> Any:
         if len(lines) >= MAX_ROWS:
             raise EndpointError("ROW_LIMIT: too many log lines")
         try:
-            lines.append((number, json.loads(line)))
+            parsed = json.loads(line)
         except (ValueError, RecursionError) as exc:
             raise EndpointError(f"JSON_INVALID: line {number}: {exc}") from exc
+        if not json_depth_ok(parsed):
+            raise EndpointError(f"JSON_INVALID: nesting too deep on line {number}")
+        lines.append((number, parsed))
     return {"__jsonl__": lines}
 
 

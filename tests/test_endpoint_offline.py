@@ -160,8 +160,15 @@ class ReaderTests(unittest.TestCase):
             ep.parse_endpoint_export({"something": 1})
         with self.assertRaisesRegex(ep.EndpointError, "TOO_LARGE"):
             ep.coerce_source(b" " * (ep.MAX_BYTES + 1))
+        # Depth is bounded by MAX_DEPTH, not by the interpreter's C stack:
+        # 200 levels parse on every CPython, so only the explicit bound
+        # can refuse them.
+        with self.assertRaisesRegex(ep.EndpointError, "JSON_INVALID: nesting"):
+            ep.coerce_source("[" * 200 + "]" * 200)
         with self.assertRaisesRegex(ep.EndpointError, "JSON_INVALID"):
             ep.coerce_source("[" * 100000 + "]" * 100000)
+        with self.assertRaisesRegex(ep.EndpointError, "JSON_INVALID: nesting"):
+            ep.coerce_source("\n".join(['{"hostIdentifier": "h", "x": ' + "[" * 200 + "]" * 200 + "}"]))
         with self.assertRaises(TypeError):
             ep.coerce_source(3.5)
         bad = ep.parse_endpoint_export({"hosts": ["x", {"uuid": "U", "software": "nope"}]})

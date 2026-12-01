@@ -102,6 +102,8 @@ class ReaderTests(unittest.TestCase):
             dba.parse_db_export(b" " * (dba.MAX_BYTES + 1))
         with self.assertRaises(TypeError):
             dba.parse_db_export(42)
+        with self.assertRaisesRegex(dba.DbAuditError, "JSON_INVALID: nesting"):
+            dba.parse_db_export('{"columns": ' + "[" * 200 + "]" * 200 + "}")
         parsed = dba.parse_db_export({"columns": ["x", {"table_name": "t"}], "table_privileges": "no"})
         codes = {i["code"] for i in parsed["issues"]}
         self.assertTrue({"ROW_NOT_OBJECT", "MISSING_FIELD", "TABLE_NOT_LIST"} <= codes)

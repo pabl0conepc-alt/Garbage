@@ -151,6 +151,27 @@ def export_table(records: Iterable[dict], columns: Sequence[str], fmt: str) -> s
     return f"<table><tr>{head}</tr>{body}</table>"
 
 
+MAX_JSON_DEPTH = 64
+
+
+def json_depth_ok(value: Any, max_depth: int = MAX_JSON_DEPTH) -> bool:
+    """Whether ``value`` nests at most ``max_depth`` containers deep.
+
+    Iterative on purpose. CPython's own limit on JSON nesting depends on the
+    C stack of the machine (3.14 parses 100,000 levels on one host and
+    raises RecursionError on another), so the bound has to be explicit.
+    """
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (dict, list)):
+            if depth > max_depth:
+                return False
+            children = item.values() if isinstance(item, dict) else item
+            stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
+    return True
+
+
 def load_json(source: Any, max_bytes: int, error: type = OfflineError) -> Any:
     """Decode a JSON export from text, bytes, a dict/list or a ``pathlib.Path``.
 
@@ -174,8 +195,11 @@ def load_json(source: Any, max_bytes: int, error: type = OfflineError) -> Any:
     if len(data) > max_bytes:
         raise error("TOO_LARGE")
     try:
-        return json.loads(data.decode("utf-8", "replace").lstrip("﻿"))
+        value = json.loads(data.decode("utf-8", "replace").lstrip("\ufeff"))
     except RecursionError as exc:
         raise error("JSON_INVALID: nesting too deep") from exc
     except ValueError as exc:
         raise error(f"JSON_INVALID: {exc}") from exc
+    if not json_depth_ok(value):
+        raise error("JSON_INVALID: nesting too deep")
+    return value
