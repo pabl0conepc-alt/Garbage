@@ -42,7 +42,7 @@ zipapp. There is no telemetry, no cloud account and no hidden collection.
 | Live URL check | On request: every redirect hop (status, address, server), the final page read without running it (title, forms and where a password field posts, other hosts it loads, frames, obfuscated scripts, downloads, technologies) and a screenshot from a headless Chromium or Firefox with a throwaway profile, JavaScript off unless chosen; stored with its screenshot |
 | Ransomware leak sites | Whether the organisation behind a domain or CNPJ appears as a victim in ransomware groups' posts tracked by ransomware.live (same domain, same name, or only a mention in another victim's description) |
 | Phishing lists | OpenPhish, Phishing Army, Block List Project and Phishing.Database downloaded whole and matched locally for domains and URLs, including names listed under the domain |
-| File intelligence | ClamAV verdict for every analysed file when ClamAV is installed (clamd socket, or clamscan); readable text of Word, Excel, PowerPoint, OpenDocument, EPUB, PDF, RTF and HTML, and OCR of images and scanned PDFs when Tesseract is installed (pdftoppm from Poppler for PDF pages); bounded static analysis of PDF, OOXML/ZIP, TAR, GZIP, images, ELF, PE and Mach-O; YARA rules; TLSH/ssdeep; EXIF with GPS; perceptual hashes (pHash/dHash) and similar images |
+| File intelligence | ClamAV verdict for every analysed file when ClamAV is installed (clamd socket, or clamscan); readable text of Word, Excel, PowerPoint, OpenDocument, EPUB, PDF, RTF and HTML, and OCR of images and scanned PDFs when Tesseract is installed (pdftoppm from Poppler for PDF pages); bounded static analysis of PDF, OOXML/ZIP, TAR, GZIP, images, PCAP/PCAPNG, ELF, PE and Mach-O; DNS/TLS/HTTP names from captures; YARA rules; TLSH/ssdeep; EXIF with GPS; perceptual hashes (pHash/dHash) and similar images |
 | GEOINT | Local world map (Natural Earth) with EXIF positions of analysed images and JPEG evidence, approximate network locations and points the analyst adds to a case, always with origin and precision; GeoJSON and KML export |
 | CTI | Offline MITRE ATT&CK with case techniques and threat-actor profiles (groups ranked by techniques shared with a case, never as attribution), Sigma rules from SigmaHQ, TAXII 2.1 client, CISA KEV, NVD/EPSS/OSV, STIX 2.1 / MISP / IOC export with TLP |
 | MISP and OpenCTI | Send a case to your own MISP (as an event, updated on resend) or OpenCTI (observables plus one report), and see in every multi-source search whether the value is already in your MISP events or OpenCTI observables; internal servers on private addresses are allowed when you say so |
@@ -174,8 +174,8 @@ new artifact. The zipapp still requires Python 3.10+ on the target machine.
   `GARBAGE_CLAMD`) answers in milliseconds, otherwise `clamscan` is used
   (`GARBAGE_CLAMSCAN`); run `freshclam` to keep its signatures current; results include
   hashes, format, entropy, strings, metadata, structure, findings, binary
-  hardening markers and embedded indicators. An analysis can be attached to an
-  open case as evidence.
+  hardening markers, PCAP/PCAPNG protocol and name triage, and embedded
+  indicators. An analysis can be attached to an open case as evidence.
 - **Evidence** — upload with acquisition context, verify integrity, preview
   supported images.
 - **Sources** — record where material came from and how it was obtained.

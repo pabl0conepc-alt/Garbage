@@ -92,6 +92,15 @@ Esses limites impedem loops e alocações sem cota superior. O módulo não
 persiste nada, não registra horário local e não faz inferência sobre
 identidades: apenas contagens derivadas dos bytes fornecidos.
 
+## File Intelligence
+
+O envio de um `.pcap`, `.pcapng` ou `.cap` em File Intelligence valida a
+captura com `validate_pcap` e acrescenta `structure.capture`: formato,
+LinkType, contagem de pacotes, IPv4/IPv6, TCP/UDP/ICMP, primeiro/último
+timestamp e até 192 nomes de perguntas DNS, TLS SNI e HTTP Host. O parser C
+opcional (`native/c/pcap.c`) devolve a mesma forma; sem ele, o caminho Python
+usa `iter_packets`. Nenhum pacote é reproduzido ou transmitido.
+
 ## Testes
 
 `tests/test_pcap_offline.py` usa apenas capturas sintéticas montadas com

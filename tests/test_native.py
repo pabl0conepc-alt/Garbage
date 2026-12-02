@@ -10,6 +10,12 @@ from garbage_intel import native
 from garbage_intel.modules import hardening
 from garbage_intel.modules.file_intel import analyze_bytes
 from garbage_intel.modules.lookalikes import find_domain_lookalikes
+from garbage_intel.modules.pcap_triage import scan_capture
+
+try:
+    from pcap_fixtures import classic_pcap, pcapng
+except ModuleNotFoundError:  # ``python -m unittest tests.test_native``
+    from tests.pcap_fixtures import classic_pcap, pcapng
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = Path(os.environ.get("GARBAGE_NATIVE_DIR", ROOT / "native" / "build"))
@@ -237,6 +243,49 @@ class NativeEngineTests(unittest.TestCase):
                 native._RUST = original
             self.assertEqual(native_distance, fallback_distance, (left, right))
             self.assertEqual(native.domain_skeleton(left), fallback_skeleton)
+
+    def test_pcap_native_and_fallback_match(self):
+        for name, data in (("pcap", classic_pcap()), ("pcapng", pcapng())):
+            native_result = scan_capture(data)
+            original = native._C_PCAP
+            native._C_PCAP = False
+            try:
+                fallback = scan_capture(data)
+            finally:
+                native._C_PCAP = original
+            self.assertEqual(native_result["engine"], "c-native", name)
+            self.assertEqual(fallback["engine"], "python-fallback", name)
+            for key in (
+                "format",
+                "link_type",
+                "packet_count",
+                "captured_bytes",
+                "protocols",
+                "first_timestamp",
+                "last_timestamp",
+                "truncated",
+                "names_truncated",
+            ):
+                self.assertEqual(native_result[key], fallback[key], (name, key))
+            self.assertEqual(
+                sorted(native_result["names"], key=lambda item: (item["kind"], item["value"])),
+                sorted(fallback["names"], key=lambda item: (item["kind"], item["value"])),
+            )
+
+    def test_pcap_names_cover_dns_http_and_tls(self):
+        result = scan_capture(classic_pcap())
+        names = {(item["kind"], item["value"]) for item in result["names"]}
+        self.assertIn(("dns", "example.com"), names)
+        self.assertIn(("http_host", "example.org"), names)
+        self.assertIn(("tls_sni", "tls.example"), names)
+        self.assertEqual(result["protocols"]["tcp"], 2)
+        self.assertEqual(result["protocols"]["udp"], 1)
+
+    def test_file_analysis_routes_pcap(self):
+        analysis = analyze_bytes(classic_pcap(), "capture.pcap")
+        self.assertEqual(analysis["format"], "pcap")
+        self.assertEqual(analysis["structure"]["capture"]["packet_count"], 3)
+        self.assertEqual(analysis["metadata"]["capture"]["link_type"], 1)
 
     def test_lookalikes_use_rust_and_fall_back_cleanly(self):
         candidates = ["paypa1.com", "pay-pal.com", "example.com", "paypal.co"]

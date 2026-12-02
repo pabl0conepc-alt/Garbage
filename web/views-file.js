@@ -1007,6 +1007,42 @@
           ),
         );
       }
+      if (structure.capture) {
+        const capture = structure.capture;
+        sections.push(
+          panel(
+            {
+              eyebrow: "CAPTURA DE PACOTES",
+              title: `${capture.format.toUpperCase()} · ${capture.packet_count} pacote(s)`,
+              caption: `${capture.detail} · ${capture.engine}`,
+            },
+            G.kvList([
+              ["Bytes da captura", formatBytes(capture.captured_bytes)],
+              ["Link type", String(capture.link_type)],
+              ["Primeiro pacote", capture.first_timestamp || "—"],
+              ["Último pacote", capture.last_timestamp || "—"],
+              ["IP", `IPv4 ${capture.protocols.ipv4} · IPv6 ${capture.protocols.ipv6}`],
+              ["Transporte", `TCP ${capture.protocols.tcp} · UDP ${capture.protocols.udp} · ICMP ${capture.protocols.icmp}`],
+            ]),
+            capture.names?.length
+              ? table({
+                  columns: [
+                    { label: "TIPO", render: (row) => badge(row.kind.toUpperCase(), "info") },
+                    { label: "VALOR", render: (row) => el("code", {}, row.value) },
+                    { label: "QTIPO", render: (row) => (row.qtype === undefined ? "—" : String(row.qtype)) },
+                  ],
+                  rows: capture.names,
+                  emptyMessage: "Nenhum nome DNS, TLS SNI ou HTTP Host.",
+                })
+              : el("p", { class: "panel-empty" }, "Nenhum nome DNS, TLS SNI ou HTTP Host foi interpretado."),
+            el(
+              "p",
+              { class: "panel-note" },
+              "A captura é analisada offline; não há replay, captura ao vivo ou veredito de atribuição.",
+            ),
+          ),
+        );
+      }
       if (structure.sections?.length) {
         sections.push(
           panel(

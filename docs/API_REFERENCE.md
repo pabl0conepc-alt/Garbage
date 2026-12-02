@@ -231,6 +231,12 @@ TAR, GZIP, images, ELF, PE, Mach-O, OLE compound files (`doc`, `xls`, `ppt`,
 shortcuts, ISO 9660 images and RTF documents. `structure.compound`,
 `structure.lnk`, `structure.iso` and `structure.rtf` hold their results.
 
+PCAP/PCAPNG analyses return `structure.capture` with `format`, `link_type`,
+`packet_count`, `captured_bytes`, IPv4/IPv6/TCP/UDP/ICMP counts, first/last
+timestamps and a bounded `names` list for DNS questions, TLS SNI and HTTP Host.
+`engine` is `c-native` or `python-fallback`. Capture framing is validated by
+`pcap_offline`; packets are never replayed or transmitted.
+
 Similarity digests come from the C engine when built; the Python fallback stops
 at 1 MiB (`similarity_engine: "unavailable"`). YARA rule sets run in a child
 process with a 20 s deadline. The engine supports a documented subset of the

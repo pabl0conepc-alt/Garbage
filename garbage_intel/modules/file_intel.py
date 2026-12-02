@@ -43,6 +43,7 @@ from .fuzzy_hash import similarity_digests, ssdeep_score, tlsh_compare
 from .hardening import describe_hardening
 from .imaging import inspect_image
 from .indicators import extract_indicators
+from .pcap_triage import scan_capture
 from .yara_rules import scan_with_enabled
 from .legacy_formats import FormatError, analyse_compound, analyse_iso, analyse_lnk, analyse_rtf, detect_legacy
 
@@ -98,6 +99,7 @@ _FORMAT_LABELS = {
     "elf": "ELF executable",
     "pe": "PE executable",
     "macho": "Mach-O executable",
+    "pcap": "Packet capture (PCAP)",
     "ole": "OLE compound document",
     "doc": "Word 97-2003 document",
     "xls": "Excel 97-2003 workbook",
@@ -141,6 +143,7 @@ _MEDIA_TYPES = {
     "elf": "application/x-elf",
     "pe": "application/vnd.microsoft.portable-executable",
     "macho": "application/x-mach-binary",
+    "pcap": "application/vnd.tcpdump.pcap",
     "ole": "application/x-ole-storage",
     "doc": "application/msword",
     "xls": "application/vnd.ms-excel",
@@ -183,6 +186,7 @@ _EXTENSIONS = {
     "elf": {"elf", "so", "o", "bin"},
     "pe": {"exe", "dll", "sys", "scr", "cpl"},
     "macho": {"macho", "dylib"},
+    "pcap": {"pcap", "pcapng", "cap"},
     "sqlite": {"sqlite", "sqlite3", "db"},
     "doc": {"doc", "dot"},
     "xls": {"xls", "xlt", "xla"},
@@ -1049,6 +1053,16 @@ def detect_format(data: bytes, filename: str = "") -> dict[str, str]:
         kind = "tar"
     elif header.startswith(b"\x7fELF"):
         kind = "elf"
+    elif header.startswith(
+        (
+            b"\xd4\xc3\xb2\xa1",
+            b"\xa1\xb2\xc3\xd4",
+            b"\x4d\x3c\xb2\xa1",
+            b"\xa1\xb2\x3c\x4d",
+            b"\x0a\x0d\x0d\x0a",
+        )
+    ):
+        kind = "pcap"
     elif header.startswith(b"MZ"):
         pe_offset = _safe_uint(data, 0x3C, 4)
         kind = (
@@ -1428,6 +1442,30 @@ def analyze_bytes(data: bytes, filename: str = "") -> dict[str, Any]:
         structure = {"header": header, "segments": sections}
         flags.extend(binary_flags)
         metadata["binary"] = header
+    elif kind == "pcap":
+        capture = scan_capture(data)
+        structure = {"capture": capture}
+        metadata["capture"] = {
+            "format": capture["format"],
+            "packet_count": capture["packet_count"],
+            "link_type": capture["link_type"],
+        }
+        if capture["truncated"]:
+            findings.append(
+                {
+                    "level": "note",
+                    "code": "pcap-truncated",
+                    "message": "The capture ends in a truncated block; packet counts are limited to parsed data.",
+                }
+            )
+        if capture["names_truncated"]:
+            findings.append(
+                {
+                    "level": "note",
+                    "code": "pcap-name-limit",
+                    "message": "The capture contains more DNS/TLS/HTTP names than the 192-name display limit.",
+                }
+            )
     elif kind in {"png", "jpeg", "gif", "webp", "bmp"}:
         image = inspect_image(data)
         if image:

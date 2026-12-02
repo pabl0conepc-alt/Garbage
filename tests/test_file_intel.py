@@ -23,6 +23,11 @@ from garbage_intel.modules.file_intel import (
 from garbage_intel.store import create_investigation
 from garbage_intel.workspace import set_module_state
 
+try:
+    from pcap_fixtures import classic_pcap
+except ModuleNotFoundError:  # ``python -m unittest tests.test_file_intel``
+    from tests.pcap_fixtures import classic_pcap
+
 
 def zip_bytes(entries: dict[str, bytes]) -> bytes:
     buffer = io.BytesIO()
@@ -163,6 +168,20 @@ class FileIntelligenceTests(unittest.TestCase):
         self.assertEqual(macho["format"], "macho")
         self.assertEqual(macho["metadata"]["binary"]["cpu"], "AArch64")
         self.assertEqual(macho["metadata"]["binary"]["file_type"], "Executable")
+
+    def test_packet_capture_is_triaged_offline(self):
+        analysis = analyze_bytes(classic_pcap(), "capture.pcap")
+        self.assertEqual(analysis["format"], "pcap")
+        self.assertEqual(analysis["media_type"], "application/vnd.tcpdump.pcap")
+        capture = analysis["structure"]["capture"]
+        self.assertEqual(capture["packet_count"], 3)
+        self.assertEqual(capture["protocols"]["tcp"], 2)
+        self.assertEqual(capture["protocols"]["udp"], 1)
+        names = {(item["kind"], item["value"]) for item in capture["names"]}
+        self.assertIn(("dns", "example.com"), names)
+        self.assertIn(("http_host", "example.org"), names)
+        self.assertIn(("tls_sni", "tls.example"), names)
+        self.assertIn(capture["engine"], {"c-native", "python-fallback"})
 
     def test_strings_and_indicators_are_syntactic_only(self):
         data = b"Contact analyst@example.org or visit https://example.org/x at 203.0.113.9"

@@ -20,6 +20,7 @@ import os
 import platform
 import struct
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -58,6 +59,7 @@ _CPP: ctypes.CDLL | None = None
 _RUST: ctypes.CDLL | None = None
 _CPP_ANALYTICS: ctypes.CDLL | None = None
 _C_FUZZY: ctypes.CDLL | None = None
+_C_PCAP = False
 _RUST_SIGNATURES: ctypes.CDLL | None = None
 _RUST_TYPOSQUAT: ctypes.CDLL | None = None
 
@@ -89,6 +91,37 @@ class _Hardening(ctypes.Structure):
         ("section_count", ctypes.c_uint32),
         ("symbol_table", ctypes.c_uint32),
         ("detail", ctypes.c_char * 192),
+    ]
+
+
+class _PcapName(ctypes.Structure):
+    _fields_ = [
+        ("kind", ctypes.c_uint32),
+        ("aux", ctypes.c_uint32),
+        ("value", ctypes.c_char * 192),
+    ]
+
+
+class _PcapSummary(ctypes.Structure):
+    _fields_ = [
+        ("abi_version", ctypes.c_uint32),
+        ("format", ctypes.c_uint32),
+        ("link_type", ctypes.c_uint32),
+        ("packet_count", ctypes.c_uint32),
+        ("ipv4_count", ctypes.c_uint32),
+        ("ipv6_count", ctypes.c_uint32),
+        ("tcp_count", ctypes.c_uint32),
+        ("udp_count", ctypes.c_uint32),
+        ("icmp_count", ctypes.c_uint32),
+        ("arp_count", ctypes.c_uint32),
+        ("other_count", ctypes.c_uint32),
+        ("name_count", ctypes.c_uint32),
+        ("names_truncated", ctypes.c_uint32),
+        ("truncated", ctypes.c_uint32),
+        ("captured_bytes", ctypes.c_uint64),
+        ("first_timestamp_us", ctypes.c_uint64),
+        ("last_timestamp_us", ctypes.c_uint64),
+        ("detail", ctypes.c_char * 128),
     ]
 
 
@@ -335,6 +368,8 @@ def _bind(
 
 
 def _configure_c(library: ctypes.CDLL) -> ctypes.CDLL | None:
+    global _C_PCAP
+    _C_PCAP = False
     if library is None or not _check_abi(library, _ABI_SYMBOLS["c_file_intelligence"], "c_file_intelligence"):
         return None
     pointer_double = ctypes.POINTER(ctypes.c_double)
@@ -345,7 +380,23 @@ def _configure_c(library: ctypes.CDLL) -> ctypes.CDLL | None:
             ctypes.c_int,
         ),
     }
-    return library if _bind(library, "c_file_intelligence", specs) else None
+    if not _bind(library, "c_file_intelligence", specs):
+        return None
+    pcap_specs = {
+        "gi_pcap_scan": (
+            [
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                ctypes.POINTER(_PcapSummary),
+                ctypes.POINTER(_PcapName),
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_size_t),
+            ],
+            ctypes.c_int,
+        )
+    }
+    _C_PCAP = _bind(library, "c_pcap_triage", pcap_specs, optional=True)
+    return library
 
 
 def _configure_cpp(library: ctypes.CDLL) -> ctypes.CDLL | None:
@@ -564,6 +615,68 @@ def canonical_graph(
         [target for _, target in pairs],
         truncated,
     )
+
+
+def _timestamp_us(value: int) -> str | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromtimestamp(value / 1_000_000, tz=timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def pcap_scan(data: bytes | bytearray | memoryview) -> dict[str, Any] | None:
+    """Return native PCAP triage, or None when the C parser is absent."""
+    if _C is None or not _C_PCAP:
+        return None
+    payload = _as_bytes(data)
+    summary = _PcapSummary()
+    names = (_PcapName * 192)()
+    written = ctypes.c_size_t()
+    status = _C.gi_pcap_scan(
+        payload,
+        len(payload),
+        ctypes.byref(summary),
+        names,
+        len(names),
+        ctypes.byref(written),
+    )
+    if status != 0 or int(summary.abi_version) != NATIVE_ABI_VERSION:
+        return None
+    kind_names = {1: "dns", 2: "tls_sni", 3: "http_host"}
+    items = []
+    for index in range(min(int(written.value), len(names))):
+        item = names[index]
+        kind = kind_names.get(int(item.kind), "other")
+        entry = {
+            "kind": kind,
+            "value": item.value.decode("ascii", errors="replace"),
+        }
+        if kind == "dns":
+            entry["qtype"] = int(item.aux)
+        items.append(entry)
+    items.sort(key=lambda item: (item["kind"], item["value"], item.get("qtype", 0)))
+    return {
+        "engine": "c-native",
+        "format": "pcap" if summary.format == 1 else "pcapng",
+        "link_type": int(summary.link_type),
+        "packet_count": int(summary.packet_count),
+        "captured_bytes": int(summary.captured_bytes),
+        "protocols": {
+            "ipv4": int(summary.ipv4_count),
+            "ipv6": int(summary.ipv6_count),
+            "tcp": int(summary.tcp_count),
+            "udp": int(summary.udp_count),
+            "icmp": int(summary.icmp_count),
+        },
+        "names": items,
+        "first_timestamp": _timestamp_us(int(summary.first_timestamp_us)),
+        "last_timestamp": _timestamp_us(int(summary.last_timestamp_us)),
+        "truncated": bool(summary.truncated),
+        "names_truncated": bool(summary.names_truncated),
+        "detail": summary.detail.decode("ascii", errors="replace"),
+    }
 
 
 def graph_metrics(nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]) -> dict[str, Any]:
