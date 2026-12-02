@@ -47,8 +47,22 @@ jobs:
       - name: Compile Python sources
         run: python -m compileall -q garbage_intel tests
 
+      # The log is kept as an artifact: the job summary only shows the exit
+      # code, which is not enough to tell which test failed on a platform the
+      # maintainers cannot reproduce locally. pipefail keeps the real status.
       - name: Run unit tests
-        run: python -m unittest discover -s tests -v
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -v 2>&1 | tee unit-tests.log
+
+      - name: Upload unit test log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-tests-${{ matrix.os }}-${{ matrix.python-version }}
+          path: unit-tests.log
+          if-no-files-found: ignore
 
       - name: Check JavaScript syntax
         shell: bash
