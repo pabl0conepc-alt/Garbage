@@ -56,6 +56,16 @@ jobs:
           set -o pipefail
           python -m unittest discover -s tests -v 2>&1 | tee unit-tests.log
 
+      # Annotations are readable without repository credentials, unlike the job
+      # log, so a maintainer can see which tests failed from the checks API.
+      - name: Report failing tests
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f unit-tests.log ]; then
+            grep -E '^(FAIL|ERROR): ' unit-tests.log | sed 's/^/::error::/' || true
+          fi
+
       - name: Upload unit test log
         if: failure()
         uses: actions/upload-artifact@v4
