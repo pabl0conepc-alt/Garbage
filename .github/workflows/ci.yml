@@ -16,7 +16,10 @@ jobs:
   python:
     name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # The Windows runners need more headroom: the suite spawns subprocesses and
+    # the 30-minute cap cancelled every Windows job instead of reporting a
+    # result. Ubuntu and macOS keep the tighter bound.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:

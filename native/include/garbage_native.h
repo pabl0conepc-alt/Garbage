@@ -18,6 +18,7 @@ extern "C" {
 
 #define GI_PCAP_NAME_MAX 192u
 #define GI_PCAP_MAX_NAMES 192u
+#define GI_PCAP_MAX_FLOWS 256u
 #define GI_PCAP_MAX_PACKETS 200000u
 #define GI_PCAP_MAX_INTERFACES 16u
 
@@ -80,6 +81,19 @@ typedef struct {
     char detail[128];
 } gi_pcap_summary;
 
+/* One directional conversation. ``bytes`` sums the IP datagram lengths, so a
+ * flow can be compared with the Python reader without re-parsing payloads. */
+typedef struct {
+    uint32_t family; /* 4 or 6 */
+    uint32_t protocol; /* IP protocol number: 1, 6, 17, 58, ... */
+    uint32_t source_port; /* 0 when the transport header was not readable */
+    uint32_t destination_port;
+    uint64_t packets;
+    uint64_t bytes;
+    unsigned char source[16];
+    unsigned char destination[16];
+} gi_pcap_flow;
+
 typedef struct {
     uint32_t abi_version;
     uint32_t format;
@@ -110,6 +124,14 @@ int gi_hardening_scan(const unsigned char *data, size_t length, int format,
 int gi_pcap_scan(const unsigned char *data, size_t length,
                  gi_pcap_summary *out, gi_pcap_name *names,
                  size_t names_capacity, size_t *names_written);
+
+/* Bounded directional conversations, in first-seen order. At most
+ * GI_PCAP_MAX_FLOWS are kept; ``truncated`` is set when a new conversation did
+ * not fit. Returns 0 on success, -1 for invalid arguments and -2 for an
+ * unsupported capture. */
+int gi_pcap_conversations(const unsigned char *data, size_t length,
+                          gi_pcap_flow *flows, size_t capacity,
+                          size_t *written, uint32_t *truncated);
 
 /* Similarity digests (garbage_fuzzy.c). gi_tlsh writes "T1" + 70 hex digits
  * (capacity >= 73) and returns 0, 1 when the input is too short or too

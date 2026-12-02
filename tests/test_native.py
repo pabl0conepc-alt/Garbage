@@ -271,6 +271,12 @@ class NativeEngineTests(unittest.TestCase):
                 sorted(native_result["names"], key=lambda item: (item["kind"], item["value"])),
                 sorted(fallback["names"], key=lambda item: (item["kind"], item["value"])),
             )
+            self.assertEqual(native_result["flows_engine"], "c-native", name)
+            self.assertEqual(fallback["flows_engine"], "python-fallback", name)
+            self.assertEqual(native_result["flows"], fallback["flows"], name)
+            self.assertEqual(
+                native_result["flows_truncated"], fallback["flows_truncated"], name
+            )
 
     def test_pcap_names_cover_dns_http_and_tls(self):
         result = scan_capture(classic_pcap())

@@ -233,8 +233,11 @@ shortcuts, ISO 9660 images and RTF documents. `structure.compound`,
 
 PCAP/PCAPNG analyses return `structure.capture` with `format`, `link_type`,
 `packet_count`, `captured_bytes`, IPv4/IPv6/TCP/UDP/ICMP counts, first/last
-timestamps and a bounded `names` list for DNS questions, TLS SNI and HTTP Host.
-`engine` is `c-native` or `python-fallback`. Capture framing is validated by
+timestamps, a bounded `names` list for DNS questions, TLS SNI and HTTP Host and
+a bounded `flows` list of directional conversations (source/destination, ports,
+protocol, packets and summed IP bytes, heaviest first). `engine` and
+`flows_engine` are `c-native` or `python-fallback`, and `flows_truncated` marks
+a capture with more than 256 conversations. Capture framing is validated by
 `pcap_offline`; packets are never replayed or transmitted.
 
 Similarity digests come from the C engine when built; the Python fallback stops

@@ -1024,6 +1024,26 @@
               ["IP", `IPv4 ${capture.protocols.ipv4} · IPv6 ${capture.protocols.ipv6}`],
               ["Transporte", `TCP ${capture.protocols.tcp} · UDP ${capture.protocols.udp} · ICMP ${capture.protocols.icmp}`],
             ]),
+            capture.flows?.length
+              ? table({
+                  columns: [
+                    { label: "ORIGEM", render: (row) => el("code", {}, `${row.source}:${row.source_port}`) },
+                    { label: "DESTINO", render: (row) => el("code", {}, `${row.destination}:${row.destination_port}`) },
+                    { label: "PROTOCOLO", render: (row) => badge(row.protocol.toUpperCase(), "info") },
+                    { label: "PACOTES", render: (row) => String(row.packets) },
+                    { label: "BYTES", render: (row) => formatBytes(row.bytes) },
+                  ],
+                  rows: capture.flows.slice(0, 12),
+                  emptyMessage: "Nenhuma conversa IP interpretada.",
+                })
+              : el("p", { class: "panel-empty" }, "Nenhuma conversa IP foi interpretada."),
+            capture.flows_truncated
+              ? el(
+                  "p",
+                  { class: "panel-note" },
+                  "Há mais conversas do que o limite de 256; a tabela mostra só as mais pesadas.",
+                )
+              : null,
             capture.names?.length
               ? table({
                   columns: [

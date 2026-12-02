@@ -182,6 +182,22 @@ class FileIntelligenceTests(unittest.TestCase):
         self.assertIn(("http_host", "example.org"), names)
         self.assertIn(("tls_sni", "tls.example"), names)
         self.assertIn(capture["engine"], {"c-native", "python-fallback"})
+        conversations = {
+            (
+                item["source"],
+                item["source_port"],
+                item["destination"],
+                item["destination_port"],
+                item["protocol"],
+                item["packets"],
+            )
+            for item in capture["flows"]
+        }
+        self.assertIn(("192.0.2.10", 53000, "203.0.113.53", 53, "udp", 1), conversations)
+        self.assertIn(("192.0.2.10", 50000, "203.0.113.54", 80, "tcp", 1), conversations)
+        self.assertIn(("192.0.2.10", 50001, "203.0.113.55", 443, "tcp", 1), conversations)
+        self.assertFalse(capture["flows_truncated"])
+        self.assertIn(capture["flows_engine"], {"c-native", "python-fallback"})
 
     def test_strings_and_indicators_are_syntactic_only(self):
         data = b"Contact analyst@example.org or visit https://example.org/x at 203.0.113.9"

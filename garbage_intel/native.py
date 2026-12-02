@@ -14,6 +14,7 @@ same clear message at DEBUG level when a module takes the Python path.
 from __future__ import annotations
 
 import ctypes
+import ipaddress
 import logging
 import math
 import os
@@ -60,6 +61,7 @@ _RUST: ctypes.CDLL | None = None
 _CPP_ANALYTICS: ctypes.CDLL | None = None
 _C_FUZZY: ctypes.CDLL | None = None
 _C_PCAP = False
+_C_PCAP_FLOWS = False
 _RUST_SIGNATURES: ctypes.CDLL | None = None
 _RUST_TYPOSQUAT: ctypes.CDLL | None = None
 
@@ -122,6 +124,19 @@ class _PcapSummary(ctypes.Structure):
         ("first_timestamp_us", ctypes.c_uint64),
         ("last_timestamp_us", ctypes.c_uint64),
         ("detail", ctypes.c_char * 128),
+    ]
+
+
+class _PcapFlow(ctypes.Structure):
+    _fields_ = [
+        ("family", ctypes.c_uint32),
+        ("protocol", ctypes.c_uint32),
+        ("source_port", ctypes.c_uint32),
+        ("destination_port", ctypes.c_uint32),
+        ("packets", ctypes.c_uint64),
+        ("bytes", ctypes.c_uint64),
+        ("source", ctypes.c_ubyte * 16),
+        ("destination", ctypes.c_ubyte * 16),
     ]
 
 
@@ -368,8 +383,9 @@ def _bind(
 
 
 def _configure_c(library: ctypes.CDLL) -> ctypes.CDLL | None:
-    global _C_PCAP
+    global _C_PCAP, _C_PCAP_FLOWS
     _C_PCAP = False
+    _C_PCAP_FLOWS = False
     if library is None or not _check_abi(library, _ABI_SYMBOLS["c_file_intelligence"], "c_file_intelligence"):
         return None
     pointer_double = ctypes.POINTER(ctypes.c_double)
@@ -396,6 +412,20 @@ def _configure_c(library: ctypes.CDLL) -> ctypes.CDLL | None:
         )
     }
     _C_PCAP = _bind(library, "c_pcap_triage", pcap_specs, optional=True)
+    flow_specs = {
+        "gi_pcap_conversations": (
+            [
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                ctypes.POINTER(_PcapFlow),
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_size_t),
+                ctypes.POINTER(ctypes.c_uint32),
+            ],
+            ctypes.c_int,
+        )
+    }
+    _C_PCAP_FLOWS = _bind(library, "c_pcap_flows", flow_specs, optional=True)
     return library
 
 
@@ -677,6 +707,49 @@ def pcap_scan(data: bytes | bytearray | memoryview) -> dict[str, Any] | None:
         "names_truncated": bool(summary.names_truncated),
         "detail": summary.detail.decode("ascii", errors="replace"),
     }
+
+
+def _flow_address(family: int, raw: Any) -> str:
+    size = 4 if family == 4 else 16
+    packed = bytes(bytearray(raw[:size]))
+    return str(ipaddress.ip_address(packed))
+
+
+def pcap_flows(data: bytes | bytearray | memoryview) -> dict[str, Any] | None:
+    """Return native directional conversations, or None when unavailable."""
+    if _C is None or not _C_PCAP_FLOWS:
+        return None
+    payload = _as_bytes(data)
+    flows = (_PcapFlow * 256)()
+    written = ctypes.c_size_t()
+    truncated = ctypes.c_uint32()
+    status = _C.gi_pcap_conversations(
+        payload,
+        len(payload),
+        flows,
+        len(flows),
+        ctypes.byref(written),
+        ctypes.byref(truncated),
+    )
+    if status != 0:
+        return None
+    items = []
+    for index in range(min(int(written.value), len(flows))):
+        flow = flows[index]
+        family = int(flow.family)
+        items.append(
+            {
+                "family": family,
+                "protocol": int(flow.protocol),
+                "source": _flow_address(family, flow.source),
+                "destination": _flow_address(family, flow.destination),
+                "source_port": int(flow.source_port),
+                "destination_port": int(flow.destination_port),
+                "packets": int(flow.packets),
+                "bytes": int(flow.bytes),
+            }
+        )
+    return {"engine": "c-native", "truncated": bool(truncated.value), "flows": items}
 
 
 def graph_metrics(nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]) -> dict[str, Any]:

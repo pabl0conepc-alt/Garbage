@@ -22,6 +22,10 @@ typedef struct {
     gi_pcap_name *names;
     size_t names_capacity;
     size_t names_written;
+    gi_pcap_flow *flows;
+    size_t flows_capacity;
+    size_t flows_written;
+    int flows_truncated;
 } pcap_context;
 
 static int read_u16(const unsigned char *data, size_t length, size_t offset,
@@ -105,6 +109,54 @@ static void add_name(pcap_context *context, uint32_t kind, uint32_t aux,
            strlen(lower) + 1u);
     context->names_written += 1u;
     context->summary->name_count = (uint32_t)context->names_written;
+}
+
+/* Directional conversations are keyed by (family, protocol, source, target,
+ * ports) and reported in first-seen order so the Python reader can sort them
+ * with the same result. A full table reports truncation instead of evicting,
+ * which keeps both engines on identical input. */
+static void record_flow(pcap_context *context, uint32_t family,
+                        const unsigned char *source,
+                        const unsigned char *target, uint8_t protocol,
+                        uint16_t source_port, uint16_t destination_port,
+                        size_t bytes) {
+    size_t address_size = family == 4u ? 4u : 16u;
+    size_t index;
+    gi_pcap_flow *flow;
+    if (context->flows == NULL) {
+        return;
+    }
+    for (index = 0; index < context->flows_written; index++) {
+        flow = &context->flows[index];
+        if (flow->family != family || flow->protocol != protocol ||
+            flow->source_port != source_port ||
+            flow->destination_port != destination_port) {
+            continue;
+        }
+        if (memcmp(flow->source, source, address_size) != 0 ||
+            memcmp(flow->destination, target, address_size) != 0) {
+            continue;
+        }
+        flow->packets += 1u;
+        flow->bytes += (uint64_t)bytes;
+        return;
+    }
+    if (context->flows_written >= context->flows_capacity ||
+        context->flows_written >= GI_PCAP_MAX_FLOWS) {
+        context->flows_truncated = 1;
+        return;
+    }
+    flow = &context->flows[context->flows_written];
+    memset(flow, 0, sizeof(*flow));
+    flow->family = family;
+    flow->protocol = protocol;
+    flow->source_port = source_port;
+    flow->destination_port = destination_port;
+    flow->packets = 1u;
+    flow->bytes = (uint64_t)bytes;
+    memcpy(flow->source, source, address_size);
+    memcpy(flow->destination, target, address_size);
+    context->flows_written += 1u;
 }
 
 static void parse_dns(pcap_context *context, const unsigned char *payload,
@@ -277,30 +329,46 @@ static void parse_http(pcap_context *context, const unsigned char *payload,
     }
 }
 
-static void parse_transport(pcap_context *context, uint8_t protocol,
-                            const unsigned char *payload, size_t length) {
+static void parse_transport(pcap_context *context, uint32_t family,
+                            const unsigned char *source,
+                            const unsigned char *target, uint8_t protocol,
+                            const unsigned char *payload, size_t length,
+                            size_t datagram_bytes) {
     uint16_t source_port = 0;
     uint16_t destination_port = 0;
     size_t payload_offset = 0;
     if (protocol == 6u) {
-        context->summary->tcp_count++;
-        if (length < 20u) {
-            return;
+        if (length >= 20u) {
+            source_port = (uint16_t)(((size_t)payload[0] << 8) | payload[1]);
+            destination_port =
+                (uint16_t)(((size_t)payload[2] << 8) | payload[3]);
+            payload_offset = ((size_t)payload[12] >> 4) * 4u;
+            if (payload_offset < 20u || payload_offset > length) {
+                payload_offset = 0u;
+            }
         }
-        source_port = (uint16_t)(((size_t)payload[0] << 8) | payload[1]);
-        destination_port = (uint16_t)(((size_t)payload[2] << 8) | payload[3]);
-        payload_offset = ((size_t)payload[12] >> 4) * 4u;
-        if (payload_offset < 20u || payload_offset > length) {
+    } else if (protocol == 17u) {
+        if (length >= 8u) {
+            source_port = (uint16_t)(((size_t)payload[0] << 8) | payload[1]);
+            destination_port =
+                (uint16_t)(((size_t)payload[2] << 8) | payload[3]);
+            payload_offset = 8u;
+        }
+    }
+    /* A conversation is counted even when its transport header is truncated;
+     * the Python reader does the same, so both report the same flow. */
+    record_flow(context, family, source, target, protocol, source_port,
+                destination_port, datagram_bytes);
+    if (protocol == 6u) {
+        context->summary->tcp_count++;
+        if (payload_offset == 0u) {
             return;
         }
     } else if (protocol == 17u) {
         context->summary->udp_count++;
-        if (length < 8u) {
+        if (payload_offset == 0u) {
             return;
         }
-        source_port = (uint16_t)(((size_t)payload[0] << 8) | payload[1]);
-        destination_port = (uint16_t)(((size_t)payload[2] << 8) | payload[3]);
-        payload_offset = 8u;
     } else if (protocol == 1u || protocol == 58u) {
         context->summary->icmp_count++;
         return;
@@ -340,8 +408,8 @@ static void parse_ipv4(pcap_context *context, const unsigned char *data,
         return;
     }
     context->summary->ipv4_count++;
-    parse_transport(context, data[9], data + header_length,
-                    length - header_length);
+    parse_transport(context, 4u, data + 12, data + 16, data[9],
+                    data + header_length, length - header_length, length);
 }
 
 static void parse_ipv6(pcap_context *context, const unsigned char *data,
@@ -371,7 +439,8 @@ static void parse_ipv6(pcap_context *context, const unsigned char *data,
             return;
         }
     }
-    parse_transport(context, next_header, data + offset, length - offset);
+    parse_transport(context, 6u, data + 8, data + 24, next_header,
+                    data + offset, length - offset, length);
 }
 
 static void parse_frame(pcap_context *context, const unsigned char *data,
@@ -659,6 +728,10 @@ int gi_pcap_scan(const unsigned char *data, size_t length,
     context.names = names;
     context.names_capacity = names_capacity;
     context.names_written = 0;
+    context.flows = NULL;
+    context.flows_capacity = 0;
+    context.flows_written = 0;
+    context.flows_truncated = 0;
     if (memcmp(data, "\x0a\x0d\x0d\x0a", 4) == 0) {
         status = parse_pcapng(data, length, &context);
     } else {
@@ -672,6 +745,44 @@ int gi_pcap_scan(const unsigned char *data, size_t length,
         /* Match the Python reader: report the capture size, not the sum of
          * per-record lengths, so both engines describe the same input. */
         out->captured_bytes = (uint64_t)length;
+    }
+    return status;
+}
+
+int gi_pcap_conversations(const unsigned char *data, size_t length,
+                          gi_pcap_flow *flows, size_t capacity,
+                          size_t *written, uint32_t *truncated) {
+    pcap_context context;
+    gi_pcap_summary summary;
+    int status;
+    if (data == NULL || length < 4u) {
+        return -1;
+    }
+    if (flows == NULL && capacity != 0u) {
+        return -1;
+    }
+    /* Names are irrelevant here: the scan above already reports them, so this
+     * pass only aggregates conversations. */
+    memset(&summary, 0, sizeof(summary));
+    summary.abi_version = GI_NATIVE_ABI_VERSION;
+    context.summary = &summary;
+    context.names = NULL;
+    context.names_capacity = 0;
+    context.names_written = 0;
+    context.flows = flows;
+    context.flows_capacity = capacity;
+    context.flows_written = 0;
+    context.flows_truncated = 0;
+    if (memcmp(data, "\x0a\x0d\x0d\x0a", 4) == 0) {
+        status = parse_pcapng(data, length, &context);
+    } else {
+        status = parse_classic(data, length, &context);
+    }
+    if (written != NULL) {
+        *written = context.flows_written;
+    }
+    if (truncated != NULL) {
+        *truncated = context.flows_truncated ? 1u : 0u;
     }
     return status;
 }

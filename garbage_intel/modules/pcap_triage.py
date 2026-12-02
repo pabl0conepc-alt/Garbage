@@ -10,6 +10,7 @@ Nothing here opens a socket, replays a packet or transmits traffic.
 
 from __future__ import annotations
 
+import ipaddress
 import struct
 from datetime import datetime, timezone
 from typing import Any
@@ -18,6 +19,8 @@ from .. import native
 from ..pcap_offline import iter_packets, validate_pcap
 
 _MAX_NAMES = 192
+_MAX_FLOWS = 256
+_PROTOCOL_NAMES = {1: "icmp", 6: "tcp", 17: "udp", 58: "icmpv6"}
 _MAX_DNS_QUESTIONS = 16
 _MAX_LABELS = 32
 _MAX_NAME = 192
@@ -27,6 +30,82 @@ def _u16(data: bytes, offset: int, little: bool = True) -> int | None:
     if offset < 0 or offset + 2 > len(data):
         return None
     return struct.unpack_from("<H" if little else ">H", data, offset)[0]
+
+
+class _Flows:
+    """Directional conversations, kept in first-seen order like the C pass."""
+
+    def __init__(self) -> None:
+        self.items: dict[tuple[int, int, str, str, int, int], dict[str, int]] = {}
+        self.truncated = False
+
+    def add(
+        self,
+        family: int,
+        protocol: int,
+        source: str,
+        destination: str,
+        source_port: int,
+        destination_port: int,
+        total_bytes: int,
+    ) -> None:
+        key = (family, protocol, source, destination, source_port, destination_port)
+        entry = self.items.get(key)
+        if entry is not None:
+            entry["packets"] += 1
+            entry["bytes"] += total_bytes
+            return
+        if len(self.items) >= _MAX_FLOWS:
+            self.truncated = True
+            return
+        self.items[key] = {"packets": 1, "bytes": total_bytes}
+
+    def payload(self) -> list[dict[str, Any]]:
+        rows = [
+            _flow_row(family, protocol, source, destination, source_port,
+                      destination_port, counts["packets"], counts["bytes"])
+            for (family, protocol, source, destination, source_port,
+                 destination_port), counts in self.items.items()
+        ]
+        return _sort_flows(rows)
+
+
+def _flow_row(
+    family: int,
+    protocol: int,
+    source: str,
+    destination: str,
+    source_port: int,
+    destination_port: int,
+    packets: int,
+    total_bytes: int,
+) -> dict[str, Any]:
+    return {
+        "family": family,
+        "protocol": _PROTOCOL_NAMES.get(protocol, f"ip-{protocol}"),
+        "source": source,
+        "destination": destination,
+        "source_port": source_port,
+        "destination_port": destination_port,
+        "packets": packets,
+        "bytes": total_bytes,
+    }
+
+
+def _sort_flows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Heaviest first; the remaining keys make the order deterministic."""
+    rows.sort(
+        key=lambda item: (
+            -item["bytes"],
+            -item["packets"],
+            item["source"],
+            item["source_port"],
+            item["destination"],
+            item["destination_port"],
+            item["protocol"],
+        )
+    )
+    return rows
 
 
 def _timestamp(value: float) -> str | None:
@@ -156,27 +235,50 @@ def _parse_http(names: _Names, payload: bytes) -> None:
         names.add(3, value)
 
 
-def _transport(names: _Names, protocol: int, payload: bytes, counts: dict[str, int]) -> None:
+def _transport(
+    names: _Names,
+    flows: _Flows,
+    family: int,
+    source_address: str,
+    destination_address: str,
+    protocol: int,
+    payload: bytes,
+    counts: dict[str, int],
+    datagram_bytes: int,
+) -> None:
     source = destination = 0
     offset = 0
-    if protocol == 6:
-        counts["tcp"] += 1
-        if len(payload) < 20:
-            return
+    if protocol == 6 and len(payload) >= 20:
         source, destination = struct.unpack_from(">HH", payload, 0)
         offset = (payload[12] >> 4) * 4
         if offset < 20 or offset > len(payload):
+            offset = 0
+    elif protocol == 17 and len(payload) >= 8:
+        source, destination = struct.unpack_from(">HH", payload, 0)
+        offset = 8
+    flows.add(
+        family,
+        protocol,
+        source_address,
+        destination_address,
+        source,
+        destination,
+        datagram_bytes,
+    )
+    if protocol == 6:
+        counts["tcp"] += 1
+        if not offset:
             return
     elif protocol == 17:
         counts["udp"] += 1
-        if len(payload) < 8:
+        if not offset:
             return
-        source, destination = struct.unpack_from(">HH", payload, 0)
-        offset = 8
     elif protocol in {1, 58}:
         counts["icmp"] += 1
         return
     else:
+        return
+    if offset >= len(payload):
         return
     data = payload[offset:]
     if 53 in {source, destination}:
@@ -190,7 +292,9 @@ def _transport(names: _Names, protocol: int, payload: bytes, counts: dict[str, i
         _parse_http(names, data)
 
 
-def _ip_payload(names: _Names, packet: bytes, counts: dict[str, int]) -> None:
+def _ip_payload(
+    names: _Names, flows: _Flows, packet: bytes, counts: dict[str, int]
+) -> None:
     if not packet:
         return
     version = packet[0] >> 4
@@ -201,11 +305,23 @@ def _ip_payload(names: _Names, packet: bytes, counts: dict[str, int]) -> None:
         if header_length < 20 or header_length > len(packet):
             return
         counts["ipv4"] += 1
-        _transport(names, packet[9], packet[header_length:], counts)
+        _transport(
+            names,
+            flows,
+            4,
+            str(ipaddress.IPv4Address(packet[12:16])),
+            str(ipaddress.IPv4Address(packet[16:20])),
+            packet[9],
+            packet[header_length:],
+            counts,
+            len(packet),
+        )
     elif version == 6:
         if len(packet) < 40:
             return
         counts["ipv6"] += 1
+        source_address = str(ipaddress.IPv6Address(packet[8:24]))
+        destination_address = str(ipaddress.IPv6Address(packet[24:40]))
         next_header = packet[6]
         offset = 40
         guard = 0
@@ -218,20 +334,40 @@ def _ip_payload(names: _Names, packet: bytes, counts: dict[str, int]) -> None:
             if offset > len(packet):
                 return
             guard += 1
-        _transport(names, next_header, packet[offset:], counts)
+        _transport(
+            names,
+            flows,
+            6,
+            source_address,
+            destination_address,
+            next_header,
+            packet[offset:],
+            counts,
+            len(packet),
+        )
+
+
+def _python_fallback_flows(data: bytes) -> tuple[list[dict[str, Any]], bool]:
+    """Conversations from the reference reader, used when C lacks the symbol."""
+    flows = _Flows()
+    counts = {"ipv4": 0, "ipv6": 0, "tcp": 0, "udp": 0, "icmp": 0}
+    for _timestamp, _linktype, packet in iter_packets(data):
+        _ip_payload(_Names(), flows, packet, counts)
+    return flows.payload(), flows.truncated
 
 
 def _python_scan(data: bytes) -> dict[str, Any]:
     report = validate_pcap(data)
     counts = {"ipv4": 0, "ipv6": 0, "tcp": 0, "udp": 0, "icmp": 0}
     names = _Names()
+    flows = _Flows()
     first: float = 0.0
     last: float = 0.0
     for timestamp, _linktype, packet in iter_packets(data):
         if not first:
             first = timestamp
         last = timestamp
-        _ip_payload(names, packet, counts)
+        _ip_payload(names, flows, packet, counts)
     return {
         "engine": "python-fallback",
         "format": report["format"],
@@ -244,6 +380,9 @@ def _python_scan(data: bytes) -> dict[str, Any]:
         "last_timestamp": _timestamp(last),
         "truncated": False,
         "names_truncated": names.truncated,
+        "flows": flows.payload(),
+        "flows_truncated": flows.truncated,
+        "flows_engine": "python-fallback",
         "detail": (
             f"{report['format']}, {report['endianness']}-endian, "
             f"{report['sections']} section(s), {len(report['interfaces'])} interface(s)"
@@ -261,5 +400,29 @@ def scan_capture(data: bytes) -> dict[str, Any]:
     native_result = native.pcap_scan(data)
     if native_result is not None:
         validate_pcap(data)
+        native_flows = native.pcap_flows(data)
+        if native_flows is not None:
+            native_result["flows"] = _sort_flows(
+                [
+                    _flow_row(
+                        item["family"],
+                        item["protocol"],
+                        item["source"],
+                        item["destination"],
+                        item["source_port"],
+                        item["destination_port"],
+                        item["packets"],
+                        item["bytes"],
+                    )
+                    for item in native_flows["flows"]
+                ]
+            )
+            native_result["flows_truncated"] = native_flows["truncated"]
+            native_result["flows_engine"] = "c-native"
+        else:
+            rows, truncated = _python_fallback_flows(data)
+            native_result["flows"] = rows
+            native_result["flows_truncated"] = truncated
+            native_result["flows_engine"] = "python-fallback"
         return native_result
     return _python_scan(data)
