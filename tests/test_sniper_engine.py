@@ -99,6 +99,7 @@ class Base(unittest.TestCase):
         # A released job may still hold the database while it finishes; Windows
         # refuses to delete a file a worker has open, so drain the pool first.
         drain(engine._BACKGROUND)
+        drain(intel._BACKGROUND)
         self.temp.cleanup()
 
     def search(self, value="example.com", **options):

@@ -6,6 +6,15 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 
+def drain_quietly(*pools: ThreadPoolExecutor, timeout: float = 30.0) -> None:
+    """``drain`` each pool in order for tearDown; a timeout is not an error."""
+    for pool in pools:
+        try:
+            drain(pool, timeout)
+        except Exception:  # noqa: BLE001 - cleanup reports the real failure
+            pass
+
+
 def drain(pool: ThreadPoolExecutor, timeout: float = 30.0) -> None:
     """Block until all earlier jobs of ``pool`` have finished.
 

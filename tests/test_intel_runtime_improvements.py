@@ -29,9 +29,9 @@ from garbage_intel.store import initialize
 from garbage_intel.workspace import update_settings
 
 try:
-    from pool_drain import drain
+    from pool_drain import drain, drain_quietly
 except ModuleNotFoundError:  # ``python -m unittest tests.<module>``
-    from tests.pool_drain import drain
+    from tests.pool_drain import drain, drain_quietly
 
 
 class RuntimeCase(unittest.TestCase):
@@ -50,6 +50,7 @@ class RuntimeCase(unittest.TestCase):
             unregister_connector(connector_id)
         intel.RATE_LIMITER.reset()
         intel._resize_background_pool(4)
+        drain_quietly(intel._BACKGROUND)
         self.temp.cleanup()
 
     def add(self, connector_id, run, **options):
