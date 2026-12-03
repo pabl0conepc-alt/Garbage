@@ -233,8 +233,9 @@ def _local_path(uri: str, root: Path) -> Path | None:
     """Resolve a SARIF artifact URI to a regular path inside ``root``.
 
     Returns ``None`` for remote URIs, traversal (``..``, including percent
-    encoded), Windows drives/UNC paths, NUL characters and anything whose
-    resolved location leaves ``root`` (symlinks included).
+    encoded), UNC paths, Windows drive paths on other systems, NUL characters
+    and anything whose resolved location leaves ``root`` (symlinks included).
+    On Windows a drive path is accepted only when it resolves inside ``root``.
     """
     text = uri.strip()
     if not text or "\x00" in text:
