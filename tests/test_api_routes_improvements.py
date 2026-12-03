@@ -60,14 +60,15 @@ class ApiRoutesImprovementTests(unittest.TestCase):
             parsed = raw
         return status, parsed, response_headers
 
-    def test_route_catalogue_stays_at_373_routes(self):
+    def test_route_catalogue_stays_at_398_routes(self):
         routes = api.ROUTES
         # 190 rotas anteriores + 107 rotas canônicas W3 (W4_WIRE_07 §3)
         # + 9 rotas Git (ETAPA 002) + 9 rotas de séries (ETAPA 003) + 9 rotas CTI (ETAPA 004) + 12 rotas Nmap (ETAPA 005)
         # + 12 rotas endpoint osquery/Fleet (etapa 006) + 12 rotas de auditoria de banco (etapa 007)
         # + 12 rotas de firmware (etapa 008)
         # + 1 rota de leitura do registro de saídas de rede (/api/system/egress).
-        self.assertEqual(len(routes), 373)
+        # + 13 rotas OSINT Investigation e 12 rotas do cadastro autorizado = 398.
+        self.assertEqual(len(routes), 398)
         signatures = [(method, pattern.pattern) for method, pattern, _, _ in routes]
         self.assertEqual(len(signatures), len(set(signatures)))
         w3 = [route for route in routes if route[1].pattern.startswith("^/api/w3/")]
@@ -84,7 +85,12 @@ class ApiRoutesImprovementTests(unittest.TestCase):
             self.assertTrue(hasattr(api.RequestHandler, handler_name), handler_name)
             self.assertIsInstance(limit, int)
             self.assertGreater(limit, 0)
-            # No route in this wave may expose a people directory.
+            # No route may expose a people directory. The only exception is
+            # the authorized registry under /api/registry/, which holds what
+            # people supplied, never searches anything, and answers only with
+            # a session token (tests/test_person_registry.py checks the 401s).
+            if pattern.pattern.startswith("^/api/registry/"):
+                continue
             self.assertIsNone(
                 re.search(r"pessoa|people|person", pattern.pattern)
             )

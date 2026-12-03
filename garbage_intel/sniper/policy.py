@@ -14,13 +14,15 @@ import json
 import re
 from typing import Any
 
-from ..modules.intel_br_connectors import cpf_valid
+from ..modules.intel_br_connectors import cpf_valid, parse_phone
 
 ROLE_MAILBOXES = frozenset({
     "abuse", "security", "noc", "hostmaster", "postmaster", "webmaster", "admin", "info", "contact",
     "contato", "support", "suporte", "help", "privacy", "dpo", "legal", "press", "imprensa", "sales",
     "vendas", "ouvidoria", "sac", "atendimento", "registry", "domains", "dns", "cert", "csirt", "soc",
     "noreply", "no-reply", "hello", "office", "billing", "compliance", "ir", "investors", "ri",
+    # Portuguese institutional mailboxes.
+    "comercial", "privacidade", "seguranca", "faleconosco", "encarregado", "lgpd",
 })
 _EMAIL = re.compile(r"\b([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9.-]+\.[A-Za-z]{2,24})\b")
 _PHONE = re.compile(r"(?<![\w/.:-])(?:\+?\d{1,3}[\s.-]?)?\(?\d{2,3}\)?[\s.-]?9?\d{4}[\s.-]?\d{4}(?![\w/.-])")
@@ -54,7 +56,21 @@ def mask_email(value: str) -> str:
     return f"{local[:1]}***@{domain}" if domain else "***"
 
 
-def classify_value(value: str, root_value: str) -> tuple[bool, str]:
+# Result types whose value is a phone the organisation itself publishes as a
+# contact on its own official website (garbage_intel.modules.org_pages).
+INSTITUTIONAL_PHONE_TYPES = frozenset({"published-phone"})
+
+
+def institutional_phone(value: str, result_type: str = "") -> bool:
+    """A company service number (0800, 0300, 4004…) or a phone published by
+    the organisation on its official site; both are not personal data."""
+    if result_type in INSTITUTIONAL_PHONE_TYPES:
+        return True
+    parsed = parse_phone(str(value or ""))
+    return bool(parsed and parsed.get("service"))
+
+
+def classify_value(value: str, root_value: str, result_type: str = "") -> tuple[bool, str]:
     """(keep, reason) for a finding's main value."""
     text = str(value or "")
     if not text or text.strip().lower() == root_value.strip().lower():
@@ -65,8 +81,8 @@ def classify_value(value: str, root_value: str) -> tuple[bool, str]:
         if _digits(text) == _digits(root_value):
             return True, ""
         return False, "CPF de terceiro encontrado no resultado"
-    if _PHONE.fullmatch(text.strip()):
-        if _digits(text) == _digits(root_value):
+    if _PHONE.fullmatch(text.strip()) or (result_type in INSTITUTIONAL_PHONE_TYPES):
+        if _digits(text) == _digits(root_value) or institutional_phone(text.strip(), result_type):
             return True, ""
         return False, "telefone encontrado no resultado"
     return True, ""

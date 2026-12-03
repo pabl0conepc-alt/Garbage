@@ -53,6 +53,7 @@ G.NAV = [
     items: [
       { view: "multisearch", label: "Pesquisa multifonte", tab: "Pesquisa", icon: "radar", module: "intel-orchestrator" },
       { view: "sniper", label: "Sniper — pesquisa em cascata", tab: "Sniper", icon: "radar", module: "sniper" },
+      { view: "osint", label: "OSINT Investigation", tab: "OSINT", icon: "radar", module: "osint-investigation" },
       { view: "graph", label: "Grafo de relacionamentos", tab: "Grafo", icon: "graph", module: "relationship-graph" },
       { view: "monitors", label: "Monitoramento", tab: "Monitoramento", icon: "pulse", module: "monitoring" },
       { view: "ai", label: "Investigador IA", tab: "Investigador IA", icon: "radar", module: "intel-orchestrator" },
@@ -67,6 +68,7 @@ G.NAV = [
       { view: "entities", label: "Inteligência de entidades", tab: "Entidades", icon: "entities", module: "entities" },
       { view: "evidence", label: "Gerenciador de evidências", tab: "Evidências", icon: "evidence", module: "evidence" },
       { view: "sources", label: "Gerenciador de fontes", tab: "Fontes", icon: "sources", module: "source-manager" },
+      { view: "registry", label: "Cadastro autorizado", tab: "Cadastro", icon: "entities", module: "person-registry" },
       { view: "files", label: "Análise de arquivos", tab: "Arquivos", icon: "files", module: "file-intelligence" },
       { view: "git", label: "Git e histórico", tab: "Git", icon: "files", module: "file-intelligence" },
       { view: "endpoint", label: "Inventário de endpoints", tab: "Endpoints", icon: "files", module: "file-intelligence" },

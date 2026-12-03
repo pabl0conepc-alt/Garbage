@@ -73,6 +73,9 @@ from .auto_pivot import expand as auto_pivot
 from .resolution import dismiss_pair, entity_aliases, find_candidates, merge_entities
 from .transforms import entity_history, list_transforms, run_transforms
 from .intel_keys import delete_key, list_keys, set_key
+from . import osint_investigation as osint
+from . import person_registry as registry
+from .osint_targets import detect_target as osint_detect_target
 from .sniper import engine as sniper
 from .sniper import report as sniper_report
 from .intel import (
@@ -250,6 +253,7 @@ _STATIC_FILES = {
     "views-actors.js": "text/javascript; charset=utf-8",
     "views-monitors.js": "text/javascript; charset=utf-8",
     "views-sniper.js": "text/javascript; charset=utf-8",
+    "views-osint.js": "text/javascript; charset=utf-8",
     # ETAPA 002/T009: Git screen, served only after the module guard passes in
     # the client. The route surface itself is read-only.
     "views-git.js": "text/javascript; charset=utf-8",
@@ -3226,6 +3230,161 @@ class RequestHandler(BaseHTTPRequestHandler):
             {"Content-Disposition": _attachment_disposition(f"sniper-{match.group(1)[:8]}.{file_format}")},
         )
 
+    # --- OSINT Investigation ----------------------------------------------------
+
+    def api_osint_catalog(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("osint-investigation")
+        self._json(200, osint.describe(self.database_path))
+
+    def api_osint_detect(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        # POST so the value never appears in the request log line.
+        self._module("osint-investigation")
+        _reject_unknown_fields(payload, {"value", "type"}, "detect fields")
+        self._json(200, osint_detect_target(payload.get("value"), payload.get("type") or None))
+
+    def api_osint_list(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("osint-investigation")
+        self._json(200, osint.list_investigations(self.database_path, limit=_query_int(query, "limit", 50)))
+
+    def api_osint_create(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("osint-investigation")
+        _reject_unknown_fields(payload, {"target", "type", "purpose", "legal_basis", "title", "tags",
+                                         "investigation_id", "options", "async"}, "OSINT fields")
+        background = payload.get("async", True)
+        if not isinstance(background, bool):
+            raise ValidationError("async must be a boolean")
+        result = osint.create(
+            self.database_path, target=payload.get("target"), target_type=payload.get("type") or None,
+            purpose=payload.get("purpose"), legal_basis=payload.get("legal_basis", ""), title=payload.get("title", ""),
+            tags=payload.get("tags"), investigation_id=payload.get("investigation_id"), options=payload.get("options"),
+            wait=not background,
+        )
+        self._json(202 if background else 201, result)
+
+    def api_osint_get(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("osint-investigation")
+        self._json(200, osint.get(self.database_path, match.group(1)))
+
+    def api_osint_delete(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("osint-investigation")
+        self._json(200, osint.delete(self.database_path, match.group(1)))
+
+    def api_osint_run(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("osint-investigation")
+        _reject_unknown_fields(payload, {"use_cache", "async"}, "run fields")
+        use_cache = payload.get("use_cache", True)
+        background = payload.get("async", True)
+        if not isinstance(use_cache, bool) or not isinstance(background, bool):
+            raise ValidationError("use_cache and async must be booleans")
+        self._json(202 if background else 200,
+                   osint.start_run(self.database_path, match.group(1), wait=not background, use_cache=use_cache))
+
+    def api_osint_cancel(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("osint-investigation")
+        self._json(200, osint.cancel(self.database_path, match.group(1)))
+
+    def api_osint_note(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("osint-investigation")
+        _reject_unknown_fields(payload, {"body"}, "note fields")
+        self._json(201, osint.add_note(self.database_path, match.group(1), payload.get("body")))
+
+    def api_osint_tags(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("osint-investigation")
+        _reject_unknown_fields(payload, {"tags"}, "tag fields")
+        self._json(200, osint.set_tags(self.database_path, match.group(1), payload.get("tags")))
+
+    def api_osint_relation(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("osint-investigation")
+        _reject_unknown_fields(payload, {"key", "decision", "note"}, "relation fields")
+        self._json(200, osint.review_relation(self.database_path, match.group(1), payload.get("key"),
+                                              payload.get("decision"), payload.get("note", "")))
+
+    def api_osint_file(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("osint-investigation")
+        _reject_unknown_fields(payload, {"filename", "content_base64"}, "file fields")
+        content = payload.get("content_base64")
+        if not isinstance(content, str) or not content:
+            raise ValidationError("content_base64 is required")
+        try:
+            data = base64.b64decode(content, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValidationError("content_base64 must be valid base64") from exc
+        self._json(201, osint.attach_file(self.database_path, match.group(1), filename=payload.get("filename", ""), data=data))
+
+    def api_osint_export(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("osint-investigation")
+        file_format = _query_text(query, "format", "json")
+        if file_format not in ("json", "csv", "html"):
+            raise ValidationError("format must be one of: json, csv, html")
+        content_type, body = osint.export(self.database_path, match.group(1), file_format)
+        self._send(200, content_type, body,
+                   {"Content-Disposition": _attachment_disposition(f"osint-{match.group(1)[:8]}.{file_format}")})
+
+    # --- Authorized people registry ---------------------------------------------
+    # Every route but status, setup and unlock checks the session token in
+    # the API itself, not only in the interface. Personal data travels only in
+    # bodies, never in URLs, so the request log never holds it.
+
+    def _registry_token(self) -> str:
+        return self.headers.get("X-Garbage-Registry-Token", "") or ""
+
+    def api_registry_status(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("person-registry")
+        self._json(200, registry.status(self.database_path, self._registry_token()))
+
+    def api_registry_setup(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("person-registry")
+        _reject_unknown_fields(payload, {"passphrase"}, "setup fields")
+        self._json(201, registry.setup(self.database_path, payload.get("passphrase")))
+
+    def api_registry_unlock(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("person-registry")
+        _reject_unknown_fields(payload, {"passphrase"}, "unlock fields")
+        self._json(200, registry.unlock(self.database_path, payload.get("passphrase")))
+
+    def api_registry_lock(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("person-registry")
+        self._json(200, registry.lock(self._registry_token()))
+
+    def api_registry_list(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("person-registry")
+        self._json(200, registry.list_people(self.database_path, self._registry_token()))
+
+    def api_registry_search(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("person-registry")
+        _reject_unknown_fields(payload, {"query"}, "search fields")
+        text = payload.get("query", "")
+        if not isinstance(text, str):
+            raise ValidationError("query must be a string")
+        self._json(200, registry.list_people(self.database_path, self._registry_token(), query=text))
+
+    def api_registry_create(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("person-registry")
+        self._json(201, registry.create(self.database_path, self._registry_token(), payload))
+
+    def api_registry_get(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("person-registry")
+        self._json(200, registry.get_person(self.database_path, self._registry_token(), match.group(1)))
+
+    def api_registry_update(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("person-registry")
+        self._json(200, registry.update(self.database_path, self._registry_token(), match.group(1), payload))
+
+    def api_registry_delete(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("person-registry")
+        self._json(200, registry.delete(self.database_path, self._registry_token(), match.group(1)))
+
+    def api_registry_revoke(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
+        self._module("person-registry")
+        _reject_unknown_fields(payload, {"note"}, "revoke fields")
+        self._json(200, registry.revoke(self.database_path, self._registry_token(), match.group(1), payload.get("note", "")))
+
+    def api_registry_export(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        self._module("person-registry")
+        data = registry.export_person(self.database_path, self._registry_token(), match.group(1))
+        self._send(200, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"),
+                   {"Content-Disposition": _attachment_disposition(f"registro-{match.group(1)[:8]}.json")})
+
     def api_analytics(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
     ) -> None:
@@ -5480,6 +5639,31 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
     ),
     ("PUT", re.compile(r"^/api/intel/connectors/([a-z0-9][a-z0-9-]{1,62})$"), "api_intel_connector_put", MAX_BODY_BYTES),
     ("POST", re.compile(rf"^/api/intel/runs/{_ID_PATTERN}/cancel$"), "api_intel_run_cancel", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/osint/catalog$"), "api_osint_catalog", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/osint/detect$"), "api_osint_detect", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/osint/investigations$"), "api_osint_list", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/osint/investigations$"), "api_osint_create", MAX_BODY_BYTES),
+    ("GET", re.compile(rf"^/api/osint/investigations/{_ID_PATTERN}$"), "api_osint_get", MAX_BODY_BYTES),
+    ("DELETE", re.compile(rf"^/api/osint/investigations/{_ID_PATTERN}$"), "api_osint_delete", MAX_BODY_BYTES),
+    ("POST", re.compile(rf"^/api/osint/investigations/{_ID_PATTERN}/run$"), "api_osint_run", MAX_BODY_BYTES),
+    ("POST", re.compile(rf"^/api/osint/investigations/{_ID_PATTERN}/cancel$"), "api_osint_cancel", MAX_BODY_BYTES),
+    ("POST", re.compile(rf"^/api/osint/investigations/{_ID_PATTERN}/notes$"), "api_osint_note", MAX_BODY_BYTES),
+    ("PUT", re.compile(rf"^/api/osint/investigations/{_ID_PATTERN}/tags$"), "api_osint_tags", MAX_BODY_BYTES),
+    ("POST", re.compile(rf"^/api/osint/investigations/{_ID_PATTERN}/relations$"), "api_osint_relation", MAX_BODY_BYTES),
+    ("POST", re.compile(rf"^/api/osint/investigations/{_ID_PATTERN}/files$"), "api_osint_file", MAX_FILE_BODY_BYTES),
+    ("GET", re.compile(rf"^/api/osint/investigations/{_ID_PATTERN}/export$"), "api_osint_export", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/registry/status$"), "api_registry_status", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/registry/setup$"), "api_registry_setup", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/registry/unlock$"), "api_registry_unlock", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/registry/lock$"), "api_registry_lock", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/registry/people$"), "api_registry_list", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/registry/people$"), "api_registry_create", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/registry/search$"), "api_registry_search", MAX_BODY_BYTES),
+    ("GET", re.compile(rf"^/api/registry/people/{_ID_PATTERN}$"), "api_registry_get", MAX_BODY_BYTES),
+    ("PATCH", re.compile(rf"^/api/registry/people/{_ID_PATTERN}$"), "api_registry_update", MAX_BODY_BYTES),
+    ("DELETE", re.compile(rf"^/api/registry/people/{_ID_PATTERN}$"), "api_registry_delete", MAX_BODY_BYTES),
+    ("POST", re.compile(rf"^/api/registry/people/{_ID_PATTERN}/revoke$"), "api_registry_revoke", MAX_BODY_BYTES),
+    ("GET", re.compile(rf"^/api/registry/people/{_ID_PATTERN}/export$"), "api_registry_export", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/sniper/catalog$"), "api_sniper_catalog", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/sniper/searches$"), "api_sniper_searches", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/sniper/searches$"), "api_sniper_search_post", MAX_BODY_BYTES),

@@ -44,6 +44,8 @@ DEFAULTS: dict[str, Any] = {
     "scope_lock": True,
     "dedup_check": True,
     "min_relevance": 0.5,
+    # False asks every source again instead of answering from its cache.
+    "use_cache": True,
 }
 LIMITS = {"max_depth": (0, 5), "max_queries": (1, 1000), "max_indicators": (1, 500)}
 CONFIDENCE_ORDER = ("unverified", "possible", "probable", "confirmed")
@@ -63,7 +65,7 @@ def _options(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValidationError("options must be an object")
     options = dict(DEFAULTS)
-    for key in ("cascade", "scope_lock", "dedup_check"):
+    for key in ("cascade", "scope_lock", "dedup_check", "use_cache"):
         if key in payload:
             if not isinstance(payload[key], bool):
                 raise ValidationError(f"{key} must be a boolean")
@@ -301,7 +303,8 @@ def _run(database: str, search_id: str, root_type: str, root_value: str, case_id
                 if cancel.is_set():
                     _set_node(database, search_id, kind, value, status="cancelled")
                     continue
-                run = _query(database, search_id, kind, value, connector_ids, case_id, cancel)
+                run = _query(database, search_id, kind, value, connector_ids, case_id, cancel,
+                             use_cache=options.get("use_cache", True))
                 if run is None:
                     continue
                 for lead, source in _process(database, search_id, kind, value, run, root_value):
@@ -326,11 +329,12 @@ def _run(database: str, search_id: str, root_type: str, root_value: str, case_id
 
 
 def _query(database: str, search_id: str, kind: str, value: str, connector_ids: list[str], case_id: str | None,
-           cancel: threading.Event) -> dict[str, Any] | None:
+           cancel: threading.Event, *, use_cache: bool = True) -> dict[str, Any] | None:
     _set_node(database, search_id, kind, value, status="running", connector_count=len(connector_ids))
     try:
         started = intel.run_query(database, value=intel.query_form(kind, value), query_type=kind,
                                   connector_ids=connector_ids, investigation_id=case_id, wait=False,
+                                  use_cache=use_cache,
                                   # _process deduplicates by content hash and
                                   # records every discarded answer in events.
                                   dedup=False)
@@ -380,7 +384,7 @@ def _process(database: str, search_id: str, kind: str, value: str, run: dict[str
             connector_id = result["connector_id"]
             result_type = result["result_type"]
             raw_value = str(result.get("value") or "")
-            keep, reason = classify_value(raw_value, root_value)
+            keep, reason = classify_value(raw_value, root_value, result_type)
             if not keep:
                 hint = mask_email(raw_value) if "@" in raw_value else f"{raw_value[:2]}***"
                 cursor = connection.execute(

@@ -150,10 +150,11 @@ quando estão no `PATH`; senão aparecem como **⚠ ferramenta ausente**.
 
 ## Conectores
 
-Estado em 2026-11-29: 92 conectores no registro compartilhado. Os 24 novos do
-Sniper estão em `garbage_intel/sniper/`; as fontes sem chave novas (mempool.space,
-Blockscout, Blockchair, GLEIF, SEC EDGAR, Wikidata, ICIJ, CIRCL
-Vulnerability-Lookup, PNCP) foram verificadas ao vivo nesta data. As fontes com
+Estado em 2026-12-03: 99 conectores no registro compartilhado (7 da OSINT Investigation: `dns-hygiene`, `rpki`, `reverse-dns`, `ip-geo`, `gravatar`, `hibp-breaches`, `org-pages`; ver [OSINT_INVESTIGATION.md](OSINT_INVESTIGATION.md)). Em 2026-11-29 eram 92. Os 24 conectores
+acrescentados naquela data estão em `garbage_intel/sniper/`; as fontes sem chave
+novas daquela data (mempool.space, Blockscout, Blockchair, GLEIF, SEC EDGAR,
+Wikidata, ICIJ, CIRCL Vulnerability-Lookup, PNCP) foram verificadas ao vivo em
+2026-11-29. As fontes com
 chave foram implementadas pela documentação de cada API e testadas com
 respostas gravadas; **não foram executadas ao vivo sem chave**.
 

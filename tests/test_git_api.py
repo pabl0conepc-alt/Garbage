@@ -131,8 +131,9 @@ class GitApiTests(unittest.TestCase):
             api._STATIC_FILES["views-git.js"], "text/javascript; charset=utf-8"
         )
         # The Git surface must not require a schema change or a migration.
-        self.assertEqual(db.SCHEMA_VERSION, 20)
-        self.assertEqual(len(db.MIGRATIONS), 20)
+        # 21 since the OSINT Investigation migration; this surface added none.
+        self.assertEqual(db.SCHEMA_VERSION, 21)
+        self.assertEqual(len(db.MIGRATIONS), 21)
 
     def test_all_routes_reject_unknown_fields(self):
         source = compact_source()

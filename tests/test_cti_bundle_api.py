@@ -247,8 +247,9 @@ class CtiBundleApiTests(unittest.TestCase):
             api._STATIC_FILES["views-cti-bundle.js"],
             "text/javascript; charset=utf-8",
         )
-        self.assertEqual(db.SCHEMA_VERSION, 20)
-        self.assertEqual(len(db.MIGRATIONS), 20)
+        # 21 since the OSINT Investigation migration; this surface added none.
+        self.assertEqual(db.SCHEMA_VERSION, 21)
+        self.assertEqual(len(db.MIGRATIONS), 21)
 
     def test_all_routes_reject_unknown_fields(self):
         for path, payload in self.payloads().items():

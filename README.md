@@ -22,7 +22,9 @@ zipapp. There is no telemetry, no cloud account and no hidden collection.
 | Preservation | Capture a page as evidence (exact bytes, final URL, status, redirects, server address, headers, time) with a text-only working copy; verifiable package (manifest with custody chain, SHA256SUMS, stand-alone verify.py); daily integrity re-check |
 | Companies | CNPJ: public Receita record (partners as counts only, the owner's CPF masked in individual entrepreneurs' names), map by CEP, the company's .br domains, IP blocks and AS counted by Registro.br, likely sites confirmed by the domain holder's CNPJ, and, with a free Portal da Transparência key, federal sanctions (CEIS, CNEP, CEPIM, leniency), federal contracts and the largest payments of the last two years |
 | Sources and entities | Source registry with access time and verification; canonical entities with aliases, confidence and relationships; entity resolution (exact, probable, weak candidates, analyst-approved merge) |
-| Multi-source search | One artifact (domain, IP, CIDR, URL, email, hash, ASN, CVE, CNPJ, address or coordinates) fanned out to 92 connectors with live per-source status, cache, rate limits and async runs; CPF and phone numbers are checked offline only (validity, region, line type), never looked up |
+| Multi-source search | One artifact (domain, IP, CIDR, URL, email, hash, ASN, CVE, CNPJ, address or coordinates) fanned out to 99 connectors with live per-source status, cache, rate limits and async runs; CPF and phone numbers are checked offline only (validity, region, line type), never looked up |
+| OSINT Investigation | One target (domain, URL, IP, CIDR, ASN, email, phone, numeric or alphanumeric CNPJ, organisation, username or name) with a stated purpose; independent modules over the Sniper cascade and the multi-source runtime, one result format (value, type, source, URL, UTC date, status, confidence), per-source state, partial results, cache with forced refresh, cancel, rerun with added/changed/removed comparison, notes, tags, timeline, documented versus inferred relations with confirm/reject history, light graph, map with uncertainty radius, file hashes and metadata, JSON/CSV/printable HTML export and complete deletion. CPF and person search are refused. See [docs/OSINT_INVESTIGATION.md](docs/OSINT_INVESTIGATION.md) |
+| Authorized people registry | Data supplied by the person or an authorized party, with source, purpose and authorization; passphrase (scrypt) and session token checked by the API; per-field status, history, revocation, retention, deletion that purges history, per-subject export; never searched or correlated. See [docs/PERSON_REGISTRY.md](docs/PERSON_REGISTRY.md) |
 | Sniper (cascade search) | One indicator plus a stated purpose; related indicators (DNS answers, certificate names, subdomains, ASNs, CVEs, an organisation's official site) are discovered and queried in turn within depth, query and per-level budgets, a relevance threshold and a scope lock. Findings carry source, method, time, confidence (confirmed, probable, possible, unverified, contradictory) and raw data; personal data of third parties is suppressed with a stated reason; graph, history, connector panel with per-source switches, JSON/CSV/HTML/PDF reports, audit, retention and deletion on demand. New sources: GLEIF, SEC EDGAR, Wikidata, ICIJ Offshore Leaks, PNCP, CIRCL Vulnerability-Lookup, mempool.space, Blockscout, Blockchair; with keys from the environment: SecurityTrails, Netlas, Hunter (counts), EmailRep, Brave, Google Programmable Search, Tavily, Exa, Etherscan, OpenCorporates, Companies House, OpenSanctions; Sherlock, Maigret and theHarvester when installed. See [docs/SNIPER.md](docs/SNIPER.md) |
 | Accounts and usernames | Discord IDs and invites, Roblox, Telegram, Minecraft and Steam public profiles; a username across 17 sites plus offline variations; Have I Been Pwned breach names with your own key |
 | News and research | `topic:` search across GDELT, Hacker News, Wikipedia/Wikidata, Crossref and OpenAlex; RSS/Atom feeds by URL |
@@ -311,7 +313,7 @@ web/ (vanilla JS) ── same-origin JSON ──> garbage_intel/api.py
 ```
 
 - No framework, bundler or CDN.
-- SQLite migrations are additive; schema version 20 adds the Sniper cascade-search tables.
+- SQLite migrations are additive; schema version 20 adds the Sniper cascade-search tables and version 21 the OSINT Investigation and authorized registry tables. An existing database is copied to `<db>.pre-migration-<stamp>.sqlite3` before any migration runs.
 - The HTTP server enforces loopback Host/Origin, a strict CSP, `no-store`,
   `nosniff`, `no-referrer` and bounded bodies.
 - Reports and UI escape record content.
@@ -335,7 +337,7 @@ python3 -m unittest tests.test_sbom -v   # any single module, e.g. test_pcap_off
 python3 tools/build_world_map.py <land.geojson> <borders.geojson> web/world.json
 ```
 
-Current result (2026-12-03): **5230 tests run, OK (49 skipped)** — 5181 executed
+Current result (2026-12-03): **5293 tests run, OK (49 skipped)** — 5244 executed
 and passed. The remaining 49 skips depend on optional native/platform tooling
 (the PowerShell launcher cases need `pwsh`/`powershell`, which is not installed
 on this host).
@@ -395,6 +397,8 @@ Report vulnerabilities privately; see [SECURITY.md](docs/SECURITY.md).
 - [Development](docs/DEVELOPMENT.md)
 - [Development status](DEVELOPMENT_STATUS.md)
 - [Sniper: cascade OSINT search and API key setup](docs/SNIPER.md)
+- [OSINT Investigation](docs/OSINT_INVESTIGATION.md)
+- [Authorized people registry](docs/PERSON_REGISTRY.md)
 - [Offline module and tool index](#offline-module-and-tool-index)
 - [OSINT/CTI expansion plan](docs/PLANO_OSINT_CSINT.md)
 - [Tool catalogue and scope](docs/CATALOGO_FERRAMENTAS.md)
