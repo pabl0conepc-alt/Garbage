@@ -102,6 +102,10 @@ class ConfigValidatorToolTests(unittest.TestCase):
         self.plugins = self.root / "plugins"
         self.plugins.mkdir()
         self.env = {"HOME": str(self.root), "PATH": os.environ.get("PATH", "")}
+        # Windows cannot start Python without SYSTEMROOT ("failed to get
+        # random numbers to initialize Python"); it carries no settings.
+        if os.name == "nt" and os.environ.get("SYSTEMROOT"):
+            self.env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
 
     def report(self, settings=None, *, env=None, plugin_ids=(), env_file=None):
         make_database(self.database, settings)
