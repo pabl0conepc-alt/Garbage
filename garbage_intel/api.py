@@ -64,7 +64,7 @@ from .geoint import geo_points
 from .net import NetworkError
 from .redaction import mask_secrets, sanitize_log
 from .modules import sigma, taxii
-from . import assistant, cases, cti_platforms, custody, monitoring, plugins
+from . import assistant, cases, cti_platforms, custody, monitoring, offline_guard, plugins
 from .report_sections import parse_sections
 from .validation import parse_integer, require_string
 from .graph_io import import_graph
@@ -1939,6 +1939,14 @@ class RequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         self._module("settings")
         self._json(200, system_info(self.database_path))
+
+    def api_system_egress(
+        self, match: re.Match[str], query: dict[str, list[str]], payload: object
+    ) -> None:
+        # Read-only view of the in-memory egress log kept by offline_guard
+        # (host, label and purpose only; never URLs or payloads).
+        self._module("settings")
+        self._json(200, offline_guard.egress_report())
 
     def api_search(
         self, match: re.Match[str], query: dict[str, list[str]], payload: object
@@ -4843,6 +4851,7 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
     ("GET", re.compile(r"^/api/overview$"), "api_overview", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/search$"), "api_search", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/system$"), "api_system", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/system/egress$"), "api_system_egress", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/activities$"), "api_activities", MAX_BODY_BYTES),
     (
         "GET",
