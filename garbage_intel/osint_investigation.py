@@ -72,6 +72,22 @@ COMPANY_SOURCES = (
 EMAIL_SOURCES = ("gravatar", "hibp-breaches")
 EMAIL_DOMAIN_SOURCES = ("dns-doh", "email-posture", "rdap", "dns-hygiene")
 USERNAME_SOURCES = ("username-sites", "sherlock", "maigret")
+# Local analysis only: br-documents never opens a socket and the registry
+# refuses any network connector that accepts CPF or phone numbers.
+DOCUMENT_SOURCES = ("br-documents",)
+# Known-file lookups by SHA-256 only (the file itself never leaves).
+HASH_SOURCES = ("circl-hashlookup", "malwarebazaar", "virustotal", "otx", "threatfox", "local-workspace")
+FILE_ANALYSERS = (
+    ("Hashes MD5, SHA-1 e SHA-256", "local"), ("Hashes de similaridade TLSH e ssdeep", "local"),
+    ("Metadados EXIF de imagens", "local"), ("Metadados de PDF", "local"), ("Metadados de Office (OOXML/ODF)", "local"),
+    ("Identificação do formato pelo conteúdo", "local"),
+)
+LINK_SOURCES = (
+    "DuckDuckGo", "Google", "Bing", "Querido Diário (diários municipais)", "Diário Oficial da União",
+    "Portal da Transparência", "Minha Receita (CNPJ)", "BrasilAPI (CNPJ)", "Receita Federal (comprovante de CNPJ)",
+    "Dados abertos CNPJ (gov.br)",
+)
+DEFAULT_PURPOSE = "não informada"
 
 MODULES: dict[str, dict[str, Any]] = {
     "dominio": {"label": "Domínio e site", "types": ("domain", "url"), "mode": "cascade",
@@ -82,9 +98,12 @@ MODULES: dict[str, dict[str, Any]] = {
                 "sources": COMPANY_SOURCES + DOMAIN_SOURCES + IP_SOURCES},
     "email": {"label": "E-mail", "types": ("email",), "mode": "direct", "sources": EMAIL_SOURCES + EMAIL_DOMAIN_SOURCES},
     "usuario": {"label": "Nome de usuário", "types": ("username",), "mode": "direct", "sources": USERNAME_SOURCES},
-    "telefone": {"label": "Telefone", "types": ("phone",), "mode": "local", "sources": ()},
-    "links": {"label": "Links de busca", "types": ("name", "organization", "cnpj"), "mode": "local", "sources": ()},
-    "arquivos": {"label": "Arquivos", "types": (), "mode": "upload", "sources": ()},
+    "telefone": {"label": "Telefone", "types": ("phone",), "mode": "direct", "local": True, "sources": DOCUMENT_SOURCES},
+    "documento": {"label": "CPF (análise local)", "types": ("cpf",), "mode": "direct", "local": True, "sources": DOCUMENT_SOURCES},
+    "links": {"label": "Links de busca", "types": ("name", "organization", "cnpj"), "mode": "local", "sources": (),
+              "extra_sources": [(name, "link pronto, nada é consultado") for name in LINK_SOURCES]},
+    "arquivos": {"label": "Arquivos", "types": (), "mode": "upload", "sources": HASH_SOURCES,
+                 "extra_sources": [(name, availability) for name, availability in FILE_ANALYSERS]},
 }
 
 SOURCE_STATES = {
@@ -172,6 +191,9 @@ def describe(database: str) -> dict[str, Any]:
                 "network": bool(item.get("network")), "contacts_target": bool(item.get("contacts_target")),
                 "key_env": _key_env(connector_id),
             })
+        for extra_name, availability in spec.get("extra_sources", []):
+            sources.append({"connector_id": "", "name": extra_name, "availability": availability, "requires_key": False,
+                            "network": False, "contacts_target": False, "key_env": ""})
         modules.append({"id": name, "label": spec["label"], "types": list(spec["types"]), "mode": spec["mode"], "sources": sources})
     return {"types": [{"id": kind, "label": TARGET_LABELS[kind]} for kind in TARGET_TYPES], "modules": modules,
             "limitations": LIMITATIONS, "source_states": SOURCE_STATES, "status_labels": STATUS_LABELS,
@@ -234,14 +256,18 @@ def _options(payload: object) -> dict[str, Any]:
     return options
 
 
-def create(database: str, *, target: object, target_type: object = None, purpose: object, legal_basis: object = "",
+def create(database: str, *, target: object, target_type: object = None, purpose: object = None, legal_basis: object = "",
            title: object = "", tags: object = None, investigation_id: object = None, options: object = None,
            wait: bool = False) -> dict[str, Any]:
     detected = detect_target(target, target_type)
     if detected["type"] == "ambiguous":
         raise ValidationError(" ".join(detected["warnings"]) or "tipo ambíguo: escolha o tipo antes de consultar")
-    if not isinstance(purpose, str) or len(purpose.strip()) < 10:
-        raise ValidationError("finalidade obrigatória: diga por que e sob qual autorização (mínimo de 10 caracteres)")
+    if purpose in (None, ""):
+        purpose = DEFAULT_PURPOSE
+    if not isinstance(purpose, str):
+        raise ValidationError("finalidade deve ser texto")
+    if not purpose.strip():
+        purpose = DEFAULT_PURPOSE
     if not isinstance(legal_basis, str) or not isinstance(title, str):
         raise ValidationError("base legal e título devem ser textos")
     clean_tags = _clean_tags(tags)
@@ -306,26 +332,27 @@ def start_run(database: str, osint_id: str, *, wait: bool = False, use_cache: bo
     errors: list[str] = []
     search_id = ""
     intel_runs: list[dict[str, str]] = []
-    if record["scope"] == "full":
-        for module in module_for(kind):
-            spec = MODULES[module]
-            try:
-                if spec["mode"] == "cascade":
-                    search = sniper.start_search(
-                        database, value=intel.query_form(kind, value) if kind != "url" else value, query_type=kind,
-                        purpose=record["purpose"], legal_basis=record["legal_basis"], requested_by=record["requested_by"],
-                        investigation_id=record["investigation_id"],
-                        options={"connectors": list(dict.fromkeys(spec["sources"])), "max_depth": options["max_depth"],
-                                 "max_queries": options["max_queries"], "scope_lock": True, "use_cache": options.get("use_cache", True),
-                                 "min_relevance": 0.5},
-                        wait=wait,
-                    )
-                    search_id = search["id"]
-                elif spec["mode"] == "direct":
-                    intel_runs += _direct(database, module, kind, value, record["investigation_id"], options, wait)
-            except AppError as exc:
-                # One module failing never stops the others.
-                errors.append(f"{spec['label']}: {exc}")
+    for module in module_for(kind):
+        spec = MODULES[module]
+        if record["scope"] != "full" and not spec.get("local"):
+            continue
+        try:
+            if spec["mode"] == "cascade":
+                search = sniper.start_search(
+                    database, value=intel.query_form(kind, value) if kind != "url" else value, query_type=kind,
+                    purpose=record["purpose"], legal_basis=record["legal_basis"], requested_by=record["requested_by"],
+                    investigation_id=record["investigation_id"],
+                    options={"connectors": list(dict.fromkeys(spec["sources"])), "max_depth": options["max_depth"],
+                             "max_queries": options["max_queries"], "scope_lock": True, "use_cache": options.get("use_cache", True),
+                             "min_relevance": 0.5},
+                    wait=wait,
+                )
+                search_id = search["id"]
+            elif spec["mode"] == "direct":
+                intel_runs += _direct(database, module, kind, value, record["investigation_id"], options, wait)
+        except AppError as exc:
+            # One module failing never stops the others.
+            errors.append(f"{spec['label']}: {exc}")
     with _connection(database) as connection:
         connection.execute(
             "UPDATE osint_runs SET sniper_search_id = ?, intel_runs_json = ?, local_json = ? WHERE id = ?",
@@ -345,6 +372,10 @@ def _direct(database: str, module: str, kind: str, value: str, case_id: str | No
         plans.append(("domain", value.rsplit("@", 1)[1], EMAIL_DOMAIN_SOURCES))
     elif module == "usuario":
         plans.append(("username", value, USERNAME_SOURCES))
+    elif module == "telefone":
+        plans.append((kind, value, DOCUMENT_SOURCES))
+    elif module == "documento":
+        plans.append((kind, f"{value[:3]}.{value[3:6]}.{value[6:9]}-{value[9:]}", DOCUMENT_SOURCES))
     for query_type, query_value, sources in plans:
         run = intel.run_query(database, value=intel.query_form(query_type, query_value), query_type=query_type,
                               connector_ids=list(sources), investigation_id=case_id, wait=wait,
@@ -411,7 +442,7 @@ def _local_findings(kind: str, value: str) -> list[dict[str, Any]]:
             add("search-link", link["url"], {"group": link["group"], "label": link["label"],
                                               "meaning": "Link pronto; GARBAGE não abriu a página."},
                 status="unverified", confidence="unverified")
-    if detected.get("local_only"):
+    if detected.get("local_only") and detected.get("category"):
         add("local-only", detected.get("category", "local"), {"meaning": " ".join(detected["warnings"])})
     for warning in detected.get("warnings", []):
         add("notice", warning, {}, status="unverified", confidence="unverified")
@@ -513,10 +544,24 @@ def _normalize(run: dict[str, Any], direct: list[dict[str, Any]], search: dict[s
     """One format for every result; duplicates merged keeping every source and date."""
     names = {item.connector_id: item.name for item in intel.connectors()}
     merged: dict[str, dict[str, Any]] = {}
+    # The CPF the analyst typed is shown as typed; any other CPF a source
+    # mentions stays masked.
+    own = run.get("target_value", "") if run.get("target_type") == "cpf" else ""
+    own_forms = [own, f"{own[:3]}.{own[3:6]}.{own[6:9]}-{own[9:]}"] if own else []
+
+    def mask(text: str) -> str:
+        if not own_forms:
+            return _mask(text)
+        for index, form in enumerate(own_forms):
+            text = text.replace(form, f"\x00{index}\x00")
+        text = _mask(text)
+        for index, form in enumerate(own_forms):
+            text = text.replace(f"\x00{index}\x00", form)
+        return text
 
     def add(subject: str, result_type: str, value: str, connector_id: str, source_url: str, collected_at: str,
             confidence: str, cached: bool, data: dict[str, Any], status: str | None = None, category: str = "") -> None:
-        value = _mask(str(value or ""))[:2000]
+        value = mask(str(value or ""))[:2000]
         if not value and not result_type:
             return
         key = hashlib.sha256(f"{subject}|{result_type}|{value.lower()}".encode("utf-8")).hexdigest()[:20]
@@ -823,8 +868,23 @@ def get(database: str, osint_id: str) -> dict[str, Any]:
         files = [dict(row) for row in connection.execute(
             "SELECT id, filename, size, md5, sha1, sha256, format, metadata_json, created_at FROM osint_files WHERE osint_id = ? ORDER BY created_at DESC",
             (osint_id,))]
+    names = {connector.connector_id: connector.name for connector in intel.connectors()}
     for item in files:
         item["metadata"] = json.loads(item.pop("metadata_json") or "{}")
+        lookup_id = item["metadata"].pop("_garbage_hash_lookup", None)
+        if lookup_id:
+            try:
+                run = intel.get_run(database, lookup_id)
+            except NotFoundError:
+                continue
+            item["lookup"] = {
+                "status": run["status"],
+                "sources": [{"source": names.get(row["connector_id"], row["connector_id"]),
+                             "state": SOURCE_STATES.get(row["status"], row["status"])} for row in run["sources"]],
+                "results": [{"type": row["result_type"], "value": _mask(str(row["value"]))[:300],
+                             "source": names.get(row["connector_id"], row["connector_id"]), "url": row.get("source_url") or ""}
+                            for row in run["results"] if row["status"] == "ok"][:100],
+            }
     latest = runs[0] if runs else None
     results: list[dict[str, Any]] = []
     sources: list[dict[str, Any]] = []
@@ -949,8 +1009,11 @@ def set_tags(database: str, osint_id: str, tags: object) -> dict[str, Any]:
     return {"tags": clean}
 
 
-def attach_file(database: str, osint_id: str, *, filename: object, data: bytes) -> dict[str, Any]:
-    """Hashes and metadata of a file the analyst uploads (the bytes are not kept)."""
+def attach_file(database: str, osint_id: str, *, filename: object, data: bytes, lookup: bool = False) -> dict[str, Any]:
+    """Hashes and metadata of a file the analyst uploads (the bytes are not kept).
+
+    With ``lookup`` the SHA-256 (never the file) is asked of public
+    known-file and malware databases."""
     from .modules.file_intel import analyze_bytes
 
     if not isinstance(filename, str):
@@ -968,6 +1031,14 @@ def attach_file(database: str, osint_id: str, *, filename: object, data: bytes) 
     }
     text = json.dumps(metadata, default=str, ensure_ascii=False)
     item["metadata"] = json.loads(text) if len(text) <= 60000 else {"truncated": True, "meaning": "metadados grandes demais"}
+    if not isinstance(lookup, bool):
+        raise ValidationError("lookup deve ser verdadeiro ou falso")
+    if lookup:
+        with _connection(database) as connection:
+            case_id = _row(connection, osint_id)["investigation_id"]
+        run = intel.run_query(database, value=item["sha256"], query_type="sha256", connector_ids=list(HASH_SOURCES),
+                              investigation_id=case_id, wait=False)
+        item["metadata"]["_garbage_hash_lookup"] = run["id"]
     with _connection(database) as connection:
         _row(connection, osint_id)
         connection.execute(
@@ -1013,6 +1084,11 @@ def delete(database: str, osint_id: str) -> dict[str, Any]:
         runs = [dict(row) for row in connection.execute("SELECT * FROM osint_runs WHERE osint_id = ?", (osint_id,))]
     searches = [run["sniper_search_id"] for run in runs if run["sniper_search_id"]]
     direct = [item for run in runs for item in json.loads(run["intel_runs_json"] or "[]")]
+    with _connection(database) as connection:
+        for row in connection.execute("SELECT sha256, metadata_json FROM osint_files WHERE osint_id = ?", (osint_id,)):
+            lookup_id = json.loads(row["metadata_json"] or "{}").get("_garbage_hash_lookup")
+            if lookup_id:
+                direct.append({"id": lookup_id, "type": "sha256", "value": row["sha256"], "module": "arquivos"})
     with _connection(database) as connection:
         node_runs = [row["run_id"] for search_id in searches for row in connection.execute(
             "SELECT run_id FROM sniper_nodes WHERE search_id = ? AND run_id <> ''", (search_id,))]

@@ -52,7 +52,7 @@
     const detected = el("span", { class: "sniper-detected", "aria-live": "polite" });
     const typeSelect = el("select", { class: "input compact-select", "aria-label": "Tipo (substituir detecção)" },
       el("option", { value: "" }, "Tipo: automático"), ...catalog.types.map((type) => el("option", { value: type }, type)));
-    const purpose = el("textarea", { class: "input", required: true, minlength: 10, rows: 2, placeholder: "Finalidade da pesquisa (obrigatório): por que, para quem, sob qual autorização", "aria-label": "Finalidade" });
+    const purpose = el("textarea", { class: "input", rows: 2, placeholder: "Finalidade (opcional)", "aria-label": "Finalidade" });
     const legal = el("input", { class: "input", maxlength: 500, placeholder: "Base legal / autorização (ex.: contrato de pentest nº…, interesse legítimo…)", "aria-label": "Base legal" });
     const caseSelect = el("select", { class: "input compact-select", "aria-label": "Investigação" }, el("option", { value: "" }, "Sem investigação"));
     const cascade = el("input", { type: "checkbox", checked: true });
@@ -160,8 +160,8 @@
         el("form", { class: "sniper-form", onSubmit: submit },
           el("div", { class: "sniper-row" }, field("Indicador", value), field("Tipo", typeSelect)),
           detected,
-          field("Finalidade", purpose, "Registrada na auditoria e no relatório."),
-          el("div", { class: "sniper-row" }, field("Base legal", legal), field("Investigação", caseSelect)),
+          el("details", {}, el("summary", {}, "Finalidade e base legal (opcional)"), field("Finalidade", purpose), field("Base legal", legal)),
+          el("div", { class: "sniper-row" }, field("Investigação", caseSelect)),
           el("div", { class: "sniper-controls" },
             el("label", { class: "sniper-check" }, cascade, el("span", {}, "Pesquisa em cascata")),
             el("label", { class: "sniper-range" }, el("span", {}, "Profundidade"), depth, depthLabel),

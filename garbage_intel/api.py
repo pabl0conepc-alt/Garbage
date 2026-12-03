@@ -3301,7 +3301,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def api_osint_file(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         self._module("osint-investigation")
-        _reject_unknown_fields(payload, {"filename", "content_base64"}, "file fields")
+        _reject_unknown_fields(payload, {"filename", "content_base64", "lookup"}, "file fields")
         content = payload.get("content_base64")
         if not isinstance(content, str) or not content:
             raise ValidationError("content_base64 is required")
@@ -3309,7 +3309,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             data = base64.b64decode(content, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise ValidationError("content_base64 must be valid base64") from exc
-        self._json(201, osint.attach_file(self.database_path, match.group(1), filename=payload.get("filename", ""), data=data))
+        self._json(201, osint.attach_file(self.database_path, match.group(1), filename=payload.get("filename", ""), data=data,
+                                          lookup=payload.get("lookup", False)))
 
     def api_osint_export(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
         self._module("osint-investigation")

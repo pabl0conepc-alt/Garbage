@@ -57,9 +57,6 @@
     const typeSelect = el("select", { class: "input compact-select", "aria-label": "Tipo do alvo" },
       el("option", { value: "" }, "Tipo: automático"), ...catalog.types.map((item) => el("option", { value: item.id }, item.label)));
     const detected = el("div", { class: "osint-detected", "aria-live": "polite" });
-    const purpose = el("textarea", { class: "input", required: true, minlength: 10, rows: 2, "aria-label": "Finalidade",
-      placeholder: "Finalidade (obrigatória): auditoria da própria exposição, investigação autorizada por…" });
-    const legal = el("input", { class: "input", maxlength: 500, "aria-label": "Base legal", placeholder: "Base legal ou autorização (opcional)" });
     const title = el("input", { class: "input", maxlength: 200, "aria-label": "Título", placeholder: "Título (opcional)" });
     const tags = el("input", { class: "input", maxlength: 400, "aria-label": "Etiquetas", placeholder: "etiquetas separadas por vírgula" });
     const depth = el("select", { class: "input compact-select", "aria-label": "Profundidade" },
@@ -76,10 +73,11 @@
           module.sources.length
             ? el("ul", { class: "osint-source-list" }, ...module.sources.map((source) => el("li", {},
                 el("span", {}, source.name), " ",
-                source.availability === "ready" ? badge("✓ pronta", "success") : badge(`○ ${source.availability}`, "neutral"),
+                !source.connector_id ? badge(source.availability, "info")
+                  : source.availability === "ready" ? badge("✓ pronta", "success") : badge(`○ ${source.availability}`, "neutral"),
                 source.contacts_target ? badge("acessa o alvo", "info") : null,
                 source.key_env ? el("small", { class: "muted" }, ` chave: ${source.key_env}`) : null)))
-            : el("p", { class: "muted" }, module.mode === "upload" ? "Envie arquivos depois de criar a investigação." : "Análise local, sem consulta externa."))));
+            : el("p", { class: "muted" }, "Análise local, sem consulta externa."))));
     }
 
     let timer = null;
@@ -122,7 +120,7 @@
       event.preventDefault();
       error.replaceChildren();
       const body = {
-        target: value.value.trim(), purpose: purpose.value.trim(), legal_basis: legal.value.trim(), title: title.value.trim(),
+        target: value.value.trim(), title: title.value.trim(),
         tags: tags.value.split(",").map((item) => item.trim()).filter(Boolean),
         options: { max_depth: Number(depth.value), use_cache: useCache.checked },
       };
@@ -140,8 +138,7 @@
       el("form", { class: "osint-form", onSubmit: submit },
         el("div", { class: "osint-row" }, field("Alvo", value), field("Tipo", typeSelect)),
         detected,
-        field("Finalidade", purpose),
-        el("div", { class: "osint-row" }, field("Base legal", legal), field("Título", title), field("Etiquetas", tags)),
+        el("div", { class: "osint-row" }, field("Título", title), field("Etiquetas", tags)),
         el("div", { class: "osint-row osint-inline" }, depth,
           el("label", { class: "sniper-check" }, useCache, el("span", {}, "Usar cache (desmarque para forçar atualização)"))),
         el("h3", { class: "sniper-subhead" }, "Módulos e fontes"), modules,
@@ -149,7 +146,7 @@
         el("div", { class: "sniper-actions" }, el("button", { class: "button button-primary", type: "submit" }, "Investigar"))),
       el("details", { class: "osint-limits" }, el("summary", {}, "Limites e regras"),
         el("ul", {}, ...catalog.limitations.map((text) => el("li", {}, text))),
-        el("p", {}, "CPF e busca de pessoa física são recusados. Para dados fornecidos por pessoas, use o Cadastro autorizado."))));
+        el("p", {}, "CPF é aceito só com a análise local (dígitos e região fiscal). Busca de pessoa física não é feita. Para dados fornecidos por pessoas, use o Cadastro autorizado."))));
     drawModules("");
 
     const list = await api("/api/osint/investigations");
@@ -356,6 +353,7 @@
 
   function filesView(report, refresh) {
     const input = el("input", { type: "file", "aria-label": "Arquivo para analisar" });
+    const lookup = el("input", { type: "checkbox" });
     const status = el("p", { class: "muted", "aria-live": "polite" });
     input.addEventListener("change", async () => {
       const file = input.files[0];
@@ -366,7 +364,7 @@
       let binary = "";
       for (let i = 0; i < buffer.length; i += 0x8000) binary += String.fromCharCode(...buffer.subarray(i, i + 0x8000));
       try {
-        await api(`/api/osint/investigations/${report.id}/files`, { method: "POST", body: JSON.stringify({ filename: file.name, content_base64: btoa(binary) }) });
+        await api(`/api/osint/investigations/${report.id}/files`, { method: "POST", body: JSON.stringify({ filename: file.name, content_base64: btoa(binary), lookup: lookup.checked }) });
         toast("Arquivo analisado");
         refresh();
       } catch (err) {
@@ -375,11 +373,18 @@
     });
     return el("div", {},
       el("p", { class: "tool-limit" }, "O arquivo é lido só para calcular hashes e extrair metadados (EXIF, PDF, Office); o conteúdo não é guardado nem enviado a nenhuma fonte."),
-      el("label", { class: "field" }, el("span", {}, "Enviar arquivo"), input), status,
+      el("label", { class: "field" }, el("span", {}, "Enviar arquivo"), input),
+      el("label", { class: "sniper-check" }, lookup, el("span", {}, "Consultar o SHA-256 em bases públicas (CIRCL, MalwareBazaar, VirusTotal, OTX, ThreatFox); só o hash sai da máquina")),
+      status,
       ...report.files.map((file) => el("details", { class: "osint-file" },
         el("summary", {}, `${file.filename} · ${file.format || "formato desconhecido"} · ${file.size} bytes`),
         el("dl", { class: "kv-list" }, el("dt", {}, "SHA-256"), el("dd", {}, el("code", {}, file.sha256)), el("dt", {}, "SHA-1"), el("dd", {}, el("code", {}, file.sha1)),
           el("dt", {}, "MD5"), el("dd", {}, el("code", {}, file.md5)), el("dt", {}, "Enviado"), el("dd", {}, fmt(file.created_at))),
+        file.lookup ? el("div", {},
+          el("p", {}, el("strong", {}, "Consulta do hash: "), ...file.lookup.sources.map((source) => badge(`${source.source}: ${source.state}`, "neutral"))),
+          file.lookup.results.length
+            ? el("ul", {}, ...file.lookup.results.map((item) => el("li", {}, `${item.source} · ${item.type}: ${item.value} `, item.url ? extLink(item.url, "fonte") : null)))
+            : el("p", { class: "muted" }, file.lookup.status === "running" ? "consultando…" : "nenhuma base conhece este hash")) : null,
         el("pre", { class: "osint-pre" }, JSON.stringify(file.metadata, null, 2)))));
   }
 
@@ -445,7 +450,7 @@
       head.replaceChildren(panel({ title: report.title },
         el("p", {}, el("code", {}, report.target_value), " ", badge(report.target_type, "info"), " ", badge(RUN_STATUS[report.status] || report.status, running ? "info" : "neutral"),
           ...report.tags.map((tag) => badge(`#${tag}`, "neutral"))),
-        el("p", { class: "muted" }, `Finalidade: ${report.purpose}`),
+        report.purpose && report.purpose !== "não informada" ? el("p", { class: "muted" }, `Finalidade: ${report.purpose}`) : null,
         running ? el("div", { class: "osint-progress", role: "status" },
           el("progress", { max: progress.sources_total || 1, value: (progress.sources_total || 0) - (progress.sources_pending || 0) }),
           el("span", {}, ` ${progress.sources_total - progress.sources_pending || 0} de ${progress.sources_total || 0} consultas respondidas; resultados parciais abaixo`)) : null,

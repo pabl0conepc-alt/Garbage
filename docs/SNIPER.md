@@ -1,7 +1,7 @@
 # Sniper — pesquisa OSINT em cascata
 
 Sniper é o motor de investigação e enriquecimento de indicadores do GARBAGE.
-Recebe **um indicador e uma finalidade**, consulta as fontes aplicáveis ao
+Recebe **um indicador** (e, se quiser, uma finalidade), consulta as fontes aplicáveis ao
 tipo do indicador, usa os resultados para descobrir novos indicadores dentro do
 escopo e pesquisa esses também, até esgotar os relevantes ou atingir os
 limites. Cada resultado sai com fonte, horário, método, confiança e o dado
@@ -11,6 +11,12 @@ Sniper **não pesquisa pessoas**. CPF, telefone, e-mail e contas são registrado
 quando aparecem, mas nunca expandidos; dados pessoais de terceiros encontrados
 nos resultados são omitidos e listados com o motivo. Ver
 [Política de informações](#política-de-informações).
+
+Um CPF ou telefone pode ser a raiz de uma pesquisa, mas só a análise local
+(`br-documents`: dígitos verificadores, região fiscal, DDD) responde: nenhum
+conector de rede aceita esses tipos, e eles nunca são expandidos. A finalidade
+é opcional (padrão "não informada"). A tela própria do Sniper continua em
+`#/sniper`; a pesquisa em cascata roda a partir da tela Pesquisa.
 
 ## Onde fica no código
 
@@ -337,7 +343,7 @@ respostas gravadas; **não foram executadas ao vivo sem chave**.
 | --- | --- |
 | `GET /api/sniper/catalog` | Tipos, categorias, mapa tipo → categorias, padrões e conectores com status |
 | `GET /api/sniper/searches` | Histórico |
-| `POST /api/sniper/searches` | Inicia: `value`, `purpose` (obrigatório), `type`, `legal_basis`, `requested_by`, `investigation_id`, opções da cascata, `categories`, `connectors`, `async` (padrão `true`) |
+| `POST /api/sniper/searches` | Inicia: `value`, `purpose` (opcional; padrão "não informada"), `type`, `legal_basis`, `requested_by`, `investigation_id`, opções da cascata, `categories`, `connectors`, `async` (padrão `true`) |
 | `GET /api/sniper/searches/<id>` | Estado, progresso, nós, resultados, arestas, omissões, eventos (`?raw=1` inclui dados brutos) |
 | `POST /api/sniper/searches/<id>/cancel` | Cancela (corpo `{}`) |
 | `POST /api/sniper/searches/<id>/promote` | `{investigation_id}`: indicadores pesquisados viram entidades e relações do caso |

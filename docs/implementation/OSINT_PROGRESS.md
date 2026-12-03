@@ -20,7 +20,7 @@ falhava.
 | 6 | Rotas da API: 13 em `/api/osint/`, 12 em `/api/registry/` (373 → 398) | concluída |
 | 7 | Interface (`web/views-osint.js`), círculo de incerteza em `street-map.js` | concluída |
 | 8 | Documentação: `docs/OSINT_INVESTIGATION.md`, `docs/PERSON_REGISTRY.md`, README, ROADMAP, SNIPER | concluída |
-| 9 | Suíte completa e verificação | concluída: 5293 testes, OK, 49 ignorados (era 5230 na linha de base) |
+| 9 | Suíte completa e verificação | concluída: 5296 testes, OK, 49 ignorados (era 5230 na linha de base) |
 
 ## Verificação manual
 

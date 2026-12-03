@@ -113,11 +113,17 @@ def _connectors_for(indicator_type: str, options: dict[str, Any]) -> list[str]:
 # Start
 
 
+# Roots answered offline only: the connector registry refuses any network
+# connector that accepts these types.
+LOCAL_ONLY_ROOTS = frozenset({"cpf", "phone"})
+DEFAULT_PURPOSE = "não informada"
+
+
 def start_search(
     database: str,
     *,
     value: object,
-    purpose: object,
+    purpose: object = None,
     query_type: object = None,
     legal_basis: object = "",
     requested_by: object = None,
@@ -130,18 +136,24 @@ def start_search(
         if query_type not in intel.ARTIFACT_TYPES:
             raise ValidationError(f"type must be one of: {', '.join(intel.ARTIFACT_TYPES)}")
         raise ValidationError(f"value was detected as {detected['type']}, not {query_type}")
-    # Sniper searches indicators, never people. Personal identifiers and
-    # platform accounts can be recorded when a source mentions them, but they
-    # cannot be the root of a search; only an institutional mailbox is allowed.
-    if detected["type"] in NEVER_EXPANDED and not (
+    # Sniper searches indicators, never people. A CPF or a phone number may
+    # be the root, but only the offline document check answers for it (no
+    # network connector accepts either type) and it is never expanded.
+    # Other personal identifiers and platform accounts cannot be a root;
+    # only an institutional mailbox is allowed.
+    if detected["type"] in NEVER_EXPANDED and detected["type"] not in LOCAL_ONLY_ROOTS and not (
         detected["type"] == "email" and is_role_address(detected["value"])
     ):
         raise ValidationError(
             f"Sniper does not search people: {detected['type']} cannot be a search root; "
             "use an organisation, a domain or another technical indicator"
         )
-    if not isinstance(purpose, str) or len(purpose.strip()) < 10:
-        raise ValidationError("purpose is required: state why this search is made (at least 10 characters)")
+    if purpose in (None, ""):
+        purpose = DEFAULT_PURPOSE
+    if not isinstance(purpose, str):
+        raise ValidationError("purpose must be a string")
+    if not purpose.strip():
+        purpose = DEFAULT_PURPOSE
     if not isinstance(legal_basis, str):
         raise ValidationError("legal_basis must be a string")
     who = requested_by if isinstance(requested_by, str) and requested_by.strip() else _operator()

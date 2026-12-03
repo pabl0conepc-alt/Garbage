@@ -1,14 +1,18 @@
 # OSINT Investigation
 
-Área para investigar um alvo de forma passiva e autorizada: auditoria da
-própria exposição ou investigação com finalidade registrada. Fica em
-**Pesquisa → OSINT** (`#/osint`). O cadastro de pessoas com autorização fica em
-[PERSON_REGISTRY.md](PERSON_REGISTRY.md).
+Investigação passiva de um alvo. Roda a partir da tela **Pesquisa**: escolha
+uma profundidade de cascata (1 a 3) ao lado do campo de busca. "Só esta
+consulta" continua sendo a pesquisa multifonte de sempre. Alvos que só a
+cascata entende (`user:`, `nome:`) vão direto para ela. Os resultados abrem em
+`#/osint/<id>`; a lista fica em **Pesquisa → Investigações em cascata**
+(`#/osint`) e o histórico do Sniper em `#/sniper/history`. O cadastro de
+pessoas com autorização fica em [PERSON_REGISTRY.md](PERSON_REGISTRY.md).
 
 Não é um segundo motor. A cascata (domínio, URL, IP, bloco, ASN, CNPJ,
 organização) é uma pesquisa do [Sniper](SNIPER.md) restrita às fontes listadas
-abaixo. E-mail e nome de usuário são consultas multifonte diretas. Telefone,
-nome e arquivos são analisados só localmente. Esta camada acrescenta o registro
+abaixo. E-mail e nome de usuário são consultas multifonte diretas. CPF e
+telefone passam só pela análise local de documentos; nome gera links; arquivos
+são analisados localmente, com consulta opcional do SHA-256. Esta camada acrescenta o registro
 da investigação, o formato único dos resultados, o estado de cada fonte, a
 revisão de relações, a comparação entre execuções, o mapa com incerteza, as
 exportações e a exclusão completa.
@@ -18,16 +22,16 @@ exportações e a exclusão completa.
 1. Digite o alvo. O tipo é detectado ao digitar e pode ser trocado no seletor.
    Prefixos aceitos: `org:`, `cnpj:`, `tel:`, `asn:`, `user:` (ou `usuario:`),
    `nome:` (ou `name:`).
-2. Escreva a finalidade (obrigatória, mínimo de 10 caracteres). Base legal,
-   título e etiquetas são opcionais.
+2. Título e etiquetas são opcionais. A finalidade também é opcional (pela API,
+   `purpose`; sem ela fica "não informada").
 3. Escolha a profundidade da cascata (0 a 3) e se o cache pode ser usado.
 4. Clique em **Investigar**. Os resultados parciais aparecem enquanto as fontes
    respondem; **Cancelar** interrompe as consultas pendentes.
 5. **Reexecutar** roda de novo. Marque "forçar atualização" para ignorar o
    cache. A aba **Comparação** mostra o que entrou, mudou e saiu.
 
-Pela API: `POST /api/osint/investigations` com `target`, `purpose` e,
-opcionalmente, `type`, `legal_basis`, `title`, `tags`, `investigation_id`,
+Pela API: `POST /api/osint/investigations` com `target` e, opcionalmente,
+`purpose`, `type`, `legal_basis`, `title`, `tags`, `investigation_id`,
 `options` (`max_depth`, `max_queries`, `use_cache`) e `async`.
 
 ## Tipos de alvo
@@ -38,7 +42,8 @@ opcionalmente, `type`, `legal_basis`, `title`, `tags`, `investigation_id`,
 | IPv4, IPv6, CIDR | `192.0.2.1`, `2001:db8::1`, `198.51.100.0/24` | Cascata: RDAP, ASN, RPKI, DNS reverso, geolocalização aproximada, listas, reputação |
 | ASN | `AS64500` | RDAP, RIPEstat, Team Cymru, PeeringDB |
 | E-mail | `contato@example.com` | Sintaxe e classe do domínio (local), Gravatar (existência), HIBP (nome e data do incidente), MX/SPF/DMARC do domínio |
-| Telefone | `+55 11 3456-7890` | Só local: E.164, DDD, região, tipo de linha, números de serviço |
+| Telefone | `+55 11 3456-7890` | Só local (fonte `br-documents`): E.164, DDD, região, tipo de linha, números de serviço |
+| CPF | `183.892.067-65`, `cpf:18389206765` | Só local (fonte `br-documents`): dígitos verificadores e região fiscal de emissão. Nome, nascimento, endereço e situação cadastral não são consultados |
 | CNPJ | `11.222.333/0001-81`, `12.ABC.345/01DE-35` | Cascata em fontes de empresa; links de dados abertos |
 | Organização | `org:Empresa Exemplo` | Fontes de empresa e links de busca |
 | Nome de usuário | `user:exemplo` | Presença em plataformas públicas, sempre "possível" |
@@ -46,11 +51,11 @@ opcionalmente, `type`, `legal_basis`, `title`, `tags`, `investigation_id`,
 
 Recusas:
 
-- CPF (com ou sem máscara) e o prefixo `cpf:` são recusados. O valor não é
-  armazenado nem repetido na mensagem.
 - `pessoa:` é recusado. Não há busca de pessoa física.
-- Onze dígitos que podem ser CPF ou telefone ficam ambíguos e não são
-  consultados até o tipo ser escolhido.
+- Nenhuma fonte de rede aceita CPF ou telefone: o registro de conectores
+  recusa esse cadastro. A cascata nunca parte de um CPF.
+- Onze dígitos que podem ser CPF ou telefone ficam ambíguos até o tipo ser
+  escolhido.
 - Endereços privados, de documentação, CGNAT, link-local, multicast,
   loopback, blocos largos demais (IPv4 menor que /8, IPv6 menor que /19), ASNs
   privados e sufixos internos (`.local`, `.internal`, `.lan`…) recebem só
@@ -103,7 +108,19 @@ todas as fontes.
 | inferido | heurística, nome de usuário, nome parecido, classificação de infraestrutura |
 | não verificado | demais casos |
 
-CPF que apareça em qualquer texto de fonte é mascarado.
+O CPF pesquisado aparece como foi digitado; qualquer outro CPF que apareça em
+texto de fonte é mascarado.
+
+## Fontes por módulo sem rede
+
+- **Telefone** e **CPF**: `br-documents` (análise local).
+- **Links de busca**: DuckDuckGo, Google, Bing, Querido Diário, Diário
+  Oficial da União, Portal da Transparência e, para CNPJ, Minha Receita,
+  BrasilAPI e o comprovante da Receita. São links prontos; nada é consultado.
+- **Arquivos**: hashes MD5, SHA-1, SHA-256, TLSH e ssdeep, metadados EXIF,
+  PDF e Office, formato pelo conteúdo. Com a opção marcada, o SHA-256 (nunca o
+  arquivo) é consultado em CIRCL hashlookup, MalwareBazaar, VirusTotal, OTX e
+  ThreatFox.
 
 ## Fontes novas
 

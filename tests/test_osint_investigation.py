@@ -42,14 +42,22 @@ class Base(unittest.TestCase):
 
 
 class CreateAndRunTests(Base):
-    def test_refuses_cpf_ambiguous_and_missing_purpose(self):
+    def test_cpf_local_only_ambiguity_and_optional_purpose(self):
         with self.assertRaises(ValidationError):
-            osint.create(self.database, target="123.456.789-09", purpose=PURPOSE, wait=True)
+            osint.create(self.database, target="11987654374", wait=True)
         with self.assertRaises(ValidationError):
-            osint.create(self.database, target="11987654374", purpose=PURPOSE, wait=True)
+            osint.create(self.database, target="pessoa:Fulano", wait=True)
         with self.assertRaises(ValidationError):
-            osint.create(self.database, target="example.com", purpose="curta", wait=True)
+            osint.create(self.database, target="example.com", purpose=42, wait=True)
         self.assertEqual(self.rows("SELECT COUNT(*) FROM osint_investigations")[0][0], 0)
+        report = osint.create(self.database, target="183.892.067-65", wait=True)
+        self.assertEqual(report["purpose"], "não informada")
+        self.assertEqual([(row["connector_id"], row["status"]) for row in report["sources"]], [("br-documents", "ok")])
+        values = {item["type"]: item["value"] for item in report["results"]}
+        self.assertEqual(values["formatted"], "183.892.067-65", "the searched CPF is shown as typed")
+        self.assertEqual(values["fiscal-region"], "ES e RJ")
+        self.assertNotIn("notice", {"name", "birth", "address"} & set(values))
+        self.assertEqual(report["runs"][0]["sniper_search_id"], "", "a CPF never starts a cascade")
 
     def test_domain_run_records_source_states_and_unified_format(self):
         report = osint.create(self.database, target="example.com", purpose=PURPOSE, tags=["teste", "Teste", "dns"], wait=True)
@@ -68,7 +76,7 @@ class CreateAndRunTests(Base):
 
     def test_phone_and_name_stay_local(self):
         phone = osint.create(self.database, target="+55 11 3456-7890", purpose=PURPOSE, wait=True)
-        self.assertEqual(phone["sources"], [])
+        self.assertEqual([row["connector_id"] for row in phone["sources"]], ["br-documents"])
         types = {item["type"] for item in phone["results"]}
         self.assertIn("phone-facts", types)
         region = next(item for item in phone["results"] if item["type"] == "phone-region")
@@ -256,6 +264,44 @@ class ExportAndDeleteTests(Base):
         self.assertNotIn("/", item["filename"])
         with self.assertRaises(ValidationError):
             osint.attach_file(self.database, report["id"], filename="big", data=b"x" * (osint.MAX_FILE_BYTES + 1))
+
+
+
+class SourceCatalogueTests(Base):
+    def test_every_module_lists_its_sources(self):
+        modules = {item["id"]: item for item in osint.describe(self.database)["modules"]}
+        for name in ("telefone", "documento", "links", "arquivos"):
+            self.assertTrue(modules[name]["sources"], name)
+        self.assertEqual([row["connector_id"] for row in modules["telefone"]["sources"]], ["br-documents"])
+        self.assertIn("Querido Diário (diários municipais)", [row["name"] for row in modules["links"]["sources"]])
+        names = [row["name"] for row in modules["arquivos"]["sources"]]
+        self.assertIn("MalwareBazaar", names)
+        self.assertIn("Metadados EXIF de imagens", names)
+
+    def test_file_hash_lookup_sends_only_the_hash_and_is_deleted(self):
+        report = osint.create(self.database, target="nome:Empresa Exemplo", wait=True)
+        seen = []
+        real = intel.run_query
+
+        def spy(database, **kwargs):
+            seen.append((kwargs["query_type"], kwargs["value"]))
+            return real(database, **kwargs)
+
+        with patch.object(intel, "run_query", spy):
+            item = osint.attach_file(self.database, report["id"], filename="a.txt", data=b"abc", lookup=True)
+        self.assertEqual(seen, [("sha256", item["sha256"])])
+        loaded = osint.get(self.database, report["id"])
+        self.assertIn("lookup", loaded["files"][0])
+        self.assertNotIn("_garbage_hash_lookup", loaded["files"][0]["metadata"])
+        run_id = self.rows("SELECT metadata_json FROM osint_files")[0][0]
+        lookup_id = json.loads(run_id)["_garbage_hash_lookup"]
+        osint.delete(self.database, report["id"])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM intel_runs WHERE id = ?", lookup_id)[0][0], 0)
+        no_lookup = osint.create(self.database, target="nome:Outra", wait=True)
+        with patch.object(intel, "run_query", spy):
+            seen.clear()
+            osint.attach_file(self.database, no_lookup["id"], filename="b.txt", data=b"x")
+        self.assertEqual(seen, [], "without the option nothing leaves")
 
 
 if __name__ == "__main__":

@@ -186,8 +186,9 @@ class CascadeTests(Base):
             self.assertIn("nunca expandido", reason)
 
     def test_validation(self):
+        # The purpose is optional; when given it must be text.
         with self.assertRaises(ValidationError):
-            engine.start_search(self.database, value="example.com", purpose="curta", wait=True)
+            engine.start_search(self.database, value="example.com", purpose=42, wait=True)
         for bad in ({"max_depth": 9}, {"max_queries": 0}, {"min_relevance": 2}, {"categories": ["nope"]}, {"connectors": ["missing"]}, {"cascade": "yes"}):
             with self.assertRaises(ValidationError, msg=bad):
                 engine.start_search(self.database, value="example.com", purpose=PURPOSE, options=bad, wait=True)
@@ -456,7 +457,7 @@ class SniperApiTests(Base):
         self.assertIn("companies-br", catalog["categories"])
         self.assertTrue(any(item["connector_id"] == "gleif" for item in catalog["connectors"]))
 
-        status, error, _ = self.request("POST", "/api/sniper/searches", {"value": "example.com", "async": False})
+        status, error, _ = self.request("POST", "/api/sniper/searches", {"value": "example.com", "purpose": 42, "async": False})
         self.assertEqual(status, 400)
         status, error, _ = self.request("POST", "/api/sniper/searches", {"value": "example.com", "purpose": PURPOSE, "bogus": 1})
         self.assertEqual(status, 400)

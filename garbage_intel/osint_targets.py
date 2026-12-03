@@ -1,8 +1,8 @@
 """Target detection and validation for the OSINT Investigation area.
 
 Offline only: nothing here resolves a name or opens a socket. It decides
-which of the ten accepted target types a value is, refuses what the area
-does not investigate (CPF, people, platform accounts), flags values that
+which of the accepted target types a value is, refuses what the area does
+not investigate (a person search), flags values that
 must never leave the machine (private, reserved and internal addresses) and
 says how far a target may be queried:
 
@@ -10,9 +10,11 @@ says how far a target may be queried:
 * ``links``: nothing is queried; ready-made search links are offered;
 * ``offline``: analysed locally, nothing is sent anywhere.
 
-A value that could be two things (11 bare digits that are both a valid CPF
-and a phone shape, or a free-text name that may be a person) is returned as
-``ambiguous`` and is not queried until the analyst picks the type.
+A CPF is accepted and checked offline only (check digits and fiscal
+region); no source that returns who it belongs to is ever asked. A value
+that could be two things (11 bare digits that are both a valid CPF and a
+phone shape, or a free-text name that may be a person) is returned as
+``ambiguous`` until the analyst picks the type.
 """
 
 from __future__ import annotations
@@ -32,12 +34,12 @@ from .modules.intel_posture_connectors import DISPOSABLE_DOMAINS
 from .sniper.policy import is_role_address
 
 TARGET_TYPES = (
-    "domain", "url", "ipv4", "ipv6", "cidr", "asn", "email", "phone", "cnpj", "organization",
+    "domain", "url", "ipv4", "ipv6", "cidr", "asn", "email", "phone", "cpf", "cnpj", "organization",
     "username", "name",
 )
 TARGET_LABELS = {
     "domain": "Domínio", "url": "URL", "ipv4": "IPv4", "ipv6": "IPv6", "cidr": "Bloco CIDR",
-    "asn": "ASN", "email": "E-mail", "phone": "Telefone", "cnpj": "CNPJ",
+    "asn": "ASN", "email": "E-mail", "phone": "Telefone", "cpf": "CPF", "cnpj": "CNPJ",
     "organization": "Organização", "username": "Nome de usuário", "name": "Nome (links de busca)",
 }
 MAX_INPUT = 500
@@ -81,7 +83,10 @@ PERSON_REFUSAL = (
     "Busca de pessoa física não é tipo de alvo nesta área. Para dados fornecidos pelo próprio "
     "titular use o Cadastro autorizado de pessoas."
 )
-CPF_REFUSAL = "CPF não é tipo de alvo: o valor foi recusado e não foi armazenado."
+CPF_NOTICE = (
+    "CPF: só a análise local (dígitos verificadores e região fiscal de emissão). Nome, nascimento, "
+    "endereço e situação cadastral não são consultados em nenhuma fonte."
+)
 
 
 def _result(kind: str, value: str, *, scope: str = "full", **extra: Any) -> dict[str, Any]:
@@ -399,6 +404,15 @@ def _looks_like_cpf(value: str) -> bool:
     return False
 
 
+def _cpf(value: str) -> dict[str, Any] | None:
+    digits = re.sub(r"\D", "", value)
+    if len(digits) != 11 or not (_CPF_FORMATTED.fullmatch(value.strip()) or _BARE_DIGITS.fullmatch(value.strip())):
+        return None
+    valid = cpf_valid(digits)
+    return _result("cpf", digits, scope="offline", warnings=[CPF_NOTICE] + ([] if valid else ["Dígitos verificadores não conferem: CPF inválido."]),
+                   facts={"valid": valid, "formatted": f"{digits[:3]}.{digits[3:6]}.{digits[6:9]}-{digits[9:]}"})
+
+
 def detect_target(raw: object, forced_type: object = None) -> dict[str, Any]:
     """Classify one OSINT target. Raises ValidationError for refused values.
 
@@ -413,8 +427,6 @@ def detect_target(raw: object, forced_type: object = None) -> dict[str, Any]:
         raise ValidationError("o alvo contém caracteres de controle")
     value = raw.strip()
     if forced_type not in (None, ""):
-        if forced_type in ("cpf",):
-            raise ValidationError(CPF_REFUSAL)
         if forced_type in ("person", "pessoa"):
             raise ValidationError(PERSON_REFUSAL)
         if forced_type not in TARGET_TYPES:
@@ -423,8 +435,6 @@ def detect_target(raw: object, forced_type: object = None) -> dict[str, Any]:
     if prefix:
         prefixed = _PREFIX_TYPE[prefix.group(1).lower()]
         value = value[prefix.end():].strip()
-        if prefixed == "cpf":
-            raise ValidationError(CPF_REFUSAL)
         if prefixed == "person":
             raise ValidationError(PERSON_REFUSAL)
         if forced_type in (None, ""):
@@ -433,18 +443,18 @@ def detect_target(raw: object, forced_type: object = None) -> dict[str, Any]:
             raise ValidationError(f"o prefixo indica {prefixed}, não {forced_type}")
     if not value:
         raise ValidationError("informe um alvo")
-    if _looks_like_cpf(value):
-        raise ValidationError(CPF_REFUSAL)
+    if forced_type in (None, "") and _looks_like_cpf(value):
+        return _cpf(value)
     digits = re.sub(r"\D", "", value)
     if forced_type in (None, "") and _BARE_DIGITS.fullmatch(value) and cpf_valid(digits):
         # 11 bare digits with valid CPF check digits may be a CPF or a phone
-        # number: nothing is queried until the analyst says it is a phone.
-        return _ambiguous(["phone"], "Onze dígitos que podem ser CPF ou telefone. CPF não é consultado; "
-                                     "se for telefone, escolha o tipo Telefone ou escreva com +55 ou com parênteses no DDD.")
+        # number: the analyst picks which.
+        return _ambiguous(["cpf", "phone"], "Onze dígitos que podem ser CPF ou telefone: escolha o tipo "
+                                            "(ou escreva o CPF com pontos e traço, ou o telefone com +55).")
     if forced_type not in (None, ""):
         detector = {
             "domain": _domain, "url": _url, "ipv4": _ip, "ipv6": _ip, "cidr": _cidr,
-            "asn": lambda item: _asn(item, True), "email": _email, "phone": _phone, "cnpj": _cnpj,
+            "asn": lambda item: _asn(item, True), "email": _email, "phone": _phone, "cpf": _cpf, "cnpj": _cnpj,
             "organization": _organization, "username": _username, "name": _name,
         }[str(forced_type)]
         found = detector(value)

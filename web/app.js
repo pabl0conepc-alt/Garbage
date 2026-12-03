@@ -52,8 +52,6 @@ G.NAV = [
     icon: "radar",
     items: [
       { view: "multisearch", label: "Pesquisa multifonte", tab: "Pesquisa", icon: "radar", module: "intel-orchestrator" },
-      { view: "sniper", label: "Sniper — pesquisa em cascata", tab: "Sniper", icon: "radar", module: "sniper" },
-      { view: "osint", label: "OSINT Investigation", tab: "OSINT", icon: "radar", module: "osint-investigation" },
       { view: "graph", label: "Grafo de relacionamentos", tab: "Grafo", icon: "graph", module: "relationship-graph" },
       { view: "monitors", label: "Monitoramento", tab: "Monitoramento", icon: "pulse", module: "monitoring" },
       { view: "ai", label: "Investigador IA", tab: "Investigador IA", icon: "radar", module: "intel-orchestrator" },
@@ -157,6 +155,10 @@ G.EXTRA_VIEWS = [
   { view: "deletionAudit", label: "Auditoria de exclusão", tab: "Exclusão", icon: "trash", module: "settings", group: "Configurações", home: "ops" },
   { view: "parserCache", label: "Cache de parser", tab: "Cache", icon: "list", module: "settings", group: "Configurações", home: "ops" },
   { view: "compare", label: "Comparar consultas", icon: "radar", module: "intel-orchestrator", group: "Pesquisa", home: "multisearch" },
+  // Sniper and OSINT run from the Pesquisa screen (depth > 0); their own
+  // screens stay reachable for results and history.
+  { view: "osint", label: "Investigação em cascata", tab: "Cascata", icon: "radar", module: "osint-investigation", group: "Pesquisa", home: "multisearch" },
+  { view: "sniper", label: "Sniper — pesquisa em cascata", tab: "Sniper", icon: "radar", module: "sniper", group: "Pesquisa", home: "multisearch" },
   { view: "w3Part", label: "Partições", icon: "list", group: "Análises W3", home: "w3Acq" },
   { view: "w3Win", label: "Artefatos Windows", icon: "files", group: "Análises W3", home: "w3Acq" },
   { view: "w3Unix", label: "Artefatos Unix", icon: "files", group: "Análises W3", home: "w3Acq" },

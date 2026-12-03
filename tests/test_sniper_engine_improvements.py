@@ -142,12 +142,25 @@ class LimitsTests(Base):
 
 class ScopeAndPolicyTests(Base):
     def test_personal_roots_are_rejected(self):
-        for value in ("cpf:529.982.247-25", "tel:+5511999999999", "user:alice", "joao.silva@gmail.com"):
+        # CPF and phone roots are accepted but answered offline only
+        # (test_cpf_and_phone_roots_stay_local); accounts and mailboxes are not.
+        for value in ("user:alice", "joao.silva@gmail.com"):
             with self.assertRaises(ValidationError, msg=value) as caught:
                 engine.start_search(self.database, value=value, purpose=PURPOSE, wait=True)
             self.assertIn("does not search people", str(caught.exception))
         with _connection(self.database) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM sniper_searches").fetchone()[0], 0)
+
+    def test_cpf_and_phone_roots_stay_local(self):
+        from garbage_intel import intel
+
+        network = [item.connector_id for item in intel.connectors() if item.network and ("cpf" in item.accepts or "phone" in item.accepts)]
+        self.assertEqual(network, [], "no network connector may accept CPF or phone numbers")
+        for value in ("529.982.247-25", "+5511999999999"):
+            search = engine.start_search(self.database, value=value, options={"connectors": ["br-documents"]}, wait=True)
+            self.assertEqual(search["status"], "completed", value)
+            self.assertEqual([node["status"] for node in search["nodes"]], ["queried"], value)
+            self.assertEqual(search["purpose"], "não informada")
 
     def test_institutional_mailbox_can_be_a_root(self):
         search = engine.start_search(self.database, value="security@example.com", purpose=PURPOSE,

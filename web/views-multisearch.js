@@ -1070,6 +1070,16 @@
       ...investigations.map((item) => el("option", { value: item.id }, item.name)),
     );
     const cacheToggle = el("input", { type: "checkbox", checked: true, id: "multisearch-cache" });
+    // Depth 0 is this screen's own multi-source query; 1 to 3 run the
+    // cascade (OSINT investigation over Sniper) and open its result.
+    const depthSelect = el(
+      "select",
+      { class: "input compact-select query-depth", "aria-label": "Profundidade da pesquisa" },
+      el("option", { value: "0" }, "Só esta consulta"),
+      el("option", { value: "1" }, "Cascata 1 nível"),
+      el("option", { value: "2" }, "Cascata 2 níveis"),
+      el("option", { value: "3" }, "Cascata 3 níveis"),
+    );
     const runButton = el(
       "button",
       { class: "button button-primary query-run", type: "submit" },
@@ -1101,6 +1111,26 @@
         );
       } catch (error) {
         if (input.value.trim() !== value) return;
+        // Targets only the cascade understands (user:, nome:, org: with
+        // checks, CPF) go there.
+        try {
+          const found = await api("/api/osint/detect", { method: "POST", body: JSON.stringify({ value }) });
+          if (input.value.trim() !== value) return;
+          if (found.type !== "ambiguous") {
+            detected = { type: found.type, value: found.value, cascade: true };
+            detectError = "";
+            detectedNode.replaceChildren(badge(found.label || found.type, "info"));
+            detectedFor = value;
+            return;
+          }
+          detected = null;
+          detectError = (found.warnings || []).join(" ") || error.message;
+          detectedNode.replaceChildren(el("span", { class: "query-invalid" }, detectError));
+          detectedFor = value;
+          return;
+        } catch {
+          /* fall through to the original message */
+        }
         detected = null;
         detectError = error.message;
         detectedNode.replaceChildren(el("span", { class: "query-invalid" }, error.message));
@@ -1553,6 +1583,25 @@
         showMessage("Não reconheci este artefato", detectError ? G.translateError(detectError) : "");
         return;
       }
+      if (detected.cascade || Number(depthSelect.value) > 0) {
+        runButton.disabled = true;
+        try {
+          const body = {
+            target: value,
+            options: { max_depth: Math.max(1, Number(depthSelect.value)), use_cache: fresh ? false : cacheToggle.checked },
+            investigation_id: caseSelect.value || null,
+            async: true,
+          };
+          if (detected.cascade) body.options.max_depth = Number(depthSelect.value) || 1;
+          const created = await api("/api/osint/investigations", { method: "POST", body: JSON.stringify(body) });
+          G.go("osint", created.id);
+        } catch (error) {
+          resultArea.replaceChildren(G.inlineError(error.message));
+        } finally {
+          runButton.disabled = false;
+        }
+        return;
+      }
       // Every compatible source runs; there is no per-source choice.
       const compatible = connectorData.items
         .filter((item) => item.accepts.includes(detected.type))
@@ -1609,7 +1658,16 @@
     }
 
     const historyHost = el("div");
-    const historyPanel = panel({ title: "Consultas recentes" }, historyHost);
+    const historyPanel = panel(
+      {
+        title: "Consultas recentes",
+        actions: [
+          el("a", { class: "button button-secondary button-small", href: "#/osint" }, "Investigações em cascata"),
+          el("a", { class: "button button-ghost button-small", href: "#/sniper/history" }, "Histórico do Sniper"),
+        ],
+      },
+      historyHost,
+    );
     historyPanel.hidden = true;
     async function renderHistory() {
       const data = await api("/api/intel/runs?limit=15").catch(() => ({ items: [] }));
@@ -1656,6 +1714,7 @@
       },
       el("div", { class: "query-field" }, el("span", { class: "query-icon", "aria-hidden": "true" }, G.icon("search", { size: 18 })), input, detectedNode),
       caseSelect,
+      depthSelect,
       el(
         "label",
         { class: "query-cache", for: "multisearch-cache", "data-tooltip": "Reutilizar respostas recentes das fontes" },
@@ -1669,7 +1728,7 @@
       ...[
         pageHeader({
           title: "Pesquisa multifonte",
-          description: "Um artefato, todas as fontes compatíveis.",
+          description: "Um artefato, todas as fontes compatíveis. Escolha uma cascata para seguir os indicadores relacionados.",
         }),
         connectorData.network_allowed
           ? null

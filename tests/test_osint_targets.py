@@ -78,18 +78,24 @@ class TargetDetectionTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             detect_target("8.8.8.8", "ipv6")
 
-    def test_cpf_refused_in_every_form(self):
-        for value, forced in (("111.444.777-35", None), ("cpf:11144477735", None), ("11144477735", "cpf"), ("pessoa:Fulano", None)):
-            with self.assertRaises(ValidationError) as caught:
-                detect_target(value, forced)
-            self.assertNotIn("11144477735", str(caught.exception), "the refused value is not echoed")
+    def test_cpf_is_accepted_offline_only_and_person_search_refused(self):
+        for value, forced in (("111.444.777-35", None), ("cpf:11144477735", None), ("11144477735", "cpf")):
+            result = detect_target(value, forced)
+            self.assertEqual((result["type"], result["value"], result["scope"]), ("cpf", "11144477735", "offline"))
+            self.assertTrue(result["facts"]["valid"])
+            self.assertIn("não são consultados", " ".join(result["warnings"]))
+        self.assertFalse(detect_target("111.444.777-36")["facts"]["valid"])
+        with self.assertRaises(ValidationError):
+            detect_target("pessoa:Fulano")
 
     def test_eleven_digits_are_ambiguous_until_the_analyst_chooses_phone(self):
         # 11987654374 is a mobile shape and also has valid CPF check digits.
         result = detect_target("11987654374")
         self.assertEqual(result["type"], "ambiguous")
+        self.assertEqual(result["candidates"], ["cpf", "phone"])
         self.assertEqual(result["value"], "", "an ambiguous value is not kept")
         self.assertTrue(result["local_only"])
+        self.assertEqual(detect_target("11987654374", "cpf")["type"], "cpf")
         self.assertEqual(detect_target("11987654374", "phone")["value"], "+5511987654374")
         self.assertEqual(detect_target("11144477735")["type"], "ambiguous")
         # Not a valid CPF: a phone shape, no ambiguity.
