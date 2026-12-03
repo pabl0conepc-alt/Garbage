@@ -332,8 +332,8 @@ python3 -m unittest tests.test_sbom -v   # any single module, e.g. test_pcap_off
 python3 tools/build_world_map.py <land.geojson> <borders.geojson> web/world.json
 ```
 
-Current result (2026-12-03): **5139 tests run, OK (34 skipped)** — 5105 executed
-and passed. The remaining 34 skips depend on optional native/platform tooling
+Current result (2026-12-03): **5157 tests run, OK (49 skipped)** — 5108 executed
+and passed. The remaining 49 skips depend on optional native/platform tooling
 (the PowerShell launcher cases need `pwsh`/`powershell`, which is not installed
 on this host).
 The active tests include an end-to-end run of a whole case over HTTP and a

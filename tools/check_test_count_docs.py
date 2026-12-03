@@ -5,7 +5,7 @@ Usage: python3 tools/check_test_count_docs.py [--expected N] [--skipped N] [path
 By default the guard checks the three documents that claim a *current* suite
 result -- ``README.md`` (Testing section), ``DEVELOPMENT_STATUS.md`` and
 ``docs/TESTING.md`` (Current result) -- against the count measured on
-2026-12-03: **5139 tests run, OK (34 skipped)**, i.e. 5105 executed and
+2026-12-03: **5157 tests run, OK (49 skipped)**, i.e. 5108 executed and
 passed. Dated snapshots such as ``docs/AUDITORIA_PLATAFORMA.md`` and ``docs/ROADMAP.md`` record
 historical baselines and are intentionally out of scope.
 
@@ -35,12 +35,13 @@ DEFAULT_PATHS = (
 )
 
 # Measured with `python3 -m unittest discover -s tests` on 2026-12-03 after
-# the redirect/CSV fixes and the read-only /api/system/egress route: Ran 5139
-# tests, OK (skipped=34); 5105 executed and passed. The skips
+# merging PCAP triage, Windows parity, the redirect/CSV fixes and the
+# /api/system/egress route: Ran 5157 tests, OK (skipped=49); 5108 executed
+# and passed, without the optional native libraries built. The skips
 # depend on optional native/platform tooling (the PowerShell launcher
 # needs pwsh).
-MEASURED_RUN = 5139
-MEASURED_SKIPPED = 34
+MEASURED_RUN = 5157
+MEASURED_SKIPPED = 49
 
 # Matches "**3723 tests run, OK (34 skipped)**" and
 # "**3723 tests run: OK (34 skipped)**" in the current-result claims.
