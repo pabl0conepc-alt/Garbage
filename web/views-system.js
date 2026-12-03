@@ -367,6 +367,53 @@
     chaves: "keys", modulos: "modules", atalhos: "shortcuts", sistema: "system",
   };
 
+  /* Read-only egress log kept in memory by offline_guard (GET /api/system/egress). */
+  function egressPanel() {
+    const content = el("div", {}, el("p", { class: "panel-empty" }, "Clique em Atualizar para ler o registro."));
+    const refresh = button("Atualizar", () => load(), { title: "Ler o registro de saídas de rede" });
+
+    function draw(report) {
+      const hosts = Object.entries(report.by_host || {}).sort((a, b) => b[1] - a[1]);
+      content.replaceChildren(
+        G.kvList([
+          ["Modo offline", report.offline_mode ? "Ligado" : "Desligado"],
+          ["Saídas registradas", String(report.recorded)],
+          ["Tentativas bloqueadas", String(report.blocked_attempts)],
+          ["Descartadas (limite de " + report.max_entries + ")", String(report.dropped)],
+          ["Hosts", hosts.length ? hosts.map(([host, count]) => `${host} ×${count}`).join(", ") : "—"],
+        ]),
+        table({
+          columns: [
+            { label: "#", className: "numeric-col", cellClass: "numeric-col", render: (row) => String(row.seq) },
+            { label: "HORA", render: (row) => formatDate(row.at * 1000, { time: true }) },
+            { label: "ORIGEM", render: (row) => row.label },
+            { label: "HOST", render: (row) => row.host || "—" },
+            { label: "FINALIDADE", render: (row) => row.purpose || "—" },
+            { label: "SITUAÇÃO", render: (row) => (row.allowed ? badge("permitida", "neutral") : badge("bloqueada", "warning")) },
+          ],
+          rows: [...(report.entries || [])].reverse(),
+          emptyMessage: "Nenhuma saída de rede registrada desde que o GARBAGE iniciou.",
+        }),
+      );
+    }
+
+    async function load() {
+      refresh.disabled = true;
+      try {
+        draw(await api("/api/system/egress"));
+      } catch (error) {
+        content.replaceChildren(inlineError(error.message));
+      } finally {
+        refresh.disabled = false;
+      }
+    }
+
+    return panel(
+      { title: "Saídas de rede", caption: "Somente leitura: host, origem e finalidade; nunca URLs ou conteúdo.", actions: [refresh] },
+      content,
+    );
+  }
+
   async function renderSettings(root, params = []) {
     const [settings, system] = await Promise.all([
       api("/api/settings"),
@@ -487,6 +534,7 @@
             ),
           ),
         ),
+        egressPanel(),
         runtimeEntries.length
           ? panel(
               { title: "Campos de execução" },

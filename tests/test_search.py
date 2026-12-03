@@ -20,6 +20,11 @@ from garbage_intel.net import FetchResult
 from garbage_intel.store import add_observation, create_investigation
 from garbage_intel.workspace import fts_query, global_search, update_settings
 
+try:
+    from pool_drain import drain_quietly
+except ModuleNotFoundError:  # ``python -m unittest tests.<module>``
+    from tests.pool_drain import drain_quietly
+
 
 def reply(url, status=200, payload=None, text=None, headers=None):
     body = text.encode() if text is not None else json.dumps(payload).encode()
@@ -34,6 +39,9 @@ class Base(unittest.TestCase):
         intel.RATE_LIMITER.reset()
 
     def tearDown(self):
+        # A background run may still write to the database after the test
+        # saw its final status; wait for it before removing the directory.
+        drain_quietly(intel._BACKGROUND)
         self.directory.cleanup()
 
 

@@ -27,6 +27,7 @@ from typing import Any, Iterator
 from urllib.parse import urlsplit, urlunsplit
 
 from .errors import ValidationError
+from .net import check_bracketed_host
 
 __all__ = [
     "Finding",
@@ -253,6 +254,9 @@ def _safe_target(value: Any) -> str:
         return text[:MAX_TEXT_CHARS]
     try:
         parsed = urlsplit(text)
+        # Same bracket rule on every Python: older patch releases accept
+        # "user:[REDACTED]@host" and would take a different branch.
+        check_bracketed_host(parsed.netloc)
         # userinfo, query and fragment are never part of a finding's target.
         host = parsed.hostname or ""
         if parsed.port:

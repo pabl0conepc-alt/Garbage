@@ -28,6 +28,7 @@ and each module's document lists its limits.
 | --- | --- | --- |
 | GET | `/api/health` | Liveness and application version |
 | GET | `/api/system` | Storage, counts, runtime and optional native-engine status |
+| GET | `/api/system/egress` | Read-only snapshot of the in-memory egress log (`offline_guard`): offline flag, recent hosts, labels and purposes, blocked attempts. No URLs or payloads |
 | GET | `/api/settings` | Read application settings |
 | PATCH | `/api/settings` | Update allowlisted settings |
 | GET | `/api/activities?limit=` | Recent activity |
@@ -230,6 +231,15 @@ TAR, GZIP, images, ELF, PE, Mach-O, OLE compound files (`doc`, `xls`, `ppt`,
 `msg`, `msi` with summary properties, VBA source and MSI table names), LNK
 shortcuts, ISO 9660 images and RTF documents. `structure.compound`,
 `structure.lnk`, `structure.iso` and `structure.rtf` hold their results.
+
+PCAP/PCAPNG analyses return `structure.capture` with `format`, `link_type`,
+`packet_count`, `captured_bytes`, IPv4/IPv6/TCP/UDP/ICMP counts, first/last
+timestamps, a bounded `names` list for DNS questions, TLS SNI and HTTP Host and
+a bounded `flows` list of directional conversations (source/destination, ports,
+protocol, packets and summed IP bytes, heaviest first). `engine` and
+`flows_engine` are `c-native` or `python-fallback`, and `flows_truncated` marks
+a capture with more than 256 conversations. Capture framing is validated by
+`pcap_offline`; packets are never replayed or transmitted.
 
 Similarity digests come from the C engine when built; the Python fallback stops
 at 1 MiB (`similarity_engine: "unavailable"`). YARA rule sets run in a child

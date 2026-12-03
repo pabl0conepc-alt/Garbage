@@ -89,7 +89,7 @@ _SECRET_ASSIGNMENT = re.compile(
 _EMAIL_ADDRESS = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 _MULTISPACE = re.compile(r"\s{2,}")
-_HOME_PATH = re.compile(r"(?i)(/(?:home|Users)/)[^/\\]+")
+_HOME_PATH = re.compile(r"(?i)([\\/](?:home|Users)[\\/])[^\\/]+")
 _WIN_HOME = re.compile(r"(?i)([A-Za-z]:\\Users\\)[^\\/]+")
 
 

@@ -19,6 +19,11 @@ from garbage_intel.sniper import engine, policy
 from garbage_intel.sniper.extract import Scope
 from garbage_intel.store import initialize
 
+try:
+    from pool_drain import drain_quietly
+except ModuleNotFoundError:  # ``python -m unittest tests.<module>``
+    from tests.pool_drain import drain_quietly
+
 PURPOSE = "Finalidade de teste do motor Sniper"
 ALL_TYPES = tuple(intel.ARTIFACT_TYPES)
 
@@ -98,6 +103,7 @@ class Base(unittest.TestCase):
     def tearDown(self):
         for connector in FAKES:
             unregister_connector(connector.connector_id)
+        drain_quietly(engine._BACKGROUND, intel._BACKGROUND)
         self.temp.cleanup()
 
     def search(self, connectors=None, value="example.com", **options):

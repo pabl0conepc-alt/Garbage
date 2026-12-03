@@ -6,7 +6,7 @@ has a fallback.
 
 | Language | File | Used for |
 | --- | --- | --- |
-| C | `c/garbage_native.c` | Bounded ELF/PE hardening scan (PIE, NX, RELRO, bind-now, canary, Fortify, ASLR, CFG) and byte entropy |
+| C | `c/garbage_native.c`, `c/pcap.c` | Bounded ELF/PE hardening scan, byte entropy and PCAP/PCAPNG protocol/name triage |
 | C | `c/garbage_fuzzy.c` | TLSH and ssdeep digests, TLSH distance and ssdeep score (byte-compatible with py-tlsh 5 and ssdeep 2.14) |
 | C++ | `cpp/garbage_graph.cpp` | Relationship graph metrics, centrality, communities and shortest paths |
 | Rust | `rust/src/lib.rs` | Bounded Damerau-Levenshtein distance and domain skeleton for lookalike analysis |

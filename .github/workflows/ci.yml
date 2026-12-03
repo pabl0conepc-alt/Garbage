@@ -16,7 +16,10 @@ jobs:
   python:
     name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # The Windows runners need more headroom: the suite spawns subprocesses and
+    # the 30-minute cap cancelled every Windows job instead of reporting a
+    # result. Ubuntu and macOS keep the tighter bound.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +34,14 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      # Windows ships no IANA time zone database. The acquisition and heatmap
+      # features resolve named zones with ``zoneinfo``, which needs tzdata
+      # there; installing it keeps the suite on the same code path as Linux
+      # instead of failing on "unknown timezone".
+      - name: Install tzdata (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pip install --disable-pip-version-check tzdata
+
       # Bytecode is keyed by the source hashes, so a cache entry can never
       # outlive the files it was compiled from. It only speeds up the matrix.
       - name: Cache Python bytecode
@@ -44,8 +55,32 @@ jobs:
       - name: Compile Python sources
         run: python -m compileall -q garbage_intel tests
 
+      # The log is kept as an artifact: the job summary only shows the exit
+      # code, which is not enough to tell which test failed on a platform the
+      # maintainers cannot reproduce locally. pipefail keeps the real status.
       - name: Run unit tests
-        run: python -m unittest discover -s tests -v
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -v 2>&1 | tee unit-tests.log
+
+      # Annotations are readable without repository credentials, unlike the job
+      # log, so a maintainer can see which tests failed from the checks API.
+      - name: Report failing tests
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f unit-tests.log ]; then
+            grep -E '^(FAIL|ERROR): ' unit-tests.log | sed 's/^/::error::/' || true
+          fi
+
+      - name: Upload unit test log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-tests-${{ matrix.os }}-${{ matrix.python-version }}
+          path: unit-tests.log
+          if-no-files-found: ignore
 
       - name: Check JavaScript syntax
         shell: bash

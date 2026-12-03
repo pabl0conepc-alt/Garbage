@@ -524,7 +524,9 @@ class Area22IngestionTests(unittest.TestCase):
 
     def test_csv_multiline_quoted_field_keeps_raw_reference(self):
         target = self.root / "multi.csv"
-        target.write_text('id,note\n1,"line one\nline two"\n', encoding="utf-8")
+        # Bytes, not text: write_text would translate newlines to CRLF on
+        # Windows and change the offsets this test measures.
+        target.write_bytes(b'id,note\n1,"line one\nline two"\n')
         schema = ip.SchemaDefinition(
             "notes", "1.0.0",
             {"type": "object", "required": ["id", "note"],

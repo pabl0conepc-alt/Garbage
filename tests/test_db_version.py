@@ -1,5 +1,6 @@
 """Guard the diagnostic schema version against the applied migration list."""
 
+import contextlib
 import sqlite3
 import tempfile
 import unittest
@@ -22,7 +23,7 @@ class SchemaVersionTests(unittest.TestCase):
             self.assertEqual(info["schema_version"], db.SCHEMA_VERSION)
             self.assertEqual(info["schema_version"], len(db.MIGRATIONS))
             self.assertEqual(len(info["migrations"]), len(db.MIGRATIONS))
-            with sqlite3.connect(database) as connection:
+            with contextlib.closing(sqlite3.connect(database)) as connection, connection:
                 applied = connection.execute(
                     "SELECT COUNT(*) FROM schema_migrations"
                 ).fetchone()[0]

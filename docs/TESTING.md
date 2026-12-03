@@ -28,7 +28,7 @@ Measured on **2026-11-30** (consolidated suite) with:
 python3 -m unittest discover -s tests -v
 ```
 
-- **5137 tests run: OK (34 skipped)** — 5103 executed and passed; the remaining
+- **5157 tests run: OK (49 skipped)** — 5108 executed and passed; the remaining
   skips depend on optional native/platform tooling (including the PowerShell
   launcher cases; `pwsh`/`powershell` is not installed on this host). A full run takes a few minutes on this host. The added tests cover
   the offline modules and the new tools and UI views listed in the
@@ -87,10 +87,10 @@ run and pass.
 | Monitoring | `test_monitoring.py` | Validation, baseline/unchanged/changed, a failed source is not "removed", notifications, scheduler, overlapping runs |
 | CTI | `test_attack.py`, `test_actors.py`, `test_feeds.py`, `test_cti_export.py`, `test_cisa_kev.py`, `test_typosquat.py` | ATT&CK, actor profiles and case overlap ranking, TAXII paging and retries, Sigma parsing, STIX/MISP/IOC export, KEV, typosquatting |
 | Plugins | `test_plugins.py` | Manifest validation, approval by SHA-256, process isolation, brokered network, refused personal types |
-| Files and media | `test_file_intel.py`, `test_imaging.py`, `test_geoint.py`, `test_yara.py`, `test_fuzzy_hash.py` | Parsers with malformed input, EXIF/GPS, perceptual hashes, map points, YARA, TLSH/ssdeep |
+| Files and media | `test_file_intel.py`, `test_imaging.py`, `test_geoint.py`, `test_yara.py`, `test_fuzzy_hash.py` | Parsers with malformed input, PCAP/PCAPNG triage, EXIF/GPS, perceptual hashes, map points, YARA, TLSH/ssdeep |
 | Evidence and boards | `test_evidence.py`, `test_boards.py` | Upload limits, hashing, verification, preview, deletion; layout revisions |
 | Offline acquisition and host artifacts | `test_acquisition.py`, `test_bagit.py`, `test_browser_artifacts.py`, `test_linux_artifacts.py`, `test_macos_artifacts.py`, `test_mobile_artifacts.py`, `test_partition_tables.py`, `test_pdf_revisions.py`, `test_windows_artifacts.py` | Operator-supplied exports and byte streams, bounded reads, malformed input, no network |
-| Network captures | `test_pcap_offline.py`, `test_smb_parser.py` | PCAP/PCAPNG block validation, TCP/UDP flow summaries, SMB2 session and command grouping |
+| Network captures | `test_pcap_offline.py`, `test_smb_parser.py` | PCAP/PCAPNG block validation, TCP/UDP flow summaries, File Intelligence triage, SMB2 session and command grouping |
 | Inventories and cloud | `test_cloud_audit.py`, `test_oci_inventory.py` | CloudTrail/IAM expansion and OCI layer metadata from local files only |
 | Imports and exchanges | `test_bulk_import.py`, `test_capa_import.py`, `test_reverse_export.py`, `test_sarif_code.py`, `test_sbom.py`, `test_sigma_validator.py`, `test_vuln_import.py` | JSONL/Parquet footer/incremental reading, CAPA, Ghidra, SARIF, CycloneDX/SPDX, Sigma pinning, SARIF/GVM/Nessus with credential scrubbing |
 | Local work and governance | `test_deletion_audit.py`, `test_hunt_notebook.py`, `test_incident_model.py`, `test_redaction.py` | Deletion plans, question/byte-history notebook, local incident checklist, secret masking |

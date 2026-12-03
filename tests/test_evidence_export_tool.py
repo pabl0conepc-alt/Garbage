@@ -60,7 +60,7 @@ class EvidenceExportTests(unittest.TestCase):
         return json.loads(path.read_text(encoding="utf-8"))
 
     def sql(self, statement, *params):
-        with sqlite3.connect(self.database) as connection:
+        with contextlib.closing(sqlite3.connect(self.database)) as connection, connection:
             return connection.execute(statement, params).fetchall()
 
     def test_roundtrip_is_valid_and_source_is_untouched(self):
@@ -128,7 +128,7 @@ class EvidenceExportTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["algorithms"], ["sha512"])
 
     def test_restricted_evidence_is_skipped(self):
-        with sqlite3.connect(self.database) as connection:
+        with contextlib.closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("ALTER TABLE evidence ADD COLUMN classification TEXT NOT NULL DEFAULT ''")
             connection.execute(
                 "UPDATE evidence SET classification = 'restricted', title = 'Restrita' WHERE id = ?",
@@ -156,7 +156,7 @@ class EvidenceExportTests(unittest.TestCase):
         self.assertTrue(result["verify"]["valid"])
 
     def test_restricted_case_is_refused(self):
-        with sqlite3.connect(self.database) as connection:
+        with contextlib.closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("ALTER TABLE investigations ADD COLUMN classification TEXT NOT NULL DEFAULT ''")
             connection.execute("UPDATE investigations SET classification = 'restrito' WHERE id = ?", (self.case,))
         code, _, err = self.run_cli()

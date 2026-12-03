@@ -302,7 +302,9 @@ class G0847SampleStorage(unittest.TestCase):
             result = store_sample(b"sample bytes", directory=folder, filename="case.bin")
             self.assertTrue(os.path.isfile(result["path"]))
             self.assertEqual(result["sha256"], hash_reference(b"sample bytes")["sha256"])
-            self.assertEqual(oct(os.stat(result["path"]).st_mode & 0o777), "0o600")
+            if os.name == "posix":
+                # Windows reports no POSIX bits; the file is protected by ACLs.
+                self.assertEqual(oct(os.stat(result["path"]).st_mode & 0o777), "0o600")
             with self.assertRaises(ValidationError):
                 store_sample(b"again", directory=folder, filename="case.bin")
             with self.assertRaises(ValidationError):

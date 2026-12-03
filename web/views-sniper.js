@@ -59,6 +59,7 @@
     const depth = el("input", { type: "range", min: 1, max: 5, value: catalog.defaults.max_depth, "aria-label": "Profundidade" });
     const depthLabel = el("output", {}, String(catalog.defaults.max_depth));
     const scopeLock = el("input", { type: "checkbox", checked: catalog.defaults.scope_lock });
+    const dedupCheck = el("input", { type: "checkbox", checked: catalog.defaults.dedup_check !== false });
     const maxQueries = el("input", { class: "input compact-input", type: "number", min: 1, max: 1000, value: catalog.defaults.max_queries, "aria-label": "Máximo de consultas" });
     const maxIndicators = el("input", { class: "input compact-input", type: "number", min: 1, max: 500, value: catalog.defaults.max_indicators, "aria-label": "Indicadores por nível" });
     const minRelevance = el("input", { class: "input compact-input", type: "number", min: 0, max: 1, step: 0.05, value: catalog.defaults.min_relevance, "aria-label": "Relevância mínima" });
@@ -133,6 +134,7 @@
         cascade: cascade.checked,
         max_depth: cascade.checked ? Number(depth.value) : 0,
         scope_lock: scopeLock.checked,
+        dedup_check: dedupCheck.checked,
         max_queries: Number(maxQueries.value),
         max_indicators: Number(maxIndicators.value),
         min_relevance: Number(minRelevance.value),
@@ -163,7 +165,8 @@
           el("div", { class: "sniper-controls" },
             el("label", { class: "sniper-check" }, cascade, el("span", {}, "Pesquisa em cascata")),
             el("label", { class: "sniper-range" }, el("span", {}, "Profundidade"), depth, depthLabel),
-            el("label", { class: "sniper-check" }, scopeLock, el("span", {}, "Travar escopo"))),
+            el("label", { class: "sniper-check" }, scopeLock, el("span", {}, "Travar escopo")),
+            el("label", { class: "sniper-check", title: "Não pesquisa de novo um indicador já visto nesta pesquisa" }, dedupCheck, el("span", {}, "Não repetir indicador"))),
           el("details", { class: "sniper-advanced" }, el("summary", {}, "Limites"),
             el("div", { class: "sniper-row" }, field("Máx. consultas", maxQueries), field("Indicadores por nível", maxIndicators), field("Relevância mínima", minRelevance))),
           el("h3", { class: "sniper-subhead" }, "Fontes"),
@@ -289,7 +292,16 @@
       cell.dataset.open = "1";
       // Cached per search and finding count: a running search keeps adding findings.
       const key = `${search.id}:${search.finding_count}:${search.status}`;
-      const full = G.state.sniperRaw?.[key] || (G.state.sniperRaw = { [key]: await api(`/api/sniper/searches/${search.id}?raw=1`) })[key];
+      let full = G.state.sniperRaw?.[key];
+      if (!full) {
+        try {
+          full = await api(`/api/sniper/searches/${search.id}?raw=1`);
+        } catch (err) {
+          delete cell.dataset.open;
+          throw err;
+        }
+        G.state.sniperRaw = { [key]: full };
+      }
       const raw = full.findings.find((row) => row.id === item.id);
       cell.replaceChildren(G.kvList([
         ["Método", item.method], ["Tipo de fonte", item.source_type], ["Motivo da confiança", item.confidence_reason],
@@ -375,6 +387,16 @@
       toast(`${result.entities} entidades e ${result.relationships} relações no caso.`);
     }
 
+    async function cancel(control) {
+      control.disabled = true;
+      try {
+        search = await api(`/api/sniper/searches/${id}/cancel`, { method: "POST", body: "{}" });
+      } finally {
+        control.disabled = false;
+      }
+      draw();
+    }
+
     async function remove() {
       if (!(await G.confirm({ title: "Excluir pesquisa?", message: "Apaga a pesquisa, os resultados e as consultas que ela fez (exclusão sob demanda, LGPD). Não pode ser desfeito.", confirmLabel: "Excluir", danger: true }))) return;
       await api(`/api/sniper/searches/${id}`, { method: "DELETE" });
@@ -385,7 +407,7 @@
     function draw() {
       const running = search.status === "running";
       const actions = running
-        ? [el("button", { class: "button button-secondary", type: "button", onClick: async () => { search = await api(`/api/sniper/searches/${id}/cancel`, { method: "POST", body: "{}" }); draw(); } }, "Cancelar")]
+        ? [el("button", { class: "button button-secondary", type: "button", onClick: (event) => cancel(event.currentTarget).catch((err) => toast(err.message, "danger")) }, "Cancelar")]
         : [...exportLinks(), el("button", { class: "button button-secondary button-small", type: "button", onClick: () => promote().catch((err) => toast(err.message, "danger")) }, "Adicionar ao caso"),
            el("button", { class: "button button-secondary button-small", type: "button", onClick: () => remove().catch((err) => toast(err.message, "danger")) }, "Excluir")];
       const counts = search.confidence_counts;

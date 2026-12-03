@@ -1007,6 +1007,68 @@
           ),
         );
       }
+      if (structure.capture) {
+        const capture = structure.capture;
+        // IPv6 literals need brackets before a port, or "2001:db8::1:53" is ambiguous.
+        const endpoint = (address, port) => (address.includes(":") ? `[${address}]:${port}` : `${address}:${port}`);
+        const shownFlows = 12;
+        sections.push(
+          panel(
+            {
+              eyebrow: "CAPTURA DE PACOTES",
+              title: `${capture.format.toUpperCase()} · ${capture.packet_count} pacote(s)`,
+              caption: `${capture.detail} · ${capture.engine}`,
+            },
+            G.kvList([
+              ["Bytes da captura", formatBytes(capture.captured_bytes)],
+              ["Link type", String(capture.link_type)],
+              ["Primeiro pacote", capture.first_timestamp || "—"],
+              ["Último pacote", capture.last_timestamp || "—"],
+              ["IP", `IPv4 ${capture.protocols.ipv4} · IPv6 ${capture.protocols.ipv6}`],
+              ["Transporte", `TCP ${capture.protocols.tcp} · UDP ${capture.protocols.udp} · ICMP ${capture.protocols.icmp}`],
+            ]),
+            capture.flows?.length
+              ? table({
+                  columns: [
+                    { label: "ORIGEM", render: (row) => el("code", {}, endpoint(row.source, row.source_port)) },
+                    { label: "DESTINO", render: (row) => el("code", {}, endpoint(row.destination, row.destination_port)) },
+                    { label: "PROTOCOLO", render: (row) => badge(row.protocol.toUpperCase(), "info") },
+                    { label: "PACOTES", render: (row) => String(row.packets) },
+                    { label: "BYTES", render: (row) => formatBytes(row.bytes) },
+                  ],
+                  rows: capture.flows.slice(0, shownFlows),
+                  emptyMessage: "Nenhuma conversa IP interpretada.",
+                })
+              : el("p", { class: "panel-empty" }, "Nenhuma conversa IP foi interpretada."),
+            capture.flows?.length > shownFlows
+              ? el("p", { class: "panel-note" }, `Mostrando as ${shownFlows} conversas mais pesadas de ${capture.flows.length}.`)
+              : null,
+            capture.flows_truncated
+              ? el(
+                  "p",
+                  { class: "panel-note" },
+                  "Há mais conversas do que o limite de 256; a tabela mostra só as mais pesadas.",
+                )
+              : null,
+            capture.names?.length
+              ? table({
+                  columns: [
+                    { label: "TIPO", render: (row) => badge(row.kind.toUpperCase(), "info") },
+                    { label: "VALOR", render: (row) => el("code", {}, row.value) },
+                    { label: "QTIPO", render: (row) => (row.qtype === undefined ? "—" : String(row.qtype)) },
+                  ],
+                  rows: capture.names,
+                  emptyMessage: "Nenhum nome DNS, TLS SNI ou HTTP Host.",
+                })
+              : el("p", { class: "panel-empty" }, "Nenhum nome DNS, TLS SNI ou HTTP Host foi interpretado."),
+            el(
+              "p",
+              { class: "panel-note" },
+              "A captura é analisada offline; não há replay, captura ao vivo ou veredito de atribuição.",
+            ),
+          ),
+        );
+      }
       if (structure.sections?.length) {
         sections.push(
           panel(

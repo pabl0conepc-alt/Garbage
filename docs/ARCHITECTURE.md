@@ -146,7 +146,8 @@ saved with optimistic revisions.
 Python remains the reference implementation. Optional C, C++ and Rust helpers
 are implemented in `native/`:
 
-- C reads bounded ELF/PE headers for hardening markers and computes entropy.
+- C reads bounded ELF/PE headers for hardening markers, computes entropy and
+  extracts bounded protocol/name facts from PCAP/PCAPNG captures.
 - C++ computes graph components, isolates, degree, density and reciprocity.
 - Rust computes bounded domain edit distance and a comparison skeleton.
 
