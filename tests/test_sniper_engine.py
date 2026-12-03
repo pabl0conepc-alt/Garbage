@@ -21,6 +21,11 @@ from garbage_intel.sniper import engine, report
 from garbage_intel.sniper.extract import Scope
 from garbage_intel.store import create_investigation, initialize
 
+try:
+    from pool_drain import drain
+except ModuleNotFoundError:  # ``python -m unittest tests.<module>``
+    from tests.pool_drain import drain
+
 RELEASE = threading.Event()
 
 
@@ -93,7 +98,7 @@ class Base(unittest.TestCase):
             unregister_connector(connector.connector_id)
         # A released job may still hold the database while it finishes; Windows
         # refuses to delete a file a worker has open, so drain the pool first.
-        engine._BACKGROUND.submit(lambda: None).result(timeout=10)
+        drain(engine._BACKGROUND)
         self.temp.cleanup()
 
     def search(self, value="example.com", **options):
@@ -348,7 +353,7 @@ class RuntimeTests(Base):
                 break
             time.sleep(0.05)
         # Same drain as above: the worker must close its handle before cleanup.
-        intel._BACKGROUND.submit(lambda: None).result(timeout=10)
+        drain(intel._BACKGROUND)
         with _connection(self.database) as connection:
             statuses = [
                 row["status"]

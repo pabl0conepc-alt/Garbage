@@ -28,6 +28,11 @@ from garbage_intel.intel import (
 from garbage_intel.store import initialize
 from garbage_intel.workspace import update_settings
 
+try:
+    from pool_drain import drain
+except ModuleNotFoundError:  # ``python -m unittest tests.<module>``
+    from tests.pool_drain import drain
+
 
 class RuntimeCase(unittest.TestCase):
     def setUp(self):
@@ -317,7 +322,7 @@ class CancellationTests(RuntimeCase):
                 future.result(timeout=10)
         # A queued job still holds the database while it finishes; Windows
         # refuses to delete a file a worker has open, so drain the pool first.
-        intel._BACKGROUND.submit(lambda: None).result(timeout=10)
+        drain(intel._BACKGROUND)
         with self.assertRaises(NotFoundError):
             intel.cancel_run(self.database, new_id())
 

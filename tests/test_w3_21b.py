@@ -334,7 +334,8 @@ class LocalVaultTests(unittest.TestCase):
             self.assertIsInstance(vault.initialize(self.PASSWORD), bool)
             self.assertTrue(vault.exists())
             self.assertTrue(vault.is_unlocked())
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            if os.name == "posix":  # Windows protects the file with ACLs
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertNotIn(self.PASSWORD, path.read_text(encoding="utf-8"))
 
             meta = vault.set_key("virustotal", self.SECRET, note="operação")

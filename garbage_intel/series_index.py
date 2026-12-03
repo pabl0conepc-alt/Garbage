@@ -600,6 +600,10 @@ def _safe_path(directory: Any, path: Any) -> Path:
         raise TypeError("directory and path must be path-like")
     if not str(directory) or not str(path):
         raise ValidationError("index: reason=path_empty")
+    if "\x00" in os.fspath(directory) or "\x00" in os.fspath(path):
+        # POSIX resolve() rejects NUL below, Windows' does not and the byte
+        # would only fail later in os.replace with a bare ValueError.
+        raise ValidationError("index: reason=path_invalid detail=embedded null byte")
     try:
         base = Path(directory).expanduser().resolve()
         candidate = Path(path).expanduser()

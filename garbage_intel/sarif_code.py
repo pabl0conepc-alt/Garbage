@@ -248,7 +248,9 @@ def _local_path(uri: str, root: Path) -> Path | None:
         if "\x00" in text:
             return None
 
-    match = _SCHEME.match(text)
+    # "C:\\src\\app.js" would otherwise parse as a URI with scheme "c" and be
+    # refused as remote before the drive-letter handling below sees it.
+    match = None if _WINDOWS_DRIVE.match(text) and text[2:3] in ("", "\\", "/") else _SCHEME.match(text)
     absolute = False
     if match:
         if match.group(1).lower() != "file":
