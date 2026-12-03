@@ -1,5 +1,6 @@
 """Offline tests for the Nmap XML analysis module."""
 import json
+import re
 import unittest
 
 from garbage_intel import nmap_offline as nmap
@@ -64,7 +65,10 @@ class VerbTests(unittest.TestCase):
         b = nmap.inventory_nmap(XML)
         self.assertEqual(a, b)
         self.assertEqual(len(a), len({h["id"] for h in a}))
-        self.assertEqual(nmap.stable_id(a), nmap.stable_id(list(reversed(a))) if False else nmap.stable_id(a))
+        twice = XML.replace(b"</nmaprun>", XML.split(b"<nmaprun", 1)[1].split(b">", 1)[1])
+        merged = nmap.inventory_nmap(twice)
+        self.assertEqual([h["id"] for h in merged], [h["id"] for h in a])
+        self.assertEqual(merged, a)
 
     def test_validate(self):
         result = nmap.validate_nmap(XML)
@@ -79,10 +83,13 @@ class VerbTests(unittest.TestCase):
     def test_compare_and_detect(self):
         smaller = XML.replace(b'<port protocol="tcp" portid="443"><state state="open"/><service name="https"/></port>', b"")
         diff = nmap.compare_nmap(smaller, XML)
-        self.assertEqual(len(diff["added"]), 1)
-        self.assertEqual(diff["changed"], [])
+        # Same host, one more port: a change, not a removal plus an addition.
+        self.assertEqual((diff["added"], diff["removed"]), ([], []))
+        self.assertEqual(len(diff["changed"]), 1)
         changes = nmap.detect_nmap_changes(smaller, XML)
-        self.assertEqual(changes["totals"]["added"], 1)
+        self.assertEqual(changes["totals"]["changed"], 1)
+        diff = nmap.compare_nmap(XML, nmap.inventory_nmap(XML)[:1])
+        self.assertEqual(len(diff["removed"]), 1)
 
     def test_correlate_provenance(self):
         links = nmap.correlate_nmap(XML)["links"]
@@ -94,13 +101,23 @@ class VerbTests(unittest.TestCase):
         self.assertTrue(good["valid"])
         other = nmap.verify_nmap_integrity(XML, "0" * 64)
         self.assertFalse(other["valid"])
-        self.assertIsNotNone(other["first_mismatch"])
+        self.assertEqual(other["reason_codes"], ["DIGEST_MISMATCH"])
+        self.assertIsNone(other["first_mismatch"])  # one head cannot say which host
         self.assertIn("not a digital signature", " ".join(other["notes"]))
+        items = good["item_digests"]
+        self.assertTrue(nmap.verify_nmap_integrity(XML, items)["valid"])
+        tampered = [items[0], "f" * 64]
+        self.assertEqual(nmap.verify_nmap_integrity(XML, tampered)["first_mismatch"], 1)
+        self.assertEqual(nmap.verify_nmap_integrity(XML, items[:1])["first_mismatch"], 1)
+        with self.assertRaises(TypeError):
+            nmap.verify_nmap_integrity(XML, 5)
 
     def test_index(self):
         idx = nmap.index_nmap(XML)
         self.assertEqual(idx["schema"], "nmap-index/v1")
         self.assertIn("22", idx["by_port"])
+        shared = XML.replace(b'portid="443"', b'portid="22"')
+        self.assertEqual(len(nmap.index_nmap(shared)["by_port"]["22"]), 2)
 
     def test_explain_no_causal(self):
         statements = nmap.explain_nmap(XML)["statements"]
@@ -116,6 +133,26 @@ class VerbTests(unittest.TestCase):
             self.assertTrue(out)
         with self.assertRaises(nmap.NmapError):
             nmap.export_nmap(XML, "xml")
+
+    def test_export_tables_keep_three_columns(self):
+        hosts = len(nmap.inventory_nmap(XML))
+        markdown = nmap.export_nmap(XML, "markdown").splitlines()
+        self.assertEqual(len(markdown), hosts + 2)
+        for line in markdown:
+            cells = [c for c in re.split(r"(?<!\\)\|", line)[1:-1]]
+            self.assertEqual(len(cells), 3, line)
+        html_out = nmap.export_nmap(XML, "html")
+        self.assertEqual(html_out.count("<tr>"), hosts + 1)
+        self.assertEqual(html_out.count("<td>"), hosts * 3)
+        self.assertNotIn('""', html_out)
+        piped = [{"id": "a|b", "addresses": [], "ports": []}]
+        self.assertIn("a\\|b", nmap.export_nmap(piped, "markdown"))
+        self.assertIn("&lt;x&gt;", nmap.export_nmap([{"id": "<x>", "addresses": [], "ports": []}], "html"))
+
+    def test_non_object_records_raise_type_error(self):
+        for fn in (nmap.inventory_nmap, nmap.validate_nmap, nmap.classify_nmap):
+            with self.assertRaises(TypeError):
+                fn([3])
 
     def test_export_csv_formula_safety(self):
         payload = [{"id": "=HYPERLINK(1)", "addresses": [], "ports": []}]

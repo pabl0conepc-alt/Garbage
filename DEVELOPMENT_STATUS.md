@@ -8,7 +8,7 @@ offline modules, tools and interface views
 The feature list is in the [README](README.md); what each test covers is in
 [docs/TESTING.md](docs/TESTING.md).
 
-Test suite (2026-12-03): **5157 tests run, OK (49 skipped)** — 5108 executed
+Test suite (2026-12-03): **5230 tests run, OK (49 skipped)** — 5181 executed
 and passed; the remaining 49 skips depend on optional native/platform tooling
 (the PowerShell launcher cases need `pwsh` or `powershell` on PATH).
 
@@ -57,6 +57,16 @@ and passed; the remaining 49 skips depend on optional native/platform tooling
   G-1200 across acquisition, host artifacts, cloud, network, detection,
   governance and reliability, with no network and no execution of input;
   indexed in [docs/W3_INDEX.md](docs/W3_INDEX.md).
+- **Backlog of 59,292 proposals:** collapsed to 732 capabilities in
+  [docs/implementation/FEATURE_STATUS.json](docs/implementation/FEATURE_STATUS.json)
+  (288 existing, 298 partial, 106 planned, 40 needing research), with
+  `tools/check_feature_status.py` failing the suite when an "existing" claim
+  cites a file or symbol that is gone. Offline domains closed so far: Git,
+  temporal series, CTI bundles, Nmap XML, osquery/Fleet endpoint
+  inventory ([docs/ENDPOINT_INVENTORY.md](docs/ENDPOINT_INVENTORY.md)),
+  database schema/grants audit ([docs/DB_AUDIT.md](docs/DB_AUDIT.md)) and
+  firmware partitions/strings ([docs/FIRMWARE.md](docs/FIRMWARE.md));
+  progress in [docs/implementation/PROGRESS.md](docs/implementation/PROGRESS.md).
 
 ## Not implemented
 

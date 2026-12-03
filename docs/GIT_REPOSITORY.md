@@ -1,7 +1,7 @@
 # Offline Git repository analysis — domain closure (ETAPA 002 / P11)
 
 This document closes the 24 Git capabilities in
-`docs/implementation/FEATURE_STATUS.json` (backlog tracking; kept on branch `feat/backlog-orchestration`, not in `main`): the 12 verbs of **Git e histórico**
+[docs/implementation/FEATURE_STATUS.json](implementation/FEATURE_STATUS.json): the 12 verbs of **Git e histórico**
 (over commits, branches, tags and diffs) and the same 12 verbs of
 **Integridade Git** (over objects, refs and packs). Each row below names a real
 function and a real test that can be checked in this repository.

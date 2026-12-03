@@ -44,3 +44,22 @@ python3 -m unittest tests.test_ui_assets tests.test_api_routes_improvements -q
 
 Scope note: active scanning, target contact and third-party Nmap invocation
 are explicitly out of scope.
+
+## Review 2026-12-01
+
+The module was merged in PR #66 without an independent review. A review pass
+found and fixed these defects; each one has a regression test in
+`tests/test_nmap_offline.py`.
+
+| Defect | Effect | Fix |
+|---|---|---|
+| Host id was the digest of the whole record | A port opening on a known host showed up as one host removed and one added; `changed` was always empty | `host_key` derives the id from the declared addresses; content changes now land in `changed` |
+| `by_port` mapped a port to a single host | With port 22 on many hosts, the index kept only the last one | Each port maps to the sorted list of host ids |
+| Markdown and HTML export split CSV lines on commas | Cells with JSON broke into extra columns and kept CSV quote doubling | Tables are built from the records; `|` is escaped in Markdown, HTML is escaped |
+| `first_mismatch` compared every host digest with the head digest | Any wrong digest reported position 0, which pointed at nothing | A string is compared with `head` (`DIGEST_MISMATCH`, no position); the `item_digests` list form reports the first differing position |
+| A list with non-object items raised `AttributeError` | Contract says invalid types raise `TypeError` | `_records` checks the item type |
+| A host repeated in one export was kept twice under different ids | Duplicate inventory rows | Repeated hosts are merged, ports united by protocol and number |
+| One test compared a value with itself | It could not fail | Replaced by a merge test over a duplicated export |
+
+The integrity tab of `web/views-nmap.js` now takes the declared digest, as a
+string or as a JSON list, and the API accepts both forms.

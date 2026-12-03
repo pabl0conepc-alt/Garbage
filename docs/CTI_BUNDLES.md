@@ -2,7 +2,7 @@
 
 This document closes the 33 open capabilities of the **STIX/TAXII (11)**,
 **MISP (12)** and **OpenCTI (10)** families in
-`docs/implementation/FEATURE_STATUS.json` (backlog tracking; kept on branch `feat/backlog-orchestration`, not in `main`). It records each moved row with the
+[docs/implementation/FEATURE_STATUS.json](implementation/FEATURE_STATUS.json). It records each moved row with the
 exact offline function and test that backs it, and keeps the three CTI rows
 that were already `existing` with their original citations untouched. The CTI
 work packages are T001–T009; this document is the T010 bookkeeping package.

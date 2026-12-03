@@ -137,7 +137,7 @@ def parse_nmap_xml(source: Any) -> dict:
             "ports": ports,
             "provenance": "nmaprun -> host",
         }
-        record["id"] = stable_id(record)
+        record["id"] = host_key(record)
         hosts.append(record)
     return {
         "hosts": hosts,
@@ -147,25 +147,58 @@ def parse_nmap_xml(source: Any) -> dict:
     }
 
 
+def host_key(record: dict) -> str:
+    """Identity of a host across scans: its declared addresses.
+
+    Two exports of the same host keep the same key when a port opens or
+    closes, so compare/track report it as ``changed`` instead of a
+    removal plus an addition. A host with no address falls back to the
+    digest of its content.
+    """
+    addresses = sorted(
+        f"{a.get('type', '')}:{a.get('value', '')}"
+        for a in record.get("addresses", []) if isinstance(a, dict) and a.get("value")
+    )
+    if addresses:
+        return stable_id({"addresses": addresses})
+    return stable_id({"addresses": [], "ports": record.get("ports", [])})
+
+
 def _records(source: Any) -> list[dict]:
     if isinstance(source, list):
+        if not all(isinstance(item, dict) for item in source):
+            raise TypeError("host records must be objects")
         return _filter(source)
     return parse_nmap_xml(source)["hosts"]
 
 
+def _port_key(port: Any) -> tuple[str, str]:
+    if not isinstance(port, dict):
+        return ("", str(port))
+    return (str(port.get("protocol", "")), str(port.get("port", "")))
+
+
 def inventory_nmap(source: Any) -> list[dict]:
-    """Stable, deduplicated host/service catalogue."""
-    hosts = _records(source)
-    seen: set[str] = set()
-    out = []
-    for host in hosts:
-        hid = host.get("id") or stable_id(host)
-        if hid in seen:
-            continue
-        seen.add(hid)
-        out.append({"id": hid, "addresses": _filter(host.get("addresses", [])),
-                    "ports": _filter(host.get("ports", [])), "provenance": host.get("provenance", "")})
-    return sorted(out, key=lambda h: h["id"])
+    """Stable, deduplicated host/service catalogue.
+
+    A host that appears twice in one export (same addresses) is merged:
+    its ports are united by protocol and port number, first seen wins.
+    """
+    merged: dict[str, dict] = {}
+    for host in _records(source):
+        hid = str(host.get("id") or host_key(host))
+        ports = [p for p in _filter(host.get("ports", [])) if isinstance(p, dict)]
+        if hid not in merged:
+            merged[hid] = {"id": hid, "addresses": _filter(host.get("addresses", [])),
+                           "ports": [], "provenance": host.get("provenance", "")}
+        known = {_port_key(p) for p in merged[hid]["ports"]}
+        for port in ports:
+            if _port_key(port) not in known:
+                known.add(_port_key(port))
+                merged[hid]["ports"].append(port)
+    for host in merged.values():
+        host["ports"].sort(key=lambda p: (_port_key(p)[0], _port_key(p)[1].zfill(5)))
+    return sorted(merged.values(), key=lambda h: h["id"])
 
 
 def validate_nmap(source: Any) -> dict:
@@ -237,28 +270,53 @@ def correlate_nmap(source: Any) -> dict:
     return {"links": links, "notes": ["links between technical records only", "no people correlation"]}
 
 
-def verify_nmap_integrity(source: Any, declared_digest: str | None = None) -> dict:
-    """SHA-256 tamper evidence over the canonical inventory."""
+def verify_nmap_integrity(source: Any, declared_digest: str | list | None = None) -> dict:
+    """SHA-256 tamper evidence over the canonical inventory.
+
+    ``declared_digest`` is either the ``head`` of an earlier run (one string)
+    or its ``item_digests`` list. Only the list form can say *which* host
+    differs: ``first_mismatch`` is then the first differing position, or the
+    length of the shorter list when one export has extra hosts.
+    """
     items = inventory_nmap(source)
     digests = [stable_id(item) for item in items]
     head = hashlib.sha256("".join(digests).encode("utf-8")).hexdigest()
     first_mismatch = None
-    if declared_digest:
-        if declared_digest == head:
-            pass
+    reasons: list[str] = []
+    if isinstance(declared_digest, str) and declared_digest:
+        if declared_digest != head:
+            reasons.append("DIGEST_MISMATCH")
+    elif isinstance(declared_digest, (list, tuple)):
+        declared = [str(d) for d in declared_digest]
+        for i, (want, got) in enumerate(zip(declared, digests)):
+            if want != got:
+                first_mismatch = i
+                break
         else:
-            for i, digest in enumerate(digests):
-                if digest != declared_digest:
-                    first_mismatch = i
-                    break
-    return {"valid": first_mismatch is None, "head": head, "first_mismatch": first_mismatch,
+            if len(declared) != len(digests):
+                first_mismatch = min(len(declared), len(digests))
+        if first_mismatch is not None:
+            reasons.append("DIGEST_MISMATCH")
+    elif declared_digest not in (None, ""):
+        raise TypeError("declared_digest must be a string or a list of strings")
+    return {"valid": not reasons, "head": head, "item_digests": digests,
+            "first_mismatch": first_mismatch, "reason_codes": reasons,
             "notes": ["tamper evidence only", "not a digital signature", "not a trusted timestamp"]}
+
+
+def _by_port(items: list[dict]) -> dict[str, list[str]]:
+    """Port number -> every host id that declares it (many hosts share 22)."""
+    out: dict[str, set[str]] = {}
+    for item in items:
+        for port in item.get("ports", []):
+            out.setdefault(str(port.get("port", "")), set()).add(item["id"])
+    return {port: sorted(ids) for port, ids in sorted(out.items())}
 
 
 def index_nmap(source: Any) -> dict:
     items = inventory_nmap(source)
     return {"schema": "nmap-index/v1", "by_id": {i["id"]: i for i in items},
-            "by_port": {p["port"]: i["id"] for i in items for p in i.get("ports", [])},
+            "by_port": _by_port(items),
             "digest": stable_id(items), "totals": {"hosts": len(items)}}
 
 
@@ -273,6 +331,13 @@ def explain_nmap(source: Any) -> dict:
     return {"statements": statements, "notes": ["descriptive statements only", "no attribution"]}
 
 
+def _cell(value: Any) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False)
+    text = text.replace("\r", " ").replace("\n", " ")
+    # Spreadsheet formula injection: a leading =, +, - or @ is neutralised.
+    return "'" + text if text[:1] in ("=", "+", "-", "@") else text
+
+
 def export_nmap(source: Any, fmt: str = "json") -> str:
     if fmt not in FORMATS:
         raise NmapError(f"INVALID_FORMAT: {fmt}")
@@ -281,27 +346,24 @@ def export_nmap(source: Any, fmt: str = "json") -> str:
         return json.dumps(items, sort_keys=True, ensure_ascii=False)
     if fmt == "jsonl":
         return "\n".join(json.dumps(i, sort_keys=True, ensure_ascii=False) for i in items)
-    if fmt in ("csv", "markdown", "html"):
+    header = ["id", "addresses", "ports"]
+    rows = [[_cell(item["id"]), _cell(item.get("addresses", [])), _cell(item.get("ports", []))] for item in items]
+    if fmt == "csv":
         buf = io.StringIO()
-        writer = csv.writer(buf, quoting=csv.QUOTE_MINIMAL)
-        writer.writerow(["id", "addresses", "ports"])
-        for item in items:
-            safe = [str(x).replace("\n", " ").replace("\r", " ") for x in
-                    (item["id"], json.dumps(item.get("addresses", [])), json.dumps(item.get("ports", [])))]
-            safe = ["'" + v if v[:1] in ("=", "+", "-", "@") else v for v in safe]
-            writer.writerow(safe)
-        text = buf.getvalue()
-        if fmt == "markdown":
-            lines = text.strip().splitlines()
-            return "| " + " | ".join(lines[0].split(",")) + " |\n| --- | --- | --- |\n" + "\n".join(
-                "| " + " | ".join(l.replace("\n", " ").split(",")) + " |" for l in lines[1:])
-        if fmt == "html":
-            import html
-            rows = "".join("<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in line.split(",")) + "</tr>"
-                           for line in text.strip().splitlines()[1:])
-            return f"<table><tr><th>id</th><th>addresses</th><th>ports</th></tr>{rows}</table>"
-        return text
-    raise NmapError(f"INVALID_FORMAT: {fmt}")
+        writer = csv.writer(buf, quoting=csv.QUOTE_MINIMAL, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(rows)
+        return buf.getvalue()
+    if fmt == "markdown":
+        def md(cell: str) -> str:
+            return cell.replace("\\", "\\\\").replace("|", "\\|")
+        lines = ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
+        lines += ["| " + " | ".join(md(c) for c in row) + " |" for row in rows]
+        return "\n".join(lines)
+    import html
+    head = "".join(f"<th>{html.escape(h)}</th>" for h in header)
+    body = "".join("<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in row) + "</tr>" for row in rows)
+    return f"<table><tr>{head}</tr>{body}</table>"
 
 
 def report_nmap(source: Any, sections: Iterable[str] | None = None) -> dict:

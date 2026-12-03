@@ -1,7 +1,7 @@
 # Offline temporal-series analysis — domain closure (ETAPA 003 / P14)
 
 This document closes the nine open **Anomalias** capabilities in
-`docs/implementation/FEATURE_STATUS.json` (backlog tracking; kept on branch `feat/backlog-orchestration`, not in `main`) (eight `partial`, one `planned`)
+[docs/implementation/FEATURE_STATUS.json](implementation/FEATURE_STATUS.json) (eight `partial`, one `planned`)
 and records the three Anomalias rows that were already `existing`. Each row
 below names a real function and a real test that can be checked in this
 repository; the nine new rows carry the same citations in the status JSON.
