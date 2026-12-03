@@ -2919,7 +2919,12 @@ class LocalKeyVault:
             parent.mkdir(parents=True, exist_ok=True)
             fd, temp_name = tempfile.mkstemp(prefix=".vault-", suffix=".tmp", dir=str(parent))
             try:
-                os.fchmod(fd, 0o600)
+                # ``os.fchmod`` is POSIX-only; on Windows the descriptor must
+                # still be closed before the file can be replaced or removed.
+                try:
+                    os.fchmod(fd, 0o600)
+                except (AttributeError, OSError):
+                    pass
                 with os.fdopen(fd, "wb") as handle:
                     handle.write(_canonical__w3_21b(data).encode("utf-8"))
                     handle.flush()

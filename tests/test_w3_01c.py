@@ -7,6 +7,7 @@ Run only this module:
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -338,13 +339,15 @@ class LineageTests(unittest.TestCase):
         original = "/cases/case-1/original.dd"
         with self.assertRaises(OriginalEvidenceWriteError):
             assert_no_original_write(original, "/cases/case-1/../case-1/original.dd")
+        # Compare resolved paths: a rooted POSIX path gains a drive letter on
+        # Windows, so the raw Path objects differ by construction.
         self.assertEqual(
-            assert_no_original_write(original, original, mode="read"),
-            Path(original),
+            os.path.abspath(assert_no_original_write(original, original, mode="read")),
+            os.path.abspath(original),
         )
         self.assertEqual(
-            assert_no_original_write(original, "/work/case-1/work.dd"),
-            Path("/work/case-1/work.dd"),
+            os.path.abspath(assert_no_original_write(original, "/work/case-1/work.dd")),
+            os.path.abspath("/work/case-1/work.dd"),
         )
         with self.assertRaises(OriginalEvidenceWriteError):
             assert_analyzer_target_allowed(

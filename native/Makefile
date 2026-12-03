@@ -73,7 +73,7 @@ c:
 	$(call SKIP_TOOLCHAIN,C,$(CC))
 endif
 
-C_SOURCES := c/garbage_native.c c/garbage_fuzzy.c
+C_SOURCES := c/garbage_native.c c/garbage_fuzzy.c c/pcap.c
 
 $(LIB_C): $(C_SOURCES) include/garbage_native.h | $(BUILD)
 	$(CC) $(CFLAGS) $(REPRO_CFLAGS) $(INCLUDES) $(SHARED_C) $(REPRO_LDFLAGS) -o $@ $(C_SOURCES) -lm

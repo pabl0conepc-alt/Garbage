@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import sqlite3
 import struct
@@ -254,6 +255,10 @@ class MailTests(unittest.TestCase):
         self.assertEqual(report["messages"][1]["sha256"], hashlib.sha256(raw[report["messages"][1]["offset"]:]).hexdigest())
         self.assertEqual(report["messages"][0]["message_id"], "<one@example.org>")
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "NTFS treats the maildir ':' separator as an alternate data stream",
+    )
     def test_g0382_maildir_flags_and_read_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

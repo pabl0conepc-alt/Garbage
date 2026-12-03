@@ -233,8 +233,9 @@ def _local_path(uri: str, root: Path) -> Path | None:
     """Resolve a SARIF artifact URI to a regular path inside ``root``.
 
     Returns ``None`` for remote URIs, traversal (``..``, including percent
-    encoded), Windows drives/UNC paths, NUL characters and anything whose
-    resolved location leaves ``root`` (symlinks included).
+    encoded), UNC paths, Windows drive paths on other systems, NUL characters
+    and anything whose resolved location leaves ``root`` (symlinks included).
+    On Windows a drive path is accepted only when it resolves inside ``root``.
     """
     text = uri.strip()
     if not text or "\x00" in text:
@@ -247,7 +248,9 @@ def _local_path(uri: str, root: Path) -> Path | None:
         if "\x00" in text:
             return None
 
-    match = _SCHEME.match(text)
+    # "C:\\src\\app.js" would otherwise parse as a URI with scheme "c" and be
+    # refused as remote before the drive-letter handling below sees it.
+    match = None if _WINDOWS_DRIVE.match(text) and text[2:3] in ("", "\\", "/") else _SCHEME.match(text)
     absolute = False
     if match:
         if match.group(1).lower() != "file":
@@ -260,8 +263,21 @@ def _local_path(uri: str, root: Path) -> Path | None:
             rest = "/" + tail if slash else "/"
         text = rest
 
-    if text.startswith("//") or _WINDOWS_DRIVE.match(text):
-        return None  # UNC share or Windows drive: no portable root mapping
+    if text.startswith("//"):
+        return None  # UNC share: no portable root mapping
+    if _WINDOWS_DRIVE.match(text):
+        # A drive-letter URI can only be mapped on Windows itself; elsewhere
+        # it stays an unportable absolute path.
+        if os.name != "nt":
+            return None
+        absolute = True
+    elif text.startswith("/") and _WINDOWS_DRIVE.match(text[1:]):
+        # ``file:///C:/...`` and ``/C:/...`` lose their drive on Windows unless
+        # the leading separator added by the URI form is dropped.
+        if os.name != "nt":
+            return None
+        text = text[1:]
+        absolute = True
 
     text = text.replace("\\", "/")
     absolute = absolute or text.startswith("/")

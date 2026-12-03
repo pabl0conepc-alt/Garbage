@@ -412,11 +412,11 @@ def _ip_packet(frame: bytes, linktype: int) -> bytes | None:
     return None
 
 
-def iter_packets(data: bytes) -> Iterator[tuple[float, int, bytes]]:
-    """Yield ``(timestamp_seconds, linktype, ip_packet)`` for every IP frame.
+def iter_frames(data: bytes) -> Iterator[tuple[float, int, bytes]]:
+    """Yield ``(timestamp_seconds, linktype, frame)`` for every captured frame.
 
-    Non-IP frames and non-first IP fragments are skipped. The input is fully
-    validated before the first packet is yielded.
+    Unlike :func:`iter_packets`, non-IP frames are included. The input is
+    fully validated before the first frame is yielded.
     """
     raw = _as_bytes(data)
     report = validate_pcap(raw)
@@ -426,9 +426,23 @@ def iter_packets(data: bytes) -> Iterator[tuple[float, int, bytes]]:
     else:
         events = _scan_pcapng(raw, _pcapng_endian(raw))
     for event in events:
-        if event[0] != "packet":
-            continue
-        _, timestamp, linktype, frame = event
+        if event[0] == "packet":
+            _, timestamp, linktype, frame = event
+            yield timestamp, linktype, frame
+
+
+def ip_packet(frame: bytes, linktype: int) -> bytes | None:
+    """Return the IP datagram inside one captured frame, or None."""
+    return _ip_packet(frame, linktype)
+
+
+def iter_packets(data: bytes) -> Iterator[tuple[float, int, bytes]]:
+    """Yield ``(timestamp_seconds, linktype, ip_packet)`` for every IP frame.
+
+    Non-IP frames and non-first IP fragments are skipped. The input is fully
+    validated before the first packet is yielded.
+    """
+    for timestamp, linktype, frame in iter_frames(data):
         packet = _ip_packet(frame, linktype)
         if packet is not None:
             yield timestamp, linktype, packet

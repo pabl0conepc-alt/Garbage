@@ -6,6 +6,7 @@ person-level data or changing the database schema.
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import tempfile
 import unittest
@@ -70,7 +71,7 @@ class WorkspaceSearchTests(unittest.TestCase):
             source_reference="note::observed",
             collection_basis="user-provided",
         )
-        with sqlite3.connect(self.database) as connection:
+        with contextlib.closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 """INSERT INTO file_analyses
                    (id, investigation_id, file_name, format, media_type,
@@ -81,7 +82,7 @@ class WorkspaceSearchTests(unittest.TestCase):
             )
 
     def _tables(self) -> list[str]:
-        with sqlite3.connect(self.database) as connection:
+        with contextlib.closing(sqlite3.connect(self.database)) as connection, connection:
             return [
                 row[0]
                 for row in connection.execute(
@@ -168,7 +169,7 @@ class WorkspaceSearchTests(unittest.TestCase):
 
     def test_like_fallback_is_tokenised_and_marked(self) -> None:
         tables = self._tables()
-        with sqlite3.connect(self.database) as connection:
+        with contextlib.closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("DROP TABLE search_index")
         result = global_search(self.database, "login secure")
         self.assertEqual(result["engine"], "like")
@@ -192,7 +193,7 @@ class WorkspaceSearchTests(unittest.TestCase):
 
     def test_sync_repairs_missing_triggers_and_drifted_rows(self) -> None:
         self.assertTrue(search_index_status(self.database)["in_sync"])
-        with sqlite3.connect(self.database) as connection:
+        with contextlib.closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("DELETE FROM search_index")
             connection.execute("DROP TRIGGER search_entities_update")
         tables = self._tables()
@@ -215,7 +216,7 @@ class WorkspaceSearchTests(unittest.TestCase):
         self.assertEqual(global_search(self.database, "investigar")["best"][0]["id"], self.case)
 
     def test_force_sync_repairs_stale_index_text(self) -> None:
-        with sqlite3.connect(self.database) as connection:
+        with contextlib.closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 "UPDATE search_index SET title = 'texto alterado', body = '' WHERE kind = 'entities'"
             )
@@ -230,7 +231,7 @@ class WorkspaceSearchTests(unittest.TestCase):
         )
 
     def test_search_repairs_drift_automatically(self) -> None:
-        with sqlite3.connect(self.database) as connection:
+        with contextlib.closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("DELETE FROM search_index WHERE kind = 'entities'")
         self.assertFalse(search_index_status(self.database)["in_sync"])
         result = global_search(self.database, "login-secure.example")
@@ -250,7 +251,7 @@ class WorkspaceSearchTests(unittest.TestCase):
         self.assertEqual(global_search(self.database, "phishing", limit=99)["limit"], 20)
 
     def test_fallback_without_fts5_keeps_results(self) -> None:
-        with sqlite3.connect(self.database) as connection:
+        with contextlib.closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("DROP TABLE search_index")
         result = global_search(self.database, "phishing")
         self.assertEqual(result["engine"], "like")

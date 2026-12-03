@@ -172,8 +172,9 @@ class FrontendContractTests(unittest.TestCase):
         # + 12 endpoint (osquery/Fleet, somente leitura) = 348
         # + 12 auditoria de banco (catálogo, somente leitura) = 360
         # + 12 firmware (imagem em base64, somente leitura) = 372
+        # + 1 rota de leitura /api/system/egress = 373
         # + 9 rotas aditivas /api/git/* (somente leitura).
-        self.assertEqual(len(ROUTES), 372)
+        self.assertEqual(len(ROUTES), 373)
         w3 = [route for route in ROUTES if route[1].pattern.startswith("^/api/w3/")]
         self.assertEqual(len(w3), 107)
         self.assertEqual(len({route[2] for route in w3}), 107)

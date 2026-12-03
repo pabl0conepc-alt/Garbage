@@ -104,8 +104,9 @@ def to_csv(report: dict[str, Any]) -> bytes:
 
 def _cell(value: Any) -> str:
     text = str(value)
-    # Spreadsheet formula injection guard.
-    return "'" + text if text[:1] in {"=", "+", "-", "@"} else text
+    # Spreadsheet formula injection guard. TAB and CR also start formulas in
+    # common spreadsheet apps, as cti_bundle_reporting._csv_safe_cell already assumes.
+    return "'" + text if text[:1] in {"=", "+", "-", "@", "\t", "\r"} else text
 
 
 # ---------------------------------------------------------------------------
