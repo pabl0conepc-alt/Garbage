@@ -192,12 +192,10 @@ class CascadeTests(Base):
 class LifecycleTests(Base):
     def test_cancel(self):
         search = engine.start_search(self.database, value="example.com", purpose=PURPOSE, options={"connectors": ["t-slow"]})
-        # The search is recorded as running before it is handed to the pool;
-        # no sleep is needed to make that precondition true.
         self.assertEqual(search["status"], "running")
         # The run row appears once the pool picks the node up; waiting for it
         # keeps the cancellation deterministic on slower hosts.
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 10
         while self.node(engine.get_search(self.database, search["id"]), "example.com")["run_id"] is None:
             if time.monotonic() > deadline:
                 self.fail("the pool never started the run")
@@ -414,6 +412,9 @@ class ReportTests(Base):
     def test_csv_guards_formulas(self):
         self.assertEqual(report._cell("=cmd()"), "'=cmd()")
         self.assertEqual(report._cell("example.com"), "example.com")
+        # Tab and carriage return lead to formulas in spreadsheet apps too.
+        self.assertEqual(report._cell("\t=cmd()"), "'\t=cmd()")
+        self.assertEqual(report._cell("\r=cmd()"), "'\r=cmd()")
 
 
 class SniperApiTests(Base):

@@ -28,6 +28,7 @@ and each module's document lists its limits.
 | --- | --- | --- |
 | GET | `/api/health` | Liveness and application version |
 | GET | `/api/system` | Storage, counts, runtime and optional native-engine status |
+| GET | `/api/system/egress` | Read-only snapshot of the in-memory egress log (`offline_guard`): offline flag, recent hosts, labels and purposes, blocked attempts. No URLs or payloads |
 | GET | `/api/settings` | Read application settings |
 | PATCH | `/api/settings` | Update allowlisted settings |
 | GET | `/api/activities?limit=` | Recent activity |

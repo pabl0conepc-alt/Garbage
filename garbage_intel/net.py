@@ -143,6 +143,10 @@ def _is_public_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
     embedded = _embedded_ipv4(address)
     if embedded is not None and not _is_public_ip(embedded):
         return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        # The mapped IPv4 address was checked above. IPv6's own flags for
+        # ::ffff:0:0/96 differ by Python release (3.12 reports it as reserved).
+        return True
     return bool(
         address.is_global
         and not address.is_multicast
@@ -497,8 +501,8 @@ def fetch(
                     raise NetworkError("too many redirects")
                 if len(locations) != 1:
                     raise NetworkPolicyError("ambiguous or missing redirect target")
-                next_url = urljoin(current, locations[0])
                 try:
+                    next_url = urljoin(current, locations[0])
                     next_scheme = urlsplit(next_url).scheme.lower()
                 except ValueError as exc:
                     raise NetworkPolicyError("malformed redirect target") from exc
