@@ -82,6 +82,16 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(web["provenance"]["hostname"], "hosts[0].hostname")
         self.assertEqual([s["name"] for s in web["software"]], ["nginx", "openssl"])
 
+    def test_out_of_range_unix_time_is_dropped_not_fatal(self):
+        # A unixTime past year 9999 (or negative) used to raise OverflowError
+        # out of the reader and turn the HTTP route into a 500.
+        lines = [json.loads(line) for line in LOG.splitlines()]
+        lines[0]["unixTime"] = 10 ** 18
+        lines[1]["unixTime"] = -5
+        lines[2]["unixTime"] = "9" * 400
+        host = ep.parse_endpoint_export(log_lines(*lines))["hosts"][0]
+        self.assertEqual(host["observed"], {"first": "2025-12-01T00:03:00Z", "last": "2025-12-01T00:03:10Z"})
+
     def test_single_fleet_host(self):
         parsed = ep.parse_endpoint_export({"host": FLEET["hosts"][1]})
         self.assertEqual(parsed["hosts"][0]["os_family"], "macos")

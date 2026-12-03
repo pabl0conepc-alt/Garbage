@@ -46,6 +46,7 @@ MAX_BYTES = 10 * 1024 * 1024
 MAX_HOSTS = 20_000
 MAX_ROWS = 500_000
 MAX_SOFTWARE_PER_HOST = 50_000
+_MAX_EPOCH = 253_402_300_799  # 9999-12-31T23:59:59Z
 
 REASON_CODES = (
     "JSON_INVALID", "TOO_LARGE", "UNKNOWN_FORMAT", "HOST_LIMIT", "ROW_LIMIT",
@@ -413,9 +414,13 @@ def parse_endpoint_export(source: Any) -> dict:
                 host.claim("host_identifier", ident, where + ".hostIdentifier")
                 host.latest_wins = True
             try:
-                host.times.append(int(line.get("unixTime")))
-            except (TypeError, ValueError):
-                pass
+                stamp = int(line.get("unixTime"))
+            except (TypeError, ValueError, OverflowError):
+                stamp = None
+            # Outside 1970..9999 datetime cannot render it (OverflowError on
+            # every OS, OSError for negatives on Windows): drop it like junk.
+            if stamp is not None and 0 <= stamp <= _MAX_EPOCH:
+                host.times.append(stamp)
             table = _table_from_query(line.get("name"))
             if isinstance(line.get("snapshot"), list):
                 if table in SOFTWARE_TABLES:
