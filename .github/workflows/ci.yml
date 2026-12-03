@@ -34,6 +34,14 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      # Windows ships no IANA time zone database. The acquisition and heatmap
+      # features resolve named zones with ``zoneinfo``, which needs tzdata
+      # there; installing it keeps the suite on the same code path as Linux
+      # instead of failing on "unknown timezone".
+      - name: Install tzdata (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pip install --disable-pip-version-check tzdata
+
       # Bytecode is keyed by the source hashes, so a cache entry can never
       # outlive the files it was compiled from. It only speeds up the matrix.
       - name: Cache Python bytecode

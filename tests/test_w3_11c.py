@@ -238,7 +238,9 @@ class ZeekTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "conn.log"
-            path.write_text(self.CONN, encoding="utf-8")
+            # Bytes: write_text would translate newlines on Windows and the
+            # provenance hash is taken over the file as stored.
+            path.write_bytes(self.CONN.encode("utf-8"))
             report = cr.import_zeek_logs(path)
             self.assertEqual(report["source"], str(path))
             self.assertEqual(len(report["records"]), 1)

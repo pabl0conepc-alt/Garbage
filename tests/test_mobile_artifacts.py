@@ -116,16 +116,21 @@ class BugreportTests(unittest.TestCase):
             ]
         )
         result = organize_bugreport(self.zip_path)
-        reasons = {item["name"]: item["reason"] for item in result["rejected"]}
+        # zipfile rewrites the host separator to '/' on Windows, so key the
+        # report by a separator-normalised name to stay platform-neutral.
+        reasons = {
+            item["name"].replace("\\", "/"): item["reason"]
+            for item in result["rejected"]
+        }
         self.assertEqual(result["accepted_entries"], 2)
         self.assertEqual(result["rejected_entries"], 7)
         self.assertEqual(set(result["groups"]), {"FS", "a"})
         self.assertEqual(reasons["../escaped.txt"], "parent traversal")
         self.assertEqual(reasons["FS/../../escaped.txt"], "parent traversal")
         self.assertEqual(reasons["/absolute.txt"], "absolute path")
-        self.assertEqual(reasons["\\windows\\absolute.txt"], "absolute path")
-        self.assertEqual(reasons["C:\\windows\\absolute.txt"], "absolute path")
-        self.assertEqual(reasons["\\\\server\\share\\file.txt"], "absolute path")
+        self.assertEqual(reasons["/windows/absolute.txt"], "absolute path")
+        self.assertEqual(reasons["C:/windows/absolute.txt"], "absolute path")
+        self.assertEqual(reasons["//server/share/file.txt"], "absolute path")
         self.assertEqual(reasons["a/./b.txt"], "unsafe path component")
         paths = [entry["path"] for group in result["groups"].values() for entry in group["entries"]]
         self.assertIn("a/b.txt", paths)  # duplicate separators are normalized

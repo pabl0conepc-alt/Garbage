@@ -55,6 +55,10 @@ class _LauncherTestsMixin:
             result.returncode, 0, result.stderr.decode("utf-8", "replace")
         )
         tokens = self._tokens(result)
+        # run.ps1 launches `py -3` when that is the interpreter it discovers,
+        # so the version selector may sit between the executable and `-m`.
+        if tokens[1:2] == ["-3"]:
+            tokens = tokens[:1] + tokens[2:]
         self.assertGreaterEqual(len(tokens), 3)
         self.assertEqual(tokens[1:3], ["-m", "garbage_intel"])
         return tokens
@@ -141,7 +145,13 @@ class ShellLauncherTests(_LauncherTestsMixin, unittest.TestCase):
 
     def test_relative_python_override_is_resolved(self):
         env = dict(self.env)
-        env["GARBAGE_PYTHON"] = os.path.relpath(self.stub, ROOT)
+        try:
+            override = os.path.relpath(self.stub, ROOT)
+        except ValueError:
+            self.skipTest(
+                "the temporary directory and the repository are on different Windows drives"
+            )
+        env["GARBAGE_PYTHON"] = override
         tokens = self._argv("doctor", env=env)
         self.assertEqual(Path(tokens[0]).resolve(), self.stub.resolve())
 
@@ -149,7 +159,8 @@ class ShellLauncherTests(_LauncherTestsMixin, unittest.TestCase):
         for shell in ("sh", "bash"):
             with self.subTest(shell=shell):
                 result = subprocess.run(
-                    [shell, "-n", str(RUN_SH)],
+                    # Git Bash needs a POSIX path; backslashes would be eaten.
+                    [shell, "-n", RUN_SH.as_posix()],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     check=False,

@@ -287,7 +287,9 @@ def _scan_path(
                     "Point the setting at a regular file.",
                 )
             )
-        if mode & 0o077:
+        # Windows has no POSIX mode bits; ``st_mode`` there is a synthesised
+        # read-only flag, so these checks would report every file.
+        if os.name == "posix" and mode & 0o077:
             findings.append(
                 _finding(
                     "high",
@@ -310,7 +312,7 @@ def _scan_path(
                     "Point the setting at a directory.",
                 )
             )
-        if mode & (stat.S_IWOTH | stat.S_IWGRP):
+        if os.name == "posix" and mode & (stat.S_IWOTH | stat.S_IWGRP):
             findings.append(
                 _finding(
                     "high",

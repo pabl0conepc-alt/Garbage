@@ -91,6 +91,9 @@ class Base(unittest.TestCase):
         RELEASE.set()
         for connector in FAKES:
             unregister_connector(connector.connector_id)
+        # A released job may still hold the database while it finishes; Windows
+        # refuses to delete a file a worker has open, so drain the pool first.
+        engine._BACKGROUND.submit(lambda: None).result(timeout=10)
         self.temp.cleanup()
 
     def search(self, value="example.com", **options):
@@ -192,6 +195,13 @@ class LifecycleTests(Base):
         # The search is recorded as running before it is handed to the pool;
         # no sleep is needed to make that precondition true.
         self.assertEqual(search["status"], "running")
+        # The run row appears once the pool picks the node up; waiting for it
+        # keeps the cancellation deterministic on slower hosts.
+        deadline = time.monotonic() + 5
+        while self.node(engine.get_search(self.database, search["id"]), "example.com")["run_id"] is None:
+            if time.monotonic() > deadline:
+                self.fail("the pool never started the run")
+            time.sleep(0.02)
         cancelled = engine.cancel_search(self.database, search["id"])
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertEqual(self.node(cancelled, "example.com")["status"], "cancelled")
@@ -339,6 +349,8 @@ class RuntimeTests(Base):
             if finished:
                 break
             time.sleep(0.05)
+        # Same drain as above: the worker must close its handle before cleanup.
+        intel._BACKGROUND.submit(lambda: None).result(timeout=10)
         with _connection(self.database) as connection:
             statuses = [
                 row["status"]

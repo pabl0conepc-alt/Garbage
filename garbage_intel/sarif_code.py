@@ -260,8 +260,21 @@ def _local_path(uri: str, root: Path) -> Path | None:
             rest = "/" + tail if slash else "/"
         text = rest
 
-    if text.startswith("//") or _WINDOWS_DRIVE.match(text):
-        return None  # UNC share or Windows drive: no portable root mapping
+    if text.startswith("//"):
+        return None  # UNC share: no portable root mapping
+    if _WINDOWS_DRIVE.match(text):
+        # A drive-letter URI can only be mapped on Windows itself; elsewhere
+        # it stays an unportable absolute path.
+        if os.name != "nt":
+            return None
+        absolute = True
+    elif text.startswith("/") and _WINDOWS_DRIVE.match(text[1:]):
+        # ``file:///C:/...`` and ``/C:/...`` lose their drive on Windows unless
+        # the leading separator added by the URI form is dropped.
+        if os.name != "nt":
+            return None
+        text = text[1:]
+        absolute = True
 
     text = text.replace("\\", "/")
     absolute = absolute or text.startswith("/")

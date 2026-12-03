@@ -166,12 +166,14 @@ def native_platform() -> dict[str, Any]:
     """Describe the host this loader targets, using only the standard library."""
     system = str(sys.platform)
     os_name = os.name
-    if os_name == "nt" or system.startswith("win"):
-        family, suffix = "windows", ".dll"
-    elif system == "darwin":
+    # ``sys.platform`` is the precise discriminator and can be patched in
+    # tests; ``os.name`` is only the fallback for exotic interpreters.
+    if system == "darwin":
         family, suffix = "macos", ".dylib"
     elif system == "linux":
         family, suffix = "linux", ".so"
+    elif system.startswith("win") or os_name == "nt":
+        family, suffix = "windows", ".dll"
     elif os_name == "posix":
         family, suffix = "posix", ".so"
     else:

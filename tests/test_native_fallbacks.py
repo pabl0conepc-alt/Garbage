@@ -307,6 +307,11 @@ class LoaderFallbackTests(unittest.TestCase):
             )
             blocker.start()
             self.addCleanup(blocker.stop)
+            # The candidate is named for Linux so the platform check, not the
+            # file name, is what the loader rejects on every host.
+            system = patch.object(native.sys, "platform", "linux")
+            system.start()
+            self.addCleanup(system.stop)
             native.reload_native()
 
         record = {item["engine"]: item for item in native.native_diagnostics()}["c_file_intelligence"]

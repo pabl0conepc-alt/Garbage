@@ -315,6 +315,9 @@ class CancellationTests(RuntimeCase):
             blocker.set()
             for future in futures:
                 future.result(timeout=10)
+        # A queued job still holds the database while it finishes; Windows
+        # refuses to delete a file a worker has open, so drain the pool first.
+        intel._BACKGROUND.submit(lambda: None).result(timeout=10)
         with self.assertRaises(NotFoundError):
             intel.cancel_run(self.database, new_id())
 
