@@ -1,6 +1,7 @@
 """The dossier: one answer per query, read off every source's results."""
 
 import unittest
+from datetime import datetime, timedelta, timezone
 
 from garbage_intel.dossier import build
 
@@ -41,8 +42,10 @@ class DomainTests(unittest.TestCase):
         self.assertEqual({fact["label"]: fact["value"] for fact in dossier["facts"]}["Subdomínios"], "2")
 
     def test_registration_mail_and_flags(self):
+        # The age flag reads the real clock, so the registration date must be relative to today.
+        created = datetime.now(timezone.utc) - timedelta(days=60)
         dossier = build(run("domain", "example.org", [
-            result("rdap", "rdap-event", "2025-12-01T00:00:00Z", action="registration"),
+            result("rdap", "rdap-event", created.strftime("%Y-%m-%dT00:00:00Z"), action="registration"),
             result("rdap", "rdap-event", "2027-12-01T00:00:00Z", action="expiration"),
             result("dns-doh", "dns-mx", "10 example-org.mail.protection.outlook.com"),
             result("dns-doh", "dns-txt", "v=spf1 include:spf.protection.outlook.com -all", policy="spf"),
@@ -50,7 +53,7 @@ class DomainTests(unittest.TestCase):
             result("typosquat", "typosquat", "examp1e.org", kind="replacement"),
             result("dns-doh", "dns-a", "192.0.2.10"),
         ]))
-        self.assertEqual(rows(dossier, "registration")["Criado em"], "01/12/2025")
+        self.assertEqual(rows(dossier, "registration")["Criado em"], created.strftime("%d/%m/%Y"))
         mail = rows(dossier, "mail")
         self.assertEqual(mail["Provedor"], "Microsoft 365")
         self.assertEqual(mail["DMARC"], "não publicado")
