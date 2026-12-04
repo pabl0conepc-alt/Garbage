@@ -82,10 +82,12 @@ typedef struct {
     uint64_t first_timestamp_us;
     uint64_t last_timestamp_us;
     char detail[128];
-    /* Fragment tallies are appended after ``detail`` so every offset above
-     * keeps its previous value for callers built against this header. Only
-     * the first fragment of a datagram carries a transport header, so the
-     * ``later`` count explains packets that report no ports. */
+    /* Fragment tallies close the struct. They are part of ABI 2, not an
+     * offset-compatible extension: a build that reports ABI 1 is rejected by
+     * the loader, so nothing is expected to read this layout through the old
+     * definition. Only the first fragment of a datagram carries a transport
+     * header, so ``fragment_later_count`` explains packets that report no
+     * ports. */
     uint32_t fragment_first_count;
     uint32_t fragment_later_count;
 } gi_pcap_summary;

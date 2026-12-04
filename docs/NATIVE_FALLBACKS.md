@@ -66,6 +66,12 @@ only the feature is disabled and the base engine keeps working:
 | `rust_signature_scan` | `gi_signature_scan` |
 | `rust_typosquat` | `gi_typosquat` |
 
+Optional symbols are bound from the base library object that already passed
+its version check, so an ABI mismatch disables them as well (they are
+reported as `base-unavailable`) and they can never bind a build the loader
+rejected: a stale C library cannot keep serving TLSH/ssdeep, and a stale C++
+library cannot keep serving graph analytics.
+
 The loader sets `argtypes`/`restype` for every symbol it uses. A missing ABI
 symbol, an uncallable ABI symbol, a version mismatch or a missing required
 symbol disables that engine; it does not raise into analysis code.

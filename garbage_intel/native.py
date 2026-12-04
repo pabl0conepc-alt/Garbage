@@ -1256,7 +1256,12 @@ def _native_path(
 
 
 def _configure_cpp_analytics(library: ctypes.CDLL | None) -> ctypes.CDLL | None:
-    """The analytics symbols are optional: an older build keeps its metrics."""
+    """The analytics symbols are optional: an older build keeps its metrics.
+
+    ``library`` is the C++ engine that already passed the graph ABI check, so
+    an ABI mismatch disables analytics with the metrics instead of binding
+    symbols from a build this loader does not understand.
+    """
     if library is None:
         return None
     pointer_u32 = ctypes.POINTER(ctypes.c_uint32)
@@ -1287,6 +1292,11 @@ def _configure_cpp_analytics(library: ctypes.CDLL | None) -> ctypes.CDLL | None:
 
 
 def _configure_c_fuzzy(library: ctypes.CDLL | None) -> ctypes.CDLL | None:
+    """Bind TLSH/ssdeep from the C engine that already passed the ABI check.
+
+    ``library`` is ``_C`` after ``_configure_c``, which is None for a rejected
+    build, so digests follow the same ABI decision as the rest of the engine.
+    """
     if library is None:
         return None
     specs = {

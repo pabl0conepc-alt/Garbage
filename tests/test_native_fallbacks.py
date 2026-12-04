@@ -238,6 +238,24 @@ class LoaderFallbackTests(unittest.TestCase):
         )
         self.assertIn("make -C native", record["message"])
         self.assertIsNone(native.hardening_raw("elf", b"\x7fELF"))
+        # The TLSH/ssdeep symbols come from that same rejected build, so the
+        # optional feature follows the base engine's ABI decision.
+        self.assertFalse(status["engines"]["c_similarity_digests"])
+        self.assertIsNone(native.fuzzy_digests(b"content" * 64))
+        reasons = {item["engine"]: item["reason"] for item in native.native_diagnostics()}
+        self.assertEqual(reasons["c_similarity_digests"], "base-unavailable")
+
+        # Graph analytics are bound from the C++ library that already passed
+        # its own ABI check, so a mismatch takes both down together.
+        libraries = complete_libraries()
+        libraries["garbage_cpp"].gi_graph_abi_version.result = (
+            native.GRAPH_ABI_VERSION + 1
+        )
+        self.use_libraries(libraries)
+        status = native.reload_native()
+        self.assertFalse(status["engines"]["cpp_graph_metrics"])
+        self.assertFalse(status["engines"]["cpp_graph_analytics"])
+        self.assertEqual(native.graph_analytics([], [])["engine"], "python-fallback")
 
     def test_uncallable_abi_symbol_is_reported(self):
         libraries = complete_libraries()
