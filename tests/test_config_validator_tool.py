@@ -101,7 +101,14 @@ class ConfigValidatorToolTests(unittest.TestCase):
         self.database = self.root / "intelligence.sqlite3"
         self.plugins = self.root / "plugins"
         self.plugins.mkdir()
+        # A minimal environment keeps the validator from reading this machine's
+        # real settings. Windows still needs SYSTEMROOT and friends to start a
+        # Python child at all: without them CPython dies while initialising
+        # hash randomisation, so the CLI tests would see an empty stdout.
         self.env = {"HOME": str(self.root), "PATH": os.environ.get("PATH", "")}
+        for name in ("SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "PATHEXT"):
+            if name in os.environ:
+                self.env[name] = os.environ[name]
 
     def report(self, settings=None, *, env=None, plugin_ids=(), env_file=None):
         make_database(self.database, settings)
@@ -244,6 +251,10 @@ class ConfigValidatorToolTests(unittest.TestCase):
         self.assertIn("plaintext_secret", checks(secret_report))
         self.assert_no_secret(SECRET, json.dumps(secret_report), cv.format_report(secret_report))
 
+    @unittest.skipUnless(
+        os.name == "posix",
+        "Windows synthesises mode bits and needs elevation for symlinks",
+    )
     def test_loose_database_permissions_and_symlink(self):
         make_database(self.database)
         os.chmod(self.database, 0o644)
@@ -288,9 +299,12 @@ class ConfigValidatorToolTests(unittest.TestCase):
             "otxsecret1234567890", json.dumps(report), cv.format_report(report)
         )
 
-        os.chmod(env_file, 0o644)
-        checks_with_perms = {item.check for item in cv.scan_env_file(env_file)}
-        self.assertIn("loose_permissions", checks_with_perms)
+        if os.name == "posix":
+            # Windows derives mode bits from the read-only flag, so 0o644 and
+            # 0o600 are indistinguishable there and the check is POSIX-only.
+            os.chmod(env_file, 0o644)
+            checks_with_perms = {item.check for item in cv.scan_env_file(env_file)}
+            self.assertIn("loose_permissions", checks_with_perms)
 
     def test_environment_path_variables(self):
         findings = cv.scan_environment(
@@ -365,6 +379,10 @@ class ConfigValidatorToolTests(unittest.TestCase):
         self.assertIn("manifest_missing", {item.check for item in findings})
         self.assertIn("invalid_json", {item.check for item in findings})
 
+    @unittest.skipUnless(
+        os.name == "posix",
+        "Windows synthesises mode bits and has no group/world write flag",
+    )
     def test_plugin_folder_permissions(self):
         plugin_dir = write_plugin(self.plugins, "demo", valid_manifest())
         os.chmod(plugin_dir, 0o777)

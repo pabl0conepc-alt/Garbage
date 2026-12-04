@@ -141,8 +141,12 @@ def _embedded_ipv4(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ip
 
 def _is_public_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     embedded = _embedded_ipv4(address)
-    if embedded is not None and not _is_public_ip(embedded):
-        return False
+    if embedded is not None:
+        # A transition prefix is judged by the IPv4 address it carries, never by
+        # its own flags: CPython has changed ``is_global`` for IPv4-mapped and
+        # translated forms between minor versions, so the policy cannot depend
+        # on it (`::ffff:8.8.8.8` is public exactly when `8.8.8.8` is).
+        return _is_public_ip(embedded)
     return bool(
         address.is_global
         and not address.is_multicast
@@ -266,6 +270,14 @@ def validate_url(
         parts = urlsplit(url)
     except ValueError as exc:
         raise NetworkPolicyError("malformed url") from exc
+    netloc = parts.netloc
+    if "[" in netloc:
+        # Only Python 3.11+ validates a bracketed host inside ``urlsplit``;
+        # older versions silently accept ``https://[8.8.8.8]evil.com/``. The
+        # closing bracket must be followed by nothing or by ``:port``.
+        bracketed, separator, after = netloc.rpartition("]")
+        if not separator or "[" not in bracketed or (after and not after.startswith(":")):
+            raise NetworkPolicyError("malformed url")
     scheme = parts.scheme.lower()
     if scheme not in ALLOWED_PORTS or (scheme == "http" and not allow_http):
         raise NetworkPolicyError(f"scheme is not allowed: {scheme or 'none'}")

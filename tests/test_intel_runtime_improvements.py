@@ -5,6 +5,7 @@ used. The tests exercise the background pool, run heartbeats, interrupted-run
 recovery, result budgets, connector failures and cancellation.
 """
 
+import gc
 import tempfile
 import threading
 import time
@@ -29,6 +30,26 @@ from garbage_intel.store import initialize
 from garbage_intel.workspace import update_settings
 
 
+def _drop_temp(temp: tempfile.TemporaryDirectory) -> None:
+    """Remove the temporary database once no pooled job still holds it.
+
+    The background pool keeps its worker threads alive between jobs, and a
+    worker that is still closing its SQLite handle makes Windows refuse to
+    delete the file (``WinError 32``). Drain the pool, then collect and retry
+    briefly instead of leaving the directory behind.
+    """
+    intel._BACKGROUND.submit(lambda: None).result(timeout=10)
+    for attempt in range(20):
+        try:
+            temp.cleanup()
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            gc.collect()
+            time.sleep(0.05)
+
+
 class RuntimeCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -45,7 +66,7 @@ class RuntimeCase(unittest.TestCase):
             unregister_connector(connector_id)
         intel.RATE_LIMITER.reset()
         intel._resize_background_pool(4)
-        self.temp.cleanup()
+        _drop_temp(self.temp)
 
     def add(self, connector_id, run, **options):
         register_connector(

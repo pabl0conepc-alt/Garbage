@@ -249,6 +249,13 @@ def _local_path(uri: str, root: Path) -> Path | None:
 
     match = _SCHEME.match(text)
     absolute = False
+    if _WINDOWS_DRIVE.match(text):
+        # ``C:\\evidence\\app.js`` also matches the URL-scheme shape, so a drive
+        # letter has to be recognised before the scheme is interpreted.
+        if os.name != "nt":
+            return None
+        absolute = True
+        match = None
     if match:
         if match.group(1).lower() != "file":
             return None  # http(s), note, data, ... are not local files
@@ -262,13 +269,7 @@ def _local_path(uri: str, root: Path) -> Path | None:
 
     if text.startswith("//"):
         return None  # UNC share: no portable root mapping
-    if _WINDOWS_DRIVE.match(text):
-        # A drive-letter URI can only be mapped on Windows itself; elsewhere
-        # it stays an unportable absolute path.
-        if os.name != "nt":
-            return None
-        absolute = True
-    elif text.startswith("/") and _WINDOWS_DRIVE.match(text[1:]):
+    if text.startswith("/") and _WINDOWS_DRIVE.match(text[1:]):
         # ``file:///C:/...`` and ``/C:/...`` lose their drive on Windows unless
         # the leading separator added by the URI form is dropped.
         if os.name != "nt":
