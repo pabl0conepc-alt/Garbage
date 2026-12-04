@@ -34,20 +34,22 @@ def _drop_temp(temp: tempfile.TemporaryDirectory) -> None:
     """Remove the temporary database once no pooled job still holds it.
 
     The background pool keeps its worker threads alive between jobs, and a
-    worker that is still closing its SQLite handle makes Windows refuse to
-    delete the file (``WinError 32``). Drain the pool, then collect and retry
-    briefly instead of leaving the directory behind.
+    connection that is still closing makes cleanup fail: Windows refuses to
+    delete the file the thread holds (``WinError 32``) and POSIX reports a
+    directory that grew back between the scan and the ``rmdir`` (``ENOTEMPTY``
+    from a journal that is replaced as it settles). Drain the pool, then
+    collect and retry briefly instead of leaving the directory behind.
     """
     intel._BACKGROUND.submit(lambda: None).result(timeout=10)
     for attempt in range(20):
         try:
             temp.cleanup()
             return
-        except PermissionError:
+        except OSError:
             if attempt == 19:
                 raise
             gc.collect()
-            time.sleep(0.05)
+            time.sleep(0.1)
 
 
 class RuntimeCase(unittest.TestCase):
