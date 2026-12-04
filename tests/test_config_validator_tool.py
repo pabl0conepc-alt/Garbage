@@ -251,20 +251,22 @@ class ConfigValidatorToolTests(unittest.TestCase):
         self.assertIn("plaintext_secret", checks(secret_report))
         self.assert_no_secret(SECRET, json.dumps(secret_report), cv.format_report(secret_report))
 
-    @unittest.skipUnless(
-        os.name == "posix",
-        "Windows synthesises mode bits and needs elevation for symlinks",
-    )
     def test_loose_database_permissions_and_symlink(self):
         make_database(self.database)
-        os.chmod(self.database, 0o644)
-        findings = cv.scan_database(self.database)
-        permission = next(item for item in findings if item.check == "loose_permissions")
-        self.assertEqual(permission.severity, "high")
-        self.assertIn("chmod 600", permission.fix)
+        if os.name == "posix":
+            # Windows derives mode bits from the read-only flag, so 0o644 and
+            # 0o600 are indistinguishable there; chmod stays POSIX-only.
+            os.chmod(self.database, 0o644)
+            findings = cv.scan_database(self.database)
+            permission = next(item for item in findings if item.check == "loose_permissions")
+            self.assertEqual(permission.severity, "high")
+            self.assertIn("chmod 600", permission.fix)
 
         link = self.root / "linked.sqlite3"
-        link.symlink_to(self.database)
+        try:
+            link.symlink_to(self.database)
+        except (OSError, NotImplementedError):
+            self.skipTest("creating a symlink needs developer mode or elevation on Windows")
         link_findings = cv.scan_database(link)
         self.assertIn("insecure_path", {item.check for item in link_findings})
 

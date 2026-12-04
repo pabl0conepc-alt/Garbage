@@ -71,7 +71,11 @@ an active test. The POSIX launcher equivalents run and pass.
 
 The symlink guards in `test_document_metadata.py` and `test_forensics.py` are
 conditional platform skips; symbolic links work on this host, so those tests
-run and pass.
+run and pass. The same applies to the POSIX mode-bit checks in
+`test_config_validator_tool.py`: Windows synthesises `st_mode` from the
+read-only flag, so the `loose_permissions` assertions run only where the mode
+is meaningful, and the symlinked-database case skips when the OS refuses to
+create the link. Both run here.
 
 ## 3. What the tests cover
 
