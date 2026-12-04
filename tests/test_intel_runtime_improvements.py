@@ -40,7 +40,7 @@ def _drop_temp(temp: tempfile.TemporaryDirectory) -> None:
     from a journal that is replaced as it settles). Drain the pool, then
     collect and retry briefly instead of leaving the directory behind.
     """
-    intel._BACKGROUND.submit(lambda: None).result(timeout=10)
+    intel._settle_background()
     for attempt in range(20):
         try:
             temp.cleanup()
@@ -340,7 +340,7 @@ class CancellationTests(RuntimeCase):
                 future.result(timeout=10)
         # A queued job still holds the database while it finishes; Windows
         # refuses to delete a file a worker has open, so drain the pool first.
-        intel._BACKGROUND.submit(lambda: None).result(timeout=10)
+        intel._settle_background()
         with self.assertRaises(NotFoundError):
             intel.cancel_run(self.database, new_id())
 
