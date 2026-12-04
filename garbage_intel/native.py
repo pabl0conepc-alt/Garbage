@@ -25,7 +25,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-NATIVE_ABI_VERSION = 1
+# The C summary gained the fragment tallies, and a build from before that
+# change would report ``fragments`` as zero instead of "this build does not
+# know them". Raising the C ABI makes the loader reject such a build and run
+# the Python reference; the C++ and Rust layouts did not change.
+NATIVE_ABI_VERSION = 2
+GRAPH_ABI_VERSION = 1
+RUST_ABI_VERSION = 1
 _LOGGER = logging.getLogger(__name__)
 _FLAG = {
     "pie": 1 << 0,
@@ -333,7 +339,12 @@ def _load(stem: str, engine: str = "") -> ctypes.CDLL | None:
     return None
 
 
-def _check_abi(library: ctypes.CDLL, symbol: str, engine: str) -> bool:
+def _check_abi(
+    library: ctypes.CDLL,
+    symbol: str,
+    engine: str,
+    expected: int = NATIVE_ABI_VERSION,
+) -> bool:
     """Reject a library whose C ABI version differs from this loader."""
     try:
         version = getattr(library, symbol)
@@ -351,10 +362,10 @@ def _check_abi(library: ctypes.CDLL, symbol: str, engine: str) -> bool:
             f"{symbol} could not be called ({exc}); using Python fallback",
         )
         return False
-    if actual != NATIVE_ABI_VERSION:
+    if actual != expected:
         _diagnose(
             engine, "abi-mismatch",
-            f"{symbol} reports ABI {actual}, expected {NATIVE_ABI_VERSION}; "
+            f"{symbol} reports ABI {actual}, expected {expected}; "
             "rebuild with 'make -C native'; using Python fallback",
         )
         return False
@@ -434,7 +445,12 @@ def _configure_c(library: ctypes.CDLL) -> ctypes.CDLL | None:
 
 
 def _configure_cpp(library: ctypes.CDLL) -> ctypes.CDLL | None:
-    if library is None or not _check_abi(library, _ABI_SYMBOLS["cpp_graph_metrics"], "cpp_graph_metrics"):
+    if library is None or not _check_abi(
+        library,
+        _ABI_SYMBOLS["cpp_graph_metrics"],
+        "cpp_graph_metrics",
+        GRAPH_ABI_VERSION,
+    ):
         return None
     pointer_u32 = ctypes.POINTER(ctypes.c_uint32)
     specs = {
@@ -447,7 +463,12 @@ def _configure_cpp(library: ctypes.CDLL) -> ctypes.CDLL | None:
 
 
 def _configure_rust(library: ctypes.CDLL) -> ctypes.CDLL | None:
-    if library is None or not _check_abi(library, _ABI_SYMBOLS["rust_similarity"], "rust_similarity"):
+    if library is None or not _check_abi(
+        library,
+        _ABI_SYMBOLS["rust_similarity"],
+        "rust_similarity",
+        RUST_ABI_VERSION,
+    ):
         return None
     specs = {
         "gi_domain_distance": (
@@ -775,7 +796,7 @@ def graph_metrics(nodes: list[Mapping[str, Any]], edges: list[Mapping[str, Any]]
             len(sources),
             ctypes.byref(metrics),
         )
-        if status == 0 and int(metrics.abi_version) == NATIVE_ABI_VERSION:
+        if status == 0 and int(metrics.abi_version) == GRAPH_ABI_VERSION:
             max_node = int(metrics.max_degree_node)
             return {
                 "engine": "cpp-native",

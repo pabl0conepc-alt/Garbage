@@ -2,8 +2,9 @@
 
 Escopo: `native/c/garbage_native.c` (entropia e marcadores ELF/PE),
 `native/c/garbage_fuzzy.c` (TLSH/ssdeep) e testes de regressão em
-`tests/test_native.py` / `tests/test_fuzzy_hash.py`. A ABI permanece a mesma
-(`GI_NATIVE_ABI_VERSION = 1`); nenhuma amostra suspeita foi executada.
+`tests/test_native.py` / `tests/test_fuzzy_hash.py`. A ABI ficou então a mesma
+(`GI_NATIVE_ABI_VERSION = 1`; hoje é `2`, desde que `gi_pcap_summary` ganhou os
+contadores de fragmentos); nenhuma amostra suspeita foi executada.
 
 ## Problemas corrigidos
 

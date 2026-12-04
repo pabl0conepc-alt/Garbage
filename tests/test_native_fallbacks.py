@@ -72,7 +72,7 @@ def complete_libraries() -> dict[str, FakeLibrary]:
     """One fully featured fake build for all three engines."""
     return {
         "garbage_c": FakeLibrary(
-            gi_native_abi_version=1,
+            gi_native_abi_version=native.NATIVE_ABI_VERSION,
             gi_entropy=FakeSymbol(callback=_fake_entropy),
             gi_hardening_scan=0,
             gi_tlsh=0,
@@ -81,14 +81,14 @@ def complete_libraries() -> dict[str, FakeLibrary]:
             gi_ssdeep_compare=0,
         ),
         "garbage_cpp": FakeLibrary(
-            gi_graph_abi_version=1,
+            gi_graph_abi_version=native.GRAPH_ABI_VERSION,
             gi_graph_metrics_calculate=0,
             gi_graph_centrality=0,
             gi_graph_communities=0,
             gi_graph_shortest_path=0,
         ),
         "garbage_rust": FakeLibrary(
-            gi_rust_abi_version=1,
+            gi_rust_abi_version=native.RUST_ABI_VERSION,
             gi_domain_distance=FakeSymbol(callback=_fake_distance),
             gi_domain_skeleton=FakeSymbol(callback=_fake_skeleton),
             gi_signature_scan=0,
@@ -225,14 +225,17 @@ class LoaderFallbackTests(unittest.TestCase):
 
     def test_abi_mismatch_disables_engine_with_actionable_message(self):
         libraries = complete_libraries()
-        libraries["garbage_c"].gi_native_abi_version.result = 2
+        libraries["garbage_c"].gi_native_abi_version.result = 1
         self.use_libraries(libraries)
         status = native.reload_native()
         self.assertFalse(status["engines"]["c_file_intelligence"])
         self.assertTrue(status["engines"]["rust_similarity"])
         record = native.native_diagnostics()[0]
         self.assertEqual(record["reason"], "abi-mismatch")
-        self.assertIn("reports ABI 2, expected 1", record["message"])
+        # A build from before the fragment tallies: rejected, not read as zero.
+        self.assertIn(
+            f"reports ABI 1, expected {native.NATIVE_ABI_VERSION}", record["message"]
+        )
         self.assertIn("make -C native", record["message"])
         self.assertIsNone(native.hardening_raw("elf", b"\x7fELF"))
 

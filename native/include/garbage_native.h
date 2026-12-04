@@ -14,7 +14,10 @@
 extern "C" {
 #endif
 
-#define GI_NATIVE_ABI_VERSION 1u
+/* Version 2 appended the fragment tallies to ``gi_pcap_summary``: a build
+ * that still reports 1 predates them, so the loader rejects it rather than
+ * showing every capture as unfragmented. */
+#define GI_NATIVE_ABI_VERSION 2u
 
 #define GI_PCAP_NAME_MAX 192u
 #define GI_PCAP_MAX_NAMES 192u

@@ -42,8 +42,13 @@ check is deliberately conservative: an unrecognised header is still handed to
 
 ## ABI verification
 
-Every engine exports a version function returning the integer
-`NATIVE_ABI_VERSION` (currently `1`):
+Every engine exports a version function returning the integer its loader
+expects: `NATIVE_ABI_VERSION` (currently `2`) for the C file-intelligence
+engine, and `GRAPH_ABI_VERSION` / `RUST_ABI_VERSION` (both `1`) for the C++ and
+Rust engines. The C ABI moved to `2` when `gi_pcap_summary` gained the fragment
+tallies: a build from before that change would report `fragments` as zero, so
+the loader rejects it and the Python reference takes over. The C++ and Rust
+layouts did not change, which is why their versions stay at `1`.
 
 | Engine | ABI symbol | Required symbols |
 | --- | --- | --- |
