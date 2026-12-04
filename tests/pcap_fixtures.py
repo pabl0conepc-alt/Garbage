@@ -5,12 +5,20 @@ from __future__ import annotations
 import struct
 
 
-def _ipv4(payload: bytes, protocol: int, source: bytes, target: bytes) -> bytes:
+def _ipv4(
+    payload: bytes,
+    protocol: int,
+    source: bytes,
+    target: bytes,
+    flags_offset: int = 0x4000,
+) -> bytes:
     total = 20 + len(payload)
     return (
         b"\x45\x00"
         + struct.pack(">H", total)
-        + b"\x00\x01\x40\x00\x40"
+        + b"\x00\x01"
+        + struct.pack(">H", flags_offset)
+        + b"\x40"
         + bytes([protocol])
         + b"\x00\x00"
         + source
@@ -19,8 +27,32 @@ def _ipv4(payload: bytes, protocol: int, source: bytes, target: bytes) -> bytes:
     )
 
 
-def _ethernet(payload: bytes) -> bytes:
-    return b"\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\x08\x00" + payload
+def _ipv6_fragment(
+    payload: bytes,
+    next_header: int,
+    source: bytes,
+    target: bytes,
+    fragment: int,
+) -> bytes:
+    """IPv6 datagram with a Fragment header (``fragment`` is offset<<3 | more)."""
+    header = struct.pack(
+        ">IHBB16s16s",
+        0x60000000,
+        8 + len(payload),
+        44,
+        64,
+        source,
+        target,
+    )
+    return header + struct.pack(">BBHI", next_header, 0, fragment, 1) + payload
+
+
+def _ethernet(payload: bytes, ethertype: int = 0x0800) -> bytes:
+    return (
+        b"\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb"
+        + struct.pack(">H", ethertype)
+        + payload
+    )
 
 
 def _udp(source: int, target: int, payload: bytes) -> bytes:
@@ -87,18 +119,64 @@ def packets() -> list[bytes]:
     return [dns, http, tls]
 
 
-def classic_pcap() -> bytes:
+def classic_pcap_from(frames: list[bytes]) -> bytes:
     global_header = (
         b"\xd4\xc3\xb2\xa1"
         + struct.pack("<HHIIII", 2, 4, 0, 0, 65535, 1)
     )
     records = []
-    for index, packet in enumerate(packets()):
+    for index, packet in enumerate(frames):
         records.append(
             struct.pack("<IIII", 1700000000 + index, 123456 + index, len(packet), len(packet))
             + packet
         )
     return global_header + b"".join(records)
+
+
+def classic_pcap() -> bytes:
+    return classic_pcap_from(packets())
+
+
+def fragmented_pcap() -> bytes:
+    """Two fragmented datagrams: the first fragment carries the L4 header."""
+    source6 = bytes.fromhex("20010db8000000000000000000000001")
+    target6 = bytes.fromhex("20010db8000000000000000000000002")
+    return classic_pcap_from(
+        [
+            _ethernet(
+                _ipv4(
+                    _udp(53000, 53, _dns_query("frag.example")[:8]),
+                    17,
+                    b"\xc0\x00\x02\x0a",
+                    b"\xcb\x00\x71\x35",
+                    flags_offset=0x2000,
+                )
+            ),
+            _ethernet(
+                _ipv4(
+                    b"\x00" * 16,
+                    17,
+                    b"\xc0\x00\x02\x0a",
+                    b"\xcb\x00\x71\x35",
+                    flags_offset=0x0001,
+                )
+            ),
+            _ethernet(
+                _ipv6_fragment(
+                    _udp(53001, 53, b"") + b"\x00" * 8,
+                    17,
+                    source6,
+                    target6,
+                    0x0001,
+                ),
+                ethertype=0x86DD,
+            ),
+            _ethernet(
+                _ipv6_fragment(b"\x00" * 16, 17, source6, target6, 0x0008),
+                ethertype=0x86DD,
+            ),
+        ]
+    )
 
 
 def _block(block_type: int, body: bytes) -> bytes:

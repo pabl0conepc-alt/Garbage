@@ -356,7 +356,9 @@ def validate_pcap(data: bytes) -> dict:
     return _validate_classic(raw)
 
 
-def _ip_packet(frame: bytes, linktype: int) -> bytes | None:
+def _ip_packet(
+    frame: bytes, linktype: int, *, keep_fragments: bool = False
+) -> bytes | None:
     """Return the IP packet inside a supported link-layer frame, or None."""
     if linktype == 101:  # RAW: the IP packet is the whole frame
         packet = frame
@@ -396,7 +398,7 @@ def _ip_packet(frame: bytes, linktype: int) -> bytes | None:
         header_length = (packet[0] & 0x0F) * 4
         if header_length < 20 or len(packet) < header_length:
             return None
-        if struct.unpack_from(">H", packet, 6)[0] & 0x1FFF:
+        if struct.unpack_from(">H", packet, 6)[0] & 0x1FFF and not keep_fragments:
             return None  # non-first fragment has no transport header
         total_length = struct.unpack_from(">H", packet, 2)[0]
         if total_length < header_length or total_length > len(packet):
@@ -412,11 +414,15 @@ def _ip_packet(frame: bytes, linktype: int) -> bytes | None:
     return None
 
 
-def iter_packets(data: bytes) -> Iterator[tuple[float, int, bytes]]:
+def iter_packets(
+    data: bytes, *, include_fragments: bool = False
+) -> Iterator[tuple[float, int, bytes]]:
     """Yield ``(timestamp_seconds, linktype, ip_packet)`` for every IP frame.
 
-    Non-IP frames and non-first IP fragments are skipped. The input is fully
-    validated before the first packet is yielded.
+    Non-IP frames are skipped, and so are non-first IP fragments unless
+    ``include_fragments`` is set: the flow helpers cannot read a transport
+    header from them, while triage still counts and reports the fragments it
+    skipped. The input is fully validated before the first packet is yielded.
     """
     raw = _as_bytes(data)
     report = validate_pcap(raw)
@@ -429,7 +435,7 @@ def iter_packets(data: bytes) -> Iterator[tuple[float, int, bytes]]:
         if event[0] != "packet":
             continue
         _, timestamp, linktype, frame = event
-        packet = _ip_packet(frame, linktype)
+        packet = _ip_packet(frame, linktype, keep_fragments=include_fragments)
         if packet is not None:
             yield timestamp, linktype, packet
 

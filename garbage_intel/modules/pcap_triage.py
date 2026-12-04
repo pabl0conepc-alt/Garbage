@@ -24,6 +24,7 @@ _PROTOCOL_NAMES = {1: "icmp", 6: "tcp", 17: "udp", 58: "icmpv6"}
 _MAX_DNS_QUESTIONS = 16
 _MAX_LABELS = 32
 _MAX_NAME = 192
+_MAX_EXTENSION_HEADERS = 8
 
 
 def _u16(data: bytes, offset: int, little: bool = True) -> int | None:
@@ -292,8 +293,49 @@ def _transport(
         _parse_http(names, data)
 
 
+def _fragment_counts() -> dict[str, int]:
+    """Per-capture fragment tallies, matching the native summary fields."""
+    return {"first": 0, "later": 0}
+
+
+def _ipv6_layer4(packet: bytes) -> tuple[int, int, bool, bool] | None:
+    """Walk IPv6 extension headers.
+
+    Returns ``(next_header, offset, later_fragment, more_fragments)`` or None
+    when the chain is truncated. ``later_fragment`` marks a packet that starts
+    at a non-zero fragment offset, which carries no transport header.
+    """
+    next_header = packet[6]
+    offset = 40
+    later_fragment = False
+    more_fragments = False
+    guard = 0
+    while guard < _MAX_EXTENSION_HEADERS and next_header in {0, 43, 44, 60}:
+        if offset + 8 > len(packet):
+            return None
+        if next_header == 44:
+            fragment = _u16(packet, offset + 2, False) or 0
+            if fragment & 0xFFF8:
+                later_fragment = True
+            elif fragment & 0x0001:
+                more_fragments = True
+            length = 8
+        else:
+            length = (packet[offset + 1] + 1) * 8
+        next_header = packet[offset]
+        offset += length
+        if offset > len(packet):
+            return None
+        guard += 1
+    return next_header, offset, later_fragment, more_fragments
+
+
 def _ip_payload(
-    names: _Names, flows: _Flows, packet: bytes, counts: dict[str, int]
+    names: _Names,
+    flows: _Flows,
+    packet: bytes,
+    counts: dict[str, int],
+    fragments: dict[str, int],
 ) -> None:
     if not packet:
         return
@@ -305,6 +347,14 @@ def _ip_payload(
         if header_length < 20 or header_length > len(packet):
             return
         counts["ipv4"] += 1
+        flags_fragment = _u16(packet, 6, False) or 0
+        if flags_fragment & 0x1FFF:
+            # Only the first fragment carries a transport header; inventing
+            # ports for the rest would add conversations that never existed.
+            fragments["later"] += 1
+            return
+        if flags_fragment & 0x2000:
+            fragments["first"] += 1
         _transport(
             names,
             flows,
@@ -320,26 +370,21 @@ def _ip_payload(
         if len(packet) < 40:
             return
         counts["ipv6"] += 1
-        source_address = str(ipaddress.IPv6Address(packet[8:24]))
-        destination_address = str(ipaddress.IPv6Address(packet[24:40]))
-        next_header = packet[6]
-        offset = 40
-        guard = 0
-        while guard < 8 and next_header in {0, 43, 44, 60}:
-            if offset + 8 > len(packet):
-                return
-            length = 8 if next_header == 44 else (packet[offset + 1] + 1) * 8
-            next_header = packet[offset]
-            offset += length
-            if offset > len(packet):
-                return
-            guard += 1
+        layer4 = _ipv6_layer4(packet)
+        if layer4 is None:
+            return
+        next_header, offset, later_fragment, more_fragments = layer4
+        if later_fragment:
+            fragments["later"] += 1
+            return
+        if more_fragments:
+            fragments["first"] += 1
         _transport(
             names,
             flows,
             6,
-            source_address,
-            destination_address,
+            str(ipaddress.IPv6Address(packet[8:24])),
+            str(ipaddress.IPv6Address(packet[24:40])),
             next_header,
             packet[offset:],
             counts,
@@ -351,8 +396,9 @@ def _python_fallback_flows(data: bytes) -> tuple[list[dict[str, Any]], bool]:
     """Conversations from the reference reader, used when C lacks the symbol."""
     flows = _Flows()
     counts = {"ipv4": 0, "ipv6": 0, "tcp": 0, "udp": 0, "icmp": 0}
-    for _timestamp, _linktype, packet in iter_packets(data):
-        _ip_payload(_Names(), flows, packet, counts)
+    fragments = _fragment_counts()
+    for _timestamp, _linktype, packet in iter_packets(data, include_fragments=True):
+        _ip_payload(_Names(), flows, packet, counts, fragments)
     return flows.payload(), flows.truncated
 
 
@@ -361,13 +407,14 @@ def _python_scan(data: bytes) -> dict[str, Any]:
     counts = {"ipv4": 0, "ipv6": 0, "tcp": 0, "udp": 0, "icmp": 0}
     names = _Names()
     flows = _Flows()
+    fragments = _fragment_counts()
     first: float = 0.0
     last: float = 0.0
-    for timestamp, _linktype, packet in iter_packets(data):
+    for timestamp, _linktype, packet in iter_packets(data, include_fragments=True):
         if not first:
             first = timestamp
         last = timestamp
-        _ip_payload(names, flows, packet, counts)
+        _ip_payload(names, flows, packet, counts, fragments)
     return {
         "engine": "python-fallback",
         "format": report["format"],
@@ -375,6 +422,7 @@ def _python_scan(data: bytes) -> dict[str, Any]:
         "packet_count": report["packets"],
         "captured_bytes": len(data),
         "protocols": counts,
+        "fragments": fragments,
         "names": names.payload(),
         "first_timestamp": _timestamp(first),
         "last_timestamp": _timestamp(last),

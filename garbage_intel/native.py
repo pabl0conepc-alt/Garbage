@@ -124,6 +124,8 @@ class _PcapSummary(ctypes.Structure):
         ("first_timestamp_us", ctypes.c_uint64),
         ("last_timestamp_us", ctypes.c_uint64),
         ("detail", ctypes.c_char * 128),
+        ("fragment_first_count", ctypes.c_uint32),
+        ("fragment_later_count", ctypes.c_uint32),
     ]
 
 
@@ -701,6 +703,10 @@ def pcap_scan(data: bytes | bytearray | memoryview) -> dict[str, Any] | None:
             "tcp": int(summary.tcp_count),
             "udp": int(summary.udp_count),
             "icmp": int(summary.icmp_count),
+        },
+        "fragments": {
+            "first": int(summary.fragment_first_count),
+            "later": int(summary.fragment_later_count),
         },
         "names": items,
         "first_timestamp": _timestamp_us(int(summary.first_timestamp_us)),
