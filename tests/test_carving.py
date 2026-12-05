@@ -283,5 +283,15 @@ class OfflineTests(unittest.TestCase):
             carving_report(sample())
 
 
+class DenseInputTests(unittest.TestCase):
+    def test_dense_buffer_is_capped_during_the_scan(self):
+        payload = b"%PDF-1.4 " * 20_000
+        with mock.patch.object(carving, "python_scan", wraps=carving.python_scan) as scan:
+            result = track_carved_blocks(payload)
+        scan.assert_called_once_with(payload, max_hits=MAX_CARVE_HITS)
+        self.assertTrue(result["truncated"])
+        self.assertLessEqual(result["count"], MAX_CARVE_HITS)
+
+
 if __name__ == "__main__":
     unittest.main()

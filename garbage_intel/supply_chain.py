@@ -4098,6 +4098,9 @@ __all__ = ["SbomDependencyNode", "DependencyNode",
     'explain_dependencies',
     'MAX_DEPENDENCY_ENTRIES',
     'MAX_CONSTRAINT_LENGTH',
+    'correlate_license_declarations',
+    'MAX_LICENSE_DECLARATIONS',
+    'MAX_LICENSE_TEXT_BYTES',
 ]
 
 
@@ -4151,6 +4154,8 @@ def _license_texts(value: Any) -> dict[str, str]:
                 raise ValidationError(f"texts[{index}] must be {{license, text}} or a pair")
     else:
         raise ValidationError("texts must be a mapping or a list")
+    if len(items) > MAX_LICENSE_DECLARATIONS:
+        raise ValidationError(f"texts exceed {MAX_LICENSE_DECLARATIONS} entries")
     result: dict[str, str] = {}
     for license_id, text in items:
         if not isinstance(license_id, str) or not license_id.strip():

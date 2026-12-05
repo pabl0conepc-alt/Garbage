@@ -245,30 +245,54 @@ _RULES = (
 )
 
 
-def python_scan(data: bytes) -> tuple[list[tuple[int, int, int]], bool]:
+def python_scan(
+    data: bytes, *, max_hits: int | None = None
+) -> tuple[list[tuple[int, int, int]], bool]:
     """Return ``[(offset, kind, extra)]`` sorted by offset and kind, plus a
     truncation flag. Hits are accepted in match-position order up to
-    ``SCAN_CAP`` so the result matches the native engine."""
+    ``SCAN_CAP`` so the result matches the native engine.
+
+    ``max_hits`` optionally stops collecting DURING the scan, bounding memory
+    on hostile input; by default the historical behavior is kept (collect
+    everything, then truncate to ``SCAN_CAP`` after sorting).
+    """
+    limit = None if max_hits is None else max(1, int(max_hits))
     hits: list[tuple[int, int, int, int]] = []  # (match position, kind, offset, extra)
+    stopped = False
+
+    def push(item: tuple[int, int, int, int]) -> bool:
+        nonlocal stopped
+        hits.append(item)
+        if limit is not None and len(hits) >= limit:
+            stopped = True
+            return False
+        return True
+
     for magic, validate in _RULES:
         position = data.find(magic)
         while position != -1:
             found = validate(data, position)
-            if found:
-                hits.append((position, found[0], position, found[1]))
+            if found and not push((position, found[0], position, found[1])):
+                break
             position = data.find(magic, position + 1)
+        if stopped:
+            break
     # Formats identified by a magic away from their start.
-    position = data.find(b"ustar")
-    while position != -1:
-        if position >= 257 and position + 8 <= len(data) and (data[position + 5 : position + 8] == b"\x0000" or data[position + 5 : position + 8] == b"  \x00"):
-            hits.append((position, 20, position - 257, 0))
-        position = data.find(b"ustar", position + 1)
-    position = data.find(b"\x01CD001\x01", 0x8000)
-    while position != -1:
-        hits.append((position + 1, 21, position - 0x8000, 0))
-        position = data.find(b"\x01CD001\x01", position + 1)
+    if not stopped:
+        position = data.find(b"ustar")
+        while position != -1:
+            if position >= 257 and position + 8 <= len(data) and (data[position + 5 : position + 8] == b"\x0000" or data[position + 5 : position + 8] == b"  \x00"):
+                if not push((position, 20, position - 257, 0)):
+                    break
+            position = data.find(b"ustar", position + 1)
+    if not stopped:
+        position = data.find(b"\x01CD001\x01", 0x8000)
+        while position != -1:
+            if not push((position + 1, 21, position - 0x8000, 0)):
+                break
+            position = data.find(b"\x01CD001\x01", position + 1)
     hits.sort(key=lambda item: (item[0], item[1]))
-    truncated = len(hits) > SCAN_CAP
+    truncated = stopped or len(hits) > SCAN_CAP
     result = sorted((offset, kind, extra) for _, kind, offset, extra in hits[:SCAN_CAP])
     return result, truncated
 

@@ -81,5 +81,12 @@ class CorrelateTests(unittest.TestCase):
             correlate_ci_pipelines({"ci.yml": 1}, ["a.py"])
 
 
+    def test_correlates_yaml_style_mapping_with_bool_key(self):
+        result = correlate_ci_pipelines(
+            {"ci.yml": {True: ["push"], "name": "ci"}}, ["ci.yml"]
+        )
+        self.assertEqual(result["counts"]["affected"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

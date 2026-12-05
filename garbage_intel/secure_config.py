@@ -13,7 +13,7 @@ so the same input always produces the same report and the integrity digest is
 stable across runs.
 
 Limits are explicit: at most :data:`MAX_BASELINE_ENTRIES` records, at most
-:data:`MAX_STRING_LEN` characters per field and at most
+:data:`MAX_STRING_LENGTH` characters per field and at most
 :data:`MAX_DOCUMENT_BYTES` bytes of JSON text.
 """
 

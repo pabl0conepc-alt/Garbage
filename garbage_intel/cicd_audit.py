@@ -54,7 +54,19 @@ def _workflows(value: Any, label: str = "workflows") -> dict[str, Any]:
 def _text(content: Any) -> str:
     if isinstance(content, str):
         return content
-    return json.dumps(content, sort_keys=True, ensure_ascii=False)
+
+    def plain(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {str(key): plain(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [plain(item) for item in value]
+        if isinstance(value, (set, frozenset)):
+            return sorted(str(item) for item in value)
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            return value
+        return str(value)
+
+    return json.dumps(plain(content), sort_keys=True, ensure_ascii=False)
 
 
 def _findings(workflows: Mapping[str, Any]) -> list[dict[str, Any]]:

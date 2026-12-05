@@ -79,7 +79,7 @@ def _scan(
 ) -> dict[str, Any]:
     """Scan the buffer once and keep bounded, block-tagged signature hits."""
     selected = set(signatures)
-    raw_hits, scan_truncated = python_scan(data)
+    raw_hits, scan_truncated = python_scan(data, max_hits=MAX_CARVE_HITS)
     hits: list[dict[str, Any]] = []
     hit_limit_reached = False
     for offset, kind, _extra in raw_hits:

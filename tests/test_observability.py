@@ -130,5 +130,48 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("issue: ") for line in duplicate["lines"]))
 
 
+class RobustnessTests(unittest.TestCase):
+    def test_out_of_range_timestamps_raise_validation_error(self):
+        for value in (1e300, 10**400, -1e300):
+            with self.assertRaises(ValidationError):
+                inventory_telemetry(
+                    [{"timestamp": value, "source": "s", "service": "x", "kind": "log"}]
+                )
+
+    def test_naive_timestamps_are_utc(self):
+        import os
+        import time
+
+        if not hasattr(time, "tzset"):
+            self.skipTest("tzset unavailable on this platform")
+        previous = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "America/New_York"
+            time.tzset()
+            base = {"source": "s", "service": "x", "kind": "log", "message": "m"}
+            result = detect_telemetry_changes(
+                [dict(base, timestamp="2026-01-01T00:00:00")],
+                [dict(base, timestamp="2026-01-01T00:00:00Z")],
+            )
+            self.assertEqual(
+                result["counts"], {"added": 0, "removed": 0, "changed": 0}
+            )
+        finally:
+            if previous is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = previous
+            time.tzset()
+
+    def test_report_reports_invalid_samples_instead_of_raising(self):
+        result = telemetry_report(
+            [{"timestamp": "x", "source": "s", "service": "s", "kind": "log"}]
+        )
+        self.assertIn("invalid_records", result["reason_codes"])
+        self.assertTrue(
+            any(line.startswith("problem: ") for line in result["lines"])
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

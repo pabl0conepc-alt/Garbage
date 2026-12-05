@@ -101,8 +101,9 @@ newline. The format name is case-sensitive; anything else raises
 ### `baseline_report(document)`
 
 Returns `valid`, `summary`, `lines`, `counts`, `problems` and `digest`.
-Structural problems never raise here: they are reported and `digest` is
-`None`. When the document is structurally valid, integrity issues and the
+Record-level problems never raise here: they are reported and `digest` is
+`None`. A document whose shape is malformed raises `ValidationError`.
+When the document is structurally valid, integrity issues and the
 digest are added. `counts` includes `entries`, `valid`, `invalid`,
 `by_severity`, `by_target`, `duplicate_ids` and `drifts`.
 

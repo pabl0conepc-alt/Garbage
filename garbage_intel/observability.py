@@ -26,6 +26,7 @@ order.
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import math
@@ -39,6 +40,9 @@ MAX_TELEMETRY_RECORDS = 100_000
 MAX_TEXT_CHARS = 4096
 MAX_WINDOW_SECONDS = 86400.0
 KINDS = ("log", "metric", "trace")
+# Range representable by datetime (years 1..9999); keeps fromtimestamp safe.
+MIN_TIMESTAMP = -62135596800.0
+MAX_TIMESTAMP = 253402300799.0
 
 
 def _as_records(value: Any) -> list[Any]:
@@ -66,24 +70,36 @@ def _timestamp(value: Any) -> float:
     if isinstance(value, bool):
         raise ValidationError("timestamp must be ISO-8601 text or epoch seconds")
     if isinstance(value, (int, float)):
-        moment = float(value)
+        try:
+            moment = float(value)
+        except OverflowError as exc:
+            raise ValidationError("timestamp is out of range") from exc
     elif isinstance(value, str) and value.strip():
         text = value.strip()
         try:
-            moment = datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         except ValueError as exc:
             raise ValidationError(f"timestamp is not ISO-8601 text: {text[:40]}") from exc
+        # A timestamp without an offset is UTC, never the host's local time.
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        moment = parsed.timestamp()
     else:
         raise ValidationError("timestamp is required (ISO-8601 text or epoch seconds)")
     if not math.isfinite(moment):
         raise ValidationError("timestamp must be finite")
+    if not MIN_TIMESTAMP <= moment <= MAX_TIMESTAMP:
+        raise ValidationError("timestamp is out of range")
     return moment
 
 
 def _stamp(value: Any) -> str:
     if isinstance(value, str) and value.strip():
         return value.strip()
-    return datetime.fromtimestamp(float(value), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        return datetime.fromtimestamp(float(value), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError) as exc:
+        raise ValidationError("timestamp is out of range for this platform") from exc
 
 
 def _record(value: Any, index: int) -> dict[str, Any]:
@@ -169,7 +185,10 @@ def _identity(item: Mapping[str, Any]) -> tuple:
 
 def inventory_telemetry(records: Any) -> dict[str, Any]:
     """Count records by source, service, kind and severity, plus the time range."""
-    items = _parsed(records)
+    return _inventory(_parsed(records))
+
+
+def _inventory(items: list[dict[str, Any]]) -> dict[str, Any]:
     ordered = sorted(items, key=lambda item: (item["timestamp"], _key(item)))
     return {
         "records": len(items),
@@ -207,7 +226,10 @@ def validate_telemetry(records: Any) -> dict[str, Any]:
 
 def verify_telemetry_integrity(records: Any) -> dict[str, Any]:
     """Flag duplicate records and out-of-order timestamps; hash the content."""
-    items = _parsed(records)
+    return _integrity(_parsed(records))
+
+
+def _integrity(items: list[dict[str, Any]]) -> dict[str, Any]:
     issues: list[str] = []
     seen: set[tuple] = set()
     previous: float | None = None
@@ -242,6 +264,39 @@ def index_telemetry(records: Any) -> dict[str, Any]:
     }
 
 
+class _Unused:
+    """Union-find over sorted positions: nearest unused slot on each side.
+
+    ``take`` retires a slot in O(alpha); ``nearest`` returns the closest
+    remaining slot to the left and to the right (``-1``/``size`` when none).
+    """
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self._left = list(range(size))
+        self._right = list(range(size))
+
+    @staticmethod
+    def _find(parent: list[int], index: int) -> int:
+        root = index
+        while 0 <= root < len(parent) and parent[root] != root:
+            root = parent[root]
+        while 0 <= index < len(parent) and parent[index] != root:
+            parent[index], index = root, parent[index]
+        return root
+
+    def take(self, index: int) -> None:
+        self._left[index] = index - 1
+        self._right[index] = index + 1
+
+    def nearest(self, position: int) -> tuple[int, int]:
+        if self.size == 0:
+            return -1, -1
+        left = self._find(self._left, min(position, self.size - 1))
+        right = self._find(self._right, position) if position < self.size else -1
+        return left, right
+
+
 def correlate_telemetry(
     logs: Any, metrics: Any, *, window_seconds: float = 60.0
 ) -> dict[str, Any]:
@@ -249,7 +304,8 @@ def correlate_telemetry(
 
     A pair exists only when both records share ``service`` and the absolute
     time difference is at most ``window_seconds``. Metrics are processed in
-    chronological order, so the same input always yields the same pairs.
+    chronological order and logs are matched through a per-service union-find,
+    so the cost is O((metrics + logs) log logs) instead of a quadratic scan.
     """
     if isinstance(window_seconds, bool) or not isinstance(window_seconds, (int, float)):
         raise ValidationError("window_seconds must be a positive number")
@@ -258,50 +314,69 @@ def correlate_telemetry(
         raise ValidationError(f"window_seconds must be between 0 and {MAX_WINDOW_SECONDS:g}")
     log_items = _parsed(logs)
     metric_items = _parsed(metrics)
-    used: set[int] = set()
+
+    logs_by_service: dict[str, list[tuple[float, int]]] = defaultdict(list)
+    for index, log in enumerate(log_items):
+        logs_by_service[log["service"]].append((log["timestamp"], index))
+    for bucket in logs_by_service.values():
+        bucket.sort()
+    unused = {service: _Unused(len(bucket)) for service, bucket in logs_by_service.items()}
+
     pairs: list[dict[str, Any]] = []
     unpaired_metrics: list[int] = []
+    used_indexes: set[int] = set()
     for metric_index in sorted(
         range(len(metric_items)),
         key=lambda index: (metric_items[index]["timestamp"], index),
     ):
         metric = metric_items[metric_index]
-        best: tuple[float, int] | None = None
-        for log_index, log in enumerate(log_items):
-            if log_index in used or log["service"] != metric["service"]:
-                continue
-            delta = abs(log["timestamp"] - metric["timestamp"])
-            if delta > window:
-                continue
-            if best is None or (delta, log_index) < best:
-                best = (delta, log_index)
-        if best is None:
+        bucket = logs_by_service.get(metric["service"], [])
+        if not bucket:
             unpaired_metrics.append(metric_index)
             continue
-        used.add(best[1])
+        position = bisect.bisect_left(bucket, (metric["timestamp"], -1))
+        left, right = unused[metric["service"]].nearest(position)
+        candidates = []
+        if left >= 0:
+            candidates.append(
+                (abs(bucket[left][0] - metric["timestamp"]), bucket[left][1], left)
+            )
+        if right < len(bucket) and right != left:
+            candidates.append(
+                (abs(bucket[right][0] - metric["timestamp"]), bucket[right][1], right)
+            )
+        if not candidates or min(candidates)[0] > window:
+            unpaired_metrics.append(metric_index)
+            continue
+        delta, log_index, slot = min(candidates)
+        unused[metric["service"]].take(slot)
+        used_indexes.add(log_index)
         pairs.append(
             {
                 "metric": metric["metric"],
                 "service": metric["service"],
                 "value": metric["value"],
-                "log": log_items[best[1]]["message"] or log_items[best[1]]["stamp"],
-                "delta_seconds": best[0],
+                "log": log_items[bucket[slot][1]]["message"] or log_items[bucket[slot][1]]["stamp"],
+                "delta_seconds": delta,
             }
         )
     return {
         "pairs": pairs,
         "unpaired_metrics": unpaired_metrics,
-        "unpaired_logs": [index for index in range(len(log_items)) if index not in used],
+        "unpaired_logs": [index for index in range(len(log_items)) if index not in used_indexes],
         "counts": {
             "pairs": len(pairs),
             "unpaired_metrics": len(unpaired_metrics),
-            "unpaired_logs": len(log_items) - len(used),
+            "unpaired_logs": len(log_items) - len(used_indexes),
         },
     }
 
 
 def detect_telemetry_changes(before: Any, after: Any) -> dict[str, Any]:
-    """Compare two exports by stable key: added, removed and changed records."""
+    """Compare two exports by stable key: added, removed and changed records.
+
+    Duplicate identities collapse to the last record of each export.
+    """
     old = {_identity(item): item for item in _parsed(before)}
     new = {_identity(item): item for item in _parsed(after)}
     added = sorted(set(new) - set(old))
@@ -310,7 +385,7 @@ def detect_telemetry_changes(before: Any, after: Any) -> dict[str, Any]:
     for key in sorted(set(old) & set(new)):
         fields = [
             field
-            for field in ("timestamp", "severity", "message", "value")
+            for field in ("severity", "message", "value")
             if old[key][field] != new[key][field]
         ]
         if fields:
@@ -323,11 +398,27 @@ def detect_telemetry_changes(before: Any, after: Any) -> dict[str, Any]:
     }
 
 
+def _partition(records: Any) -> tuple[list[Any], list[dict[str, Any]], list[str]]:
+    raw = _as_records(records)
+    items: list[dict[str, Any]] = []
+    problems: list[str] = []
+    for index, value in enumerate(raw):
+        try:
+            items.append(_record(value, index))
+        except ValidationError as exc:
+            problems.append(str(exc))
+    return raw, items, problems
+
+
 def telemetry_report(records: Any) -> dict[str, Any]:
-    """Join inventory, validation and integrity into one deterministic report."""
-    inventory = inventory_telemetry(records)
-    validation = validate_telemetry(records)
-    integrity = verify_telemetry_integrity(records)
+    """Join inventory, integrity and a summary into one deterministic report.
+
+    Invalid records are reported in ``lines``/``reason_codes`` instead of
+    aborting the whole report: the valid ones are still summarised.
+    """
+    raw, items, problems = _partition(records)
+    inventory = _inventory(items)
+    integrity = _integrity(items)
     kinds = inventory["by_kind"]
     reason_codes = set()
     if kinds.get("log"):
@@ -340,30 +431,32 @@ def telemetry_report(records: Any) -> dict[str, Any]:
         reason_codes.add("duplicate_records")
     if any("out of order" in issue for issue in integrity["issues"]):
         reason_codes.add("out_of_order")
-    if not validation["valid"]:
+    if problems:
         reason_codes.add("invalid_records")
     summary = (
-        f"{inventory['records']} record(s) from {len(inventory['by_source'])} source(s): "
+        f"{len(raw)} record(s) from {len(inventory['by_source'])} source(s): "
         f"{kinds.get('log', 0)} log(s), {kinds.get('metric', 0)} metric(s), "
         f"{kinds.get('trace', 0)} trace(s)."
     )
+    if problems:
+        summary += f" {len(problems)} invalid record(s)."
     lines = [
         f"range: {inventory['time_range']}",
         f"services: {', '.join(inventory['by_service']) or 'none'}",
         f"digest: {integrity['digest']}",
     ]
     lines.extend(f"issue: {issue}" for issue in integrity["issues"])
-    lines.extend(f"problem: {problem}" for problem in validation["problems"])
+    lines.extend(f"problem: {problem}" for problem in problems)
     return {
         "summary": summary,
         "lines": lines,
         "facts": {
-            "records": inventory["records"],
+            "records": len(raw),
             "kind": kinds,
             "service": inventory["by_service"],
             "time_range": inventory["time_range"],
             "digest": integrity["digest"],
-            "valid": integrity["valid"] and validation["valid"],
+            "valid": integrity["valid"] and not problems,
         },
         "reason_codes": sorted(reason_codes),
     }
