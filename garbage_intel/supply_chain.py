@@ -3689,6 +3689,313 @@ def schema_fixtures(*, validate: bool = True) -> dict[str, Any]:
         import_spdx_rdf(fixtures["spdx_rdf"])
     return fixtures
 
+# ---------------------------------------------------------------------------
+# Correlação manifest/lockfile (dependências declaradas versus resolvidas)
+# ---------------------------------------------------------------------------
+
+MAX_DEPENDENCY_ENTRIES = 10_000
+
+MAX_CONSTRAINT_LENGTH = 512
+
+_DEPENDENCY_UNPINNED = frozenset({"", "*", "any", "latest", "x", "x.x", "x.x.x"})
+
+_DEPENDENCY_CLAUSE = re.compile(
+    r"^(===|==|!=|>=|<=|~=|>|<|=|\^|~)\s*([A-Za-z0-9][A-Za-z0-9._+-]*)$"
+)
+
+_DEPENDENCY_SPEC = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\[[^\]]*\])?\s*(.*)$")
+
+def _dependency_text(value: Any, label: str, *, limit: int = MAX_CONSTRAINT_LENGTH) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{label} must be a string")
+    text = value.strip()
+    if len(text) > limit:
+        raise ValidationError(f"{label} exceeds {limit} characters")
+    return text
+
+def _dependency_name(value: Any, label: str) -> str:
+    name = _dependency_text(value, label)
+    if not name:
+        raise ValidationError(f"{label} must not be empty")
+    return name
+
+def _manifest_entries(manifest: Any) -> tuple[dict[str, str], list[str], list[str]]:
+    """Normaliza o manifesto; a primeira declaração de cada nome vence."""
+    declared: dict[str, str] = {}
+    problems: list[str] = []
+    duplicates: set[str] = set()
+    if isinstance(manifest, Mapping):
+        if len(manifest) > MAX_DEPENDENCY_ENTRIES:
+            raise ValidationError(f"manifest exceeds {MAX_DEPENDENCY_ENTRIES} entries")
+        items: list[tuple[Any, Any]] = list(manifest.items())
+    elif isinstance(manifest, (list, tuple)):
+        if len(manifest) > MAX_DEPENDENCY_ENTRIES:
+            raise ValidationError(f"manifest exceeds {MAX_DEPENDENCY_ENTRIES} entries")
+        items = []
+        for index, spec in enumerate(manifest):
+            text = _dependency_text(spec, f"manifest[{index}]")
+            if not text:
+                raise ValidationError(f"manifest[{index}] must not be empty")
+            match = _DEPENDENCY_SPEC.match(text)
+            if not match:
+                raise ValidationError(
+                    f"manifest[{index}] must be a requirement string like 'name==version'"
+                )
+            items.append((match.group(1), match.group(2)))
+    else:
+        raise ValidationError(
+            "manifest must be a mapping of names to versions or a list of requirement strings"
+        )
+    for name, constraint in items:
+        clean_name = _dependency_name(name, "manifest name")
+        clean_constraint = _dependency_text(constraint, f"constraint for {clean_name}")
+        if clean_name in declared:
+            duplicates.add(clean_name)
+            continue
+        declared[clean_name] = clean_constraint
+    problems.extend(
+        f"duplicate manifest entry: {name} (first constraint kept)"
+        for name in sorted(duplicates)
+    )
+    return declared, problems, sorted(duplicates)
+
+def _lockfile_entries(lockfile: Any) -> dict[str, str]:
+    """Valida o lockfile como ``{nome: versão resolvida}``."""
+    if not isinstance(lockfile, Mapping):
+        raise ValidationError("lockfile must be a mapping of names to resolved versions")
+    if len(lockfile) > MAX_DEPENDENCY_ENTRIES:
+        raise ValidationError(f"lockfile exceeds {MAX_DEPENDENCY_ENTRIES} entries")
+    resolved: dict[str, str] = {}
+    for name, version in lockfile.items():
+        clean_name = _dependency_name(name, "lockfile name")
+        clean_version = _dependency_text(version, f"lockfile version for {clean_name}")
+        if not clean_version:
+            raise ValidationError(f"lockfile version for {clean_name} must not be empty")
+        resolved[clean_name] = clean_version
+    return resolved
+
+def _version_key(version: str) -> tuple[int, ...] | None:
+    """Componentes numéricos iniciais; sufixos (``-beta``) são ignorados."""
+    text = version.strip().lower()
+    if text.startswith("v"):
+        text = text[1:]
+    match = re.match(r"^[0-9]+(?:\.[0-9]+)*", text)
+    if not match:
+        return None
+    return tuple(int(part) for part in match.group(0).split("."))
+
+def _version_prefix(key: tuple[int, ...], width: int) -> tuple[int, ...]:
+    head = key[:width]
+    return head + (0,) * (width - len(head))
+
+def _compare_versions(left: tuple[int, ...], right: tuple[int, ...]) -> int:
+    width = max(len(left), len(right))
+    first, second = _version_prefix(left, width), _version_prefix(right, width)
+    return (first > second) - (first < second)
+
+def _caret_prefix(actual: tuple[int, ...], declared: tuple[int, ...]) -> bool:
+    for index, part in enumerate(declared):
+        if part:
+            width = index + 1
+            return _version_prefix(actual, width) == _version_prefix(declared, width)
+    width = len(declared)
+    return _version_prefix(actual, width) == _version_prefix(declared, width)
+
+def _constraint_state(constraint: str, version: str) -> str:
+    """``satisfied``, ``violated`` ou ``unknown`` (comparação conservadora)."""
+    text = constraint.strip()
+    if text.lower() in _DEPENDENCY_UNPINNED:
+        return "satisfied"
+    actual = _version_key(version)
+    if actual is None:
+        return "unknown"
+    for clause in text.split(","):
+        clause = clause.strip()
+        if not clause:
+            continue
+        match = _DEPENDENCY_CLAUSE.match(clause)
+        if not match:
+            return "unknown"
+        operator, declared_text = match.group(1), match.group(2)
+        declared = _version_key(declared_text)
+        if declared is None:
+            return "unknown"
+        comparison = _compare_versions(actual, declared)
+        if operator in ("==", "===", "="):
+            satisfied = comparison == 0
+        elif operator == "!=":
+            satisfied = comparison != 0
+        elif operator == ">=":
+            satisfied = comparison >= 0
+        elif operator == "<=":
+            satisfied = comparison <= 0
+        elif operator == ">":
+            satisfied = comparison > 0
+        elif operator == "<":
+            satisfied = comparison < 0
+        elif operator == "~=":
+            width = max(1, len(declared) - 1)
+            satisfied = comparison >= 0 and _version_prefix(actual, width) == _version_prefix(declared, width)
+        elif operator == "^":
+            satisfied = comparison >= 0 and _caret_prefix(actual, declared)
+        else:  # "~": mesma major.minor declarada
+            width = min(len(declared), 2)
+            satisfied = comparison >= 0 and _version_prefix(actual, width) == _version_prefix(declared, width)
+        if not satisfied:
+            return "violated"
+    return "satisfied"
+
+def correlate_dependencies(manifest: Any, lockfile: Any) -> dict[str, Any]:
+    """Correlaciona dependências declaradas com as versões do lockfile.
+
+    Capacidade: Dependências. ``manifest`` é ``{nome: restrição}`` ou uma lista
+    de requisitos (``"nome==1.2"``, ``"nome>=1,<2"``, ``"nome"``); ``lockfile`` é
+    ``{nome: versão resolvida}``. Nada é instalado, baixado ou resolvido na
+    rede: a comparação é textual/numérica local e conservadora.
+
+    Devolve ``declared``, ``resolved``, ``matched``, ``missing_from_lock``,
+    ``extra_in_lock``, ``version_mismatches``, ``unverifiable``,
+    ``duplicate_declarations``, ``counts`` e ``problems``. Restrições sem
+    operador (``*``, vazia) são consideradas não fixadas: casam, mas geram
+    problema. Entradas duplicadas no manifesto mantêm a primeira.
+    """
+    declared, problems, duplicates = _manifest_entries(manifest)
+    resolved = _lockfile_entries(lockfile)
+    matched: list[dict[str, str]] = []
+    missing: list[str] = []
+    mismatches: list[dict[str, str]] = []
+    unverifiable: list[dict[str, str]] = []
+    unpinned: list[str] = []
+    for name in sorted(declared):
+        constraint = declared[name]
+        if constraint.lower() in _DEPENDENCY_UNPINNED:
+            unpinned.append(name)
+            problems.append(f"unpinned constraint: {name} ({constraint or '*'})")
+        if name not in resolved:
+            missing.append(name)
+            continue
+        version = resolved[name]
+        entry = {"name": name, "constraint": constraint, "version": version}
+        state = _constraint_state(constraint, version)
+        if state == "satisfied":
+            matched.append(entry)
+        elif state == "violated":
+            mismatches.append(entry)
+        else:
+            unverifiable.append(entry)
+            problems.append(f"constraint cannot be compared: {name} ({constraint}) against {version}")
+    extra = sorted(name for name in resolved if name not in declared)
+    if missing:
+        problems.append(f"{len(missing)} declared dependency(ies) missing from lockfile")
+    if extra:
+        problems.append(f"{len(extra)} lockfile entries not declared in manifest")
+    if mismatches:
+        problems.append(f"{len(mismatches)} version mismatch(es) between manifest and lockfile")
+    return {
+        "declared": {name: declared[name] for name in sorted(declared)},
+        "resolved": {name: resolved[name] for name in sorted(resolved)},
+        "matched": matched,
+        "missing_from_lock": missing,
+        "extra_in_lock": extra,
+        "version_mismatches": mismatches,
+        "unverifiable": unverifiable,
+        "duplicate_declarations": duplicates,
+        "counts": {
+            "declared": len(declared),
+            "resolved": len(resolved),
+            "matched": len(matched),
+            "missing_from_lock": len(missing),
+            "extra_in_lock": len(extra),
+            "version_mismatches": len(mismatches),
+            "unverifiable": len(unverifiable),
+        },
+        "problems": problems,
+    }
+
+def explain_dependencies(manifest: Any, lockfile: Any) -> dict[str, Any]:
+    """Explica a correlação manifest/lockfile em linhas determinísticas.
+
+    Capacidade: Dependências. Constrói sobre :func:`correlate_dependencies` e
+    devolve ``summary``, ``lines``, ``facts`` e ``reason_codes`` (ordenados):
+    nomes duplicados, restrições não fixadas, divergências de versão, ausentes
+    e sobrando no lockfile. Nenhuma consulta é feita à rede ou ao registro.
+    """
+    correlation = correlate_dependencies(manifest, lockfile)
+    counts = correlation["counts"]
+    declared = correlation["declared"]
+    unpinned = sorted(name for name in declared if declared[name].lower() in _DEPENDENCY_UNPINNED)
+    duplicates = list(correlation["duplicate_declarations"])
+    reason_codes: set[str] = set()
+    if not counts["declared"]:
+        reason_codes.add("manifest_empty")
+    if not counts["resolved"]:
+        reason_codes.add("lockfile_empty")
+    if counts["missing_from_lock"]:
+        reason_codes.add("missing_from_lock")
+    if counts["extra_in_lock"]:
+        reason_codes.add("extra_in_lock")
+    if counts["version_mismatches"]:
+        reason_codes.add("version_mismatch")
+    if counts["unverifiable"]:
+        reason_codes.add("unverifiable_constraint")
+    if unpinned:
+        reason_codes.add("unpinned_constraints")
+    if duplicates:
+        reason_codes.add("duplicate_manifest_entries")
+    if counts["declared"] and not (
+        counts["missing_from_lock"] or counts["version_mismatches"] or counts["unverifiable"]
+    ):
+        reason_codes.add("all_declared_resolved")
+
+    lines = [
+        f"declared: {counts['declared']}",
+        f"resolved: {counts['resolved']}",
+        f"matched: {counts['matched']}",
+    ]
+    lines.extend(
+        f"missing from lock: {name} ({declared[name]})"
+        for name in correlation["missing_from_lock"]
+    )
+    lines.extend(
+        f"extra in lock: {name}=={correlation['resolved'][name]}"
+        for name in correlation["extra_in_lock"]
+    )
+    lines.extend(
+        f"version mismatch: {item['name']} declared {item['constraint']} resolved {item['version']}"
+        for item in correlation["version_mismatches"]
+    )
+    lines.extend(
+        f"unverifiable: {item['name']} declared {item['constraint']} resolved {item['version']}"
+        for item in correlation["unverifiable"]
+    )
+    lines.extend(f"unpinned: {name} ({declared[name] or '*'})" for name in unpinned)
+    lines.extend(f"duplicate manifest entry: {name}" for name in duplicates)
+    summary = (
+        f"{counts['declared']} declared, {counts['resolved']} resolved: "
+        f"{counts['matched']} matched, {counts['missing_from_lock']} missing from lock, "
+        f"{counts['extra_in_lock']} extra in lock, "
+        f"{counts['version_mismatches']} version mismatch."
+    )
+    if counts["unverifiable"]:
+        summary += f" {counts['unverifiable']} unverifiable."
+    return {
+        "summary": summary,
+        "lines": lines,
+        "facts": {
+            "declared": counts["declared"],
+            "resolved": counts["resolved"],
+            "matched": counts["matched"],
+            "missing_from_lock": counts["missing_from_lock"],
+            "extra_in_lock": counts["extra_in_lock"],
+            "version_mismatches": counts["version_mismatches"],
+            "unverifiable": counts["unverifiable"],
+            "unpinned": len(unpinned),
+            "duplicates": len(duplicates),
+            "all_declared_resolved": "all_declared_resolved" in reason_codes,
+        },
+        "reason_codes": sorted(reason_codes),
+    }
+
 __all__ = ["SbomDependencyNode", "DependencyNode",
     'as_sbom_document',
     'component_identity',
@@ -3787,4 +4094,8 @@ __all__ = ["SbomDependencyNode", "DependencyNode",
     'SbomTextDiff',
     'sbom_diff_text',
     'schema_fixtures',
+    'correlate_dependencies',
+    'explain_dependencies',
+    'MAX_DEPENDENCY_ENTRIES',
+    'MAX_CONSTRAINT_LENGTH',
 ]
