@@ -1270,6 +1270,119 @@ def dns_unanswered(
     return unanswered
 
 
+def correlate_dns(packets: Any) -> dict:
+    """Pair DNS queries with answers, keyed by transaction id + question.
+
+    ``packets`` is the same ``(timestamp, linktype, ip_packet)`` iterable used
+    by :func:`dns_messages`, whose parsed messages are correlated here. A
+    query and a response match when they share the transaction id and the same
+    question name (case-insensitive) and type. Repeated messages with the same
+    key are deduplicated, keeping the first observation. Truncated messages
+    (``TC=1``) and messages without a parsable question are skipped, never
+    raised on, and counted in ``counts``/``problems``.
+
+    Returns ``matched`` pairs (with both timestamps, the response rcode and
+    answer count), ``unanswered`` queries, orphan responses, their sorted
+    keys and counts. Nothing is resolved or transmitted.
+    """
+    messages = dns_messages(packets)
+    queries: dict[str, dict] = {}
+    responses: dict[str, dict] = {}
+    skipped = {"truncated": 0, "malformed": 0, "duplicate": 0}
+
+    for message in messages:
+        try:
+            if message["flags"]["tc"]:
+                skipped["truncated"] += 1
+                continue
+            questions = message["questions"]
+            if not isinstance(questions, list) or not questions:
+                skipped["malformed"] += 1
+                continue
+            is_query = bool(message["query"])
+            entries: list[tuple[str, dict]] = []
+            for question in questions:
+                name = str(question["name"]).lower()
+                qtype = int(question["type"])
+                key = f"{int(message['id'])}:{name}/{qtype}"
+                entries.append(
+                    (
+                        key,
+                        {
+                            "key": key,
+                            "id": int(message["id"]),
+                            "name": name,
+                            "type": qtype,
+                            "type_name": question.get("type_name")
+                            or _DNS_TYPE_NAMES.get(qtype, f"TYPE{qtype}"),
+                            "timestamp": message["timestamp"],
+                            "transport": message["transport"],
+                            "source": message["source"],
+                            "destination": message["destination"],
+                            "rcode": message["rcode"],
+                            "answer_count": len(message["answers"]),
+                        },
+                    )
+                )
+        except (KeyError, TypeError, ValueError, AttributeError):
+            skipped["malformed"] += 1
+            continue
+        target = queries if is_query else responses
+        for key, entry in entries:
+            if key in target:
+                skipped["duplicate"] += 1
+            else:
+                target[key] = entry
+
+    matched_keys = sorted(set(queries) & set(responses))
+    unanswered_keys = sorted(set(queries) - set(responses))
+    orphan_keys = sorted(set(responses) - set(queries))
+    matched = [
+        {
+            "key": key,
+            "id": queries[key]["id"],
+            "name": queries[key]["name"],
+            "type": queries[key]["type"],
+            "type_name": queries[key]["type_name"],
+            "query_timestamp": queries[key]["timestamp"],
+            "response_timestamp": responses[key]["timestamp"],
+            "response_rcode": responses[key]["rcode"],
+            "answer_count": responses[key]["answer_count"],
+        }
+        for key in matched_keys
+    ]
+    problems = []
+    for kind, label in (
+        ("truncated", "truncated"),
+        ("malformed", "malformed"),
+        ("duplicate", "duplicate"),
+    ):
+        if skipped[kind]:
+            problems.append(f"{skipped[kind]} {label} DNS message(s) skipped")
+    return {
+        "matched": matched,
+        "unanswered": [queries[key] for key in unanswered_keys],
+        "orphans": [responses[key] for key in orphan_keys],
+        "keys": {
+            "matched": matched_keys,
+            "unanswered": unanswered_keys,
+            "orphans": orphan_keys,
+        },
+        "counts": {
+            "messages": len(messages),
+            "queries": len(queries),
+            "responses": len(responses),
+            "matched": len(matched_keys),
+            "unanswered": len(unanswered_keys),
+            "orphans": len(orphan_keys),
+            "duplicates": skipped["duplicate"],
+            "truncated": skipped["truncated"],
+            "malformed": skipped["malformed"],
+        },
+        "problems": problems,
+    }
+
+
 # TLS (G-0514 - G-0517) ----------------------------------------------------
 
 
