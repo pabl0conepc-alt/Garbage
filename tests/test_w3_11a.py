@@ -10,6 +10,7 @@ from unittest import mock
 from garbage_intel.errors import ValidationError
 from garbage_intel.network_packets import (
     MAX_REASSEMBLED_BYTES,
+    correlate_dns,
     dns_messages,
     dns_response_ttls,
     dns_truncation,
@@ -574,6 +575,7 @@ class OfflineNetworkTests(unittest.TestCase):
             lambda: dns_truncation([]),
             lambda: dns_response_ttls([]),
             lambda: dns_unanswered([]),
+            lambda: correlate_dns([]),
             lambda: tls_hellos([]),
             lambda: tls_negotiation([]),
             lambda: tls_extensions([]),
@@ -582,6 +584,133 @@ class OfflineNetworkTests(unittest.TestCase):
         with mock.patch.object(socket, "socket", side_effect=AssertionError("network")):
             for call in calls:
                 call()
+
+
+class DnsCorrelationTests(unittest.TestCase):
+    """correlate_dns: pair queries and responses by id + question."""
+
+    def test_matches_query_and_response(self):
+        packets = [
+            packet(1.0, udp_datagram(53000, 53, dns_query(7, "example.test")), protocol=17),
+            packet(
+                1.1,
+                udp_datagram(53, 53000, dns_response(7, "example.test", ttl=120)),
+                protocol=17,
+                source=DST,
+                destination=SRC,
+            ),
+        ]
+        result = correlate_dns(packets)
+        self.assertEqual(
+            result["counts"],
+            {
+                "messages": 2,
+                "queries": 1,
+                "responses": 1,
+                "matched": 1,
+                "unanswered": 0,
+                "orphans": 0,
+                "duplicates": 0,
+                "truncated": 0,
+                "malformed": 0,
+            },
+        )
+        self.assertEqual(result["keys"], {"matched": ["7:example.test/1"], "unanswered": [], "orphans": []})
+        matched = result["matched"][0]
+        self.assertEqual((matched["query_timestamp"], matched["response_timestamp"]), (1.0, 1.1))
+        self.assertEqual((matched["response_rcode"], matched["answer_count"]), (0, 1))
+        self.assertEqual(result["problems"], [])
+
+    def test_unanswered_queries_and_orphan_responses(self):
+        packets = [
+            packet(1.0, udp_datagram(53000, 53, dns_query(8, "missing.test")), protocol=17),
+            packet(
+                2.0,
+                udp_datagram(53, 53000, dns_response(9, "late.test")),
+                protocol=17,
+                source=DST,
+                destination=SRC,
+            ),
+        ]
+        result = correlate_dns(packets)
+        self.assertEqual(result["keys"]["unanswered"], ["8:missing.test/1"])
+        self.assertEqual(result["keys"]["orphans"], ["9:late.test/1"])
+        self.assertEqual(result["counts"]["matched"], 0)
+        self.assertEqual(result["unanswered"][0]["destination"], "198.51.100.2")
+        self.assertEqual(result["orphans"][0]["source"], "198.51.100.2")
+
+    def test_question_name_and_type_must_match(self):
+        packets = [
+            packet(1.0, udp_datagram(53000, 53, dns_query(10, "example.test", 1)), protocol=17),
+            packet(
+                1.1,
+                udp_datagram(53, 53000, dns_response(10, "example.test", qtype=28)),
+                protocol=17,
+                source=DST,
+                destination=SRC,
+            ),
+        ]
+        result = correlate_dns(packets)
+        self.assertEqual(result["counts"]["matched"], 0)
+        self.assertEqual(result["keys"]["unanswered"], ["10:example.test/1"])
+        self.assertEqual(result["keys"]["orphans"], ["10:example.test/28"])
+
+    def test_stable_key_dedup_keeps_the_first_observation(self):
+        query = udp_datagram(53000, 53, dns_query(11, "example.test"))
+        response = udp_datagram(53, 53000, dns_response(11, "example.test"))
+        packets = [
+            packet(1.0, query, protocol=17),
+            packet(1.1, query, protocol=17),
+            packet(1.2, response, protocol=17, source=DST, destination=SRC),
+            packet(1.3, response, protocol=17, source=DST, destination=SRC),
+        ]
+        result = correlate_dns(packets)
+        self.assertEqual(result["counts"]["queries"], 1)
+        self.assertEqual(result["counts"]["responses"], 1)
+        self.assertEqual(result["counts"]["duplicates"], 2)
+        self.assertEqual(result["matched"][0]["query_timestamp"], 1.0)
+        self.assertEqual(result["matched"][0]["response_timestamp"], 1.2)
+
+    def test_truncated_messages_are_skipped(self):
+        packets = [
+            packet(1.0, udp_datagram(53000, 53, dns_query(12, "example.test")), protocol=17),
+            packet(
+                1.1,
+                udp_datagram(53, 53000, dns_response(12, "example.test", flags=0x8200)),
+                protocol=17,
+                source=DST,
+                destination=SRC,
+            ),
+        ]
+        result = correlate_dns(packets)
+        self.assertEqual(result["counts"]["truncated"], 1)
+        self.assertEqual(result["counts"]["matched"], 0)
+        self.assertEqual(result["counts"]["unanswered"], 1)
+        self.assertTrue(any("truncated" in problem for problem in result["problems"]))
+
+    def test_malformed_payloads_never_raise(self):
+        malformed = [
+            packet(1.0, udp_datagram(53000, 53, b"\x00" * 5), protocol=17),
+            packet(
+                1.1,
+                udp_datagram(
+                    53000, 53, struct.pack(">HHHHHH", 1, 0x0100, 999, 0, 0, 0)
+                ),
+                protocol=17,
+            ),
+            packet(1.2, udp_datagram(53000, 53, dns_query(13, "")), protocol=17),
+        ]
+        result = correlate_dns(malformed)
+        self.assertEqual(result["counts"]["queries"], 1)  # root name is valid DNS
+        self.assertEqual(result["counts"]["matched"], 0)
+        self.assertEqual(result, correlate_dns(malformed))
+
+    def test_empty_capture_is_empty(self):
+        result = correlate_dns([])
+        self.assertEqual(result["counts"]["messages"], 0)
+        self.assertEqual(
+            result["keys"], {"matched": [], "unanswered": [], "orphans": []}
+        )
 
 
 if __name__ == "__main__":
