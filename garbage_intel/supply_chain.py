@@ -3788,3 +3788,124 @@ __all__ = ["SbomDependencyNode", "DependencyNode",
     'sbom_diff_text',
     'schema_fixtures',
 ]
+
+
+# ---------------------------------------------------------------------------
+# Correlação entre declarações de licença e textos fornecidos
+# ---------------------------------------------------------------------------
+
+MAX_LICENSE_DECLARATIONS = 10_000
+MAX_LICENSE_TEXT_BYTES = 131_072
+
+
+def _license_declarations(value: Any) -> dict[str, str]:
+    if isinstance(value, Mapping):
+        items = list(value.items())
+    elif isinstance(value, (list, tuple)):
+        items = []
+        for index, item in enumerate(value):
+            if isinstance(item, Mapping):
+                items.append((item.get("component"), item.get("license")))
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                items.append((item[0], item[1]))
+            else:
+                raise ValidationError(
+                    f"declarations[{index}] must be {{component, license}} or a pair"
+                )
+    else:
+        raise ValidationError("declarations must be a mapping or a list")
+    if len(items) > MAX_LICENSE_DECLARATIONS:
+        raise ValidationError(f"declarations exceed {MAX_LICENSE_DECLARATIONS} entries")
+    result: dict[str, str] = {}
+    for component, license_id in items:
+        if not isinstance(component, str) or not component.strip():
+            raise ValidationError("each declaration component must be non-empty text")
+        if not isinstance(license_id, str) or not license_id.strip():
+            raise ValidationError("each declared license must be non-empty text")
+        result[component.strip()] = license_id.strip()
+    return result
+
+
+def _license_texts(value: Any) -> dict[str, str]:
+    if isinstance(value, Mapping):
+        items = list(value.items())
+    elif isinstance(value, (list, tuple)):
+        items = []
+        for index, item in enumerate(value):
+            if isinstance(item, Mapping):
+                items.append((item.get("license"), item.get("text")))
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                items.append((item[0], item[1]))
+            else:
+                raise ValidationError(f"texts[{index}] must be {{license, text}} or a pair")
+    else:
+        raise ValidationError("texts must be a mapping or a list")
+    result: dict[str, str] = {}
+    for license_id, text in items:
+        if not isinstance(license_id, str) or not license_id.strip():
+            raise ValidationError("each text license id must be non-empty text")
+        if not isinstance(text, str):
+            raise ValidationError(f"text for {license_id.strip()} must be text")
+        if len(text.encode("utf-8")) > MAX_LICENSE_TEXT_BYTES:
+            raise ValidationError(
+                f"text for {license_id.strip()} exceeds {MAX_LICENSE_TEXT_BYTES} bytes"
+            )
+        result[license_id.strip()] = text
+    return result
+
+
+def correlate_license_declarations(declarations: Any, texts: Any) -> dict[str, Any]:
+    """Correlaciona licenças declaradas por componente com textos fornecidos.
+
+    ``declarations`` é ``{componente: licença}`` (ou lista de
+    ``{component, license}``); ``texts`` é ``{licença: texto}`` (ou lista de
+    ``{license, text}``). Para cada componente, o texto da licença declarada é
+    varrido atrás dos IDs conhecidos em :data:`KNOWN_LICENSE_IDS`:
+
+    - ``match``: o ID declarado aparece no texto;
+    - ``mismatch``: o texto existe mas só mostra outras licenças;
+    - ``missing_text``: nenhum texto foi fornecido para o ID declarado.
+
+    Nada é baixado ou executado; os textos são dados do analista. Devolve
+    ``items``, ``counts``, ``problems`` e ``summary``, tudo determinístico.
+    """
+    declared = _license_declarations(declarations)
+    provided = _license_texts(texts)
+    items: list[dict[str, Any]] = []
+    problems: list[str] = []
+    counts = {"match": 0, "mismatch": 0, "missing_text": 0}
+    for component in sorted(declared):
+        license_id = declared[component]
+        text = provided.get(license_id)
+        if text is None:
+            status = "missing_text"
+            recognized: list[str] = []
+            problems.append(f"{component}: no text for {license_id}")
+        else:
+            recognized = sorted(
+                {
+                    known
+                    for known in KNOWN_LICENSE_IDS
+                    if re.search(r"\b" + re.escape(known) + r"\b", text, re.I)
+                }
+            )
+            status = "match" if license_id in recognized else "mismatch"
+            if status == "mismatch":
+                problems.append(
+                    f"{component}: declared {license_id} but text shows "
+                    f"{', '.join(recognized) or 'no known license'}"
+                )
+        counts[status] += 1
+        items.append(
+            {
+                "component": component,
+                "declared": license_id,
+                "status": status,
+                "recognized": recognized,
+            }
+        )
+    summary = (
+        f"{len(items)} declaration(s): {counts['match']} match, "
+        f"{counts['mismatch']} mismatch, {counts['missing_text']} missing text."
+    )
+    return {"items": items, "counts": counts, "problems": problems, "summary": summary}
