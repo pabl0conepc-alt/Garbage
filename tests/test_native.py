@@ -13,9 +13,9 @@ from garbage_intel.modules.lookalikes import find_domain_lookalikes
 from garbage_intel.modules.pcap_triage import scan_capture
 
 try:
-    from pcap_fixtures import classic_pcap, pcapng
+    from pcap_fixtures import classic_pcap, fragmented_pcap, pcapng
 except ModuleNotFoundError:  # ``python -m unittest tests.test_native``
-    from tests.pcap_fixtures import classic_pcap, pcapng
+    from tests.pcap_fixtures import classic_pcap, fragmented_pcap, pcapng
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = Path(os.environ.get("GARBAGE_NATIVE_DIR", ROOT / "native" / "build"))
@@ -245,7 +245,11 @@ class NativeEngineTests(unittest.TestCase):
             self.assertEqual(native.domain_skeleton(left), fallback_skeleton)
 
     def test_pcap_native_and_fallback_match(self):
-        for name, data in (("pcap", classic_pcap()), ("pcapng", pcapng())):
+        for name, data in (
+            ("pcap", classic_pcap()),
+            ("pcapng", pcapng()),
+            ("fragments", fragmented_pcap()),
+        ):
             native_result = scan_capture(data)
             original = native._C_PCAP
             native._C_PCAP = False
@@ -261,6 +265,7 @@ class NativeEngineTests(unittest.TestCase):
                 "packet_count",
                 "captured_bytes",
                 "protocols",
+                "fragments",
                 "first_timestamp",
                 "last_timestamp",
                 "truncated",

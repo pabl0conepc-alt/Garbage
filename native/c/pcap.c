@@ -400,6 +400,7 @@ static void parse_transport(pcap_context *context, uint32_t family,
 static void parse_ipv4(pcap_context *context, const unsigned char *data,
                        size_t length) {
     size_t header_length;
+    uint16_t flags_fragment;
     size_t total_length;
     if (length < 20u || (data[0] >> 4) != 4u) {
         return;
@@ -420,6 +421,16 @@ static void parse_ipv4(pcap_context *context, const unsigned char *data,
     }
     length = total_length;
     context->summary->ipv4_count++;
+    flags_fragment = (uint16_t)(((size_t)data[6] << 8) | data[7]);
+    if ((flags_fragment & 0x1fffu) != 0u) {
+        /* A non-first fragment has no transport header: reading ports from
+         * its payload would invent conversations that never existed. */
+        context->summary->fragment_later_count++;
+        return;
+    }
+    if ((flags_fragment & 0x2000u) != 0u) {
+        context->summary->fragment_first_count++;
+    }
     parse_transport(context, 4u, data + 12, data + 16, data[9],
                     data + header_length, length - header_length, length);
 }
@@ -430,6 +441,8 @@ static void parse_ipv6(pcap_context *context, const unsigned char *data,
     size_t payload_length;
     size_t offset = 40u;
     unsigned guard = 0;
+    int later_fragment = 0;
+    int more_fragments = 0;
     if (length < 40u || (data[0] >> 4) != 6u) {
         return;
     }
@@ -447,6 +460,13 @@ static void parse_ipv6(pcap_context *context, const unsigned char *data,
             return;
         }
         if (next_header == 44u) {
+            uint16_t fragment = (uint16_t)(((size_t)data[offset + 2u] << 8) |
+                                           data[offset + 3u]);
+            if ((fragment & 0xfff8u) != 0u) {
+                later_fragment = 1;
+            } else if ((fragment & 0x0001u) != 0u) {
+                more_fragments = 1;
+            }
             extension_length = 8u;
         } else {
             extension_length = ((size_t)data[offset + 1u] + 1u) * 8u;
@@ -456,6 +476,13 @@ static void parse_ipv6(pcap_context *context, const unsigned char *data,
         if (offset > length) {
             return;
         }
+    }
+    if (later_fragment) {
+        context->summary->fragment_later_count++;
+        return;
+    }
+    if (more_fragments) {
+        context->summary->fragment_first_count++;
     }
     parse_transport(context, 6u, data + 8, data + 24, next_header,
                     data + offset, length - offset, length);

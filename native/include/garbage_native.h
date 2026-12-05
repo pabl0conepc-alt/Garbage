@@ -14,7 +14,10 @@
 extern "C" {
 #endif
 
-#define GI_NATIVE_ABI_VERSION 1u
+/* Version 2 appended the fragment tallies to ``gi_pcap_summary``: a build
+ * that still reports 1 predates them, so the loader rejects it rather than
+ * showing every capture as unfragmented. */
+#define GI_NATIVE_ABI_VERSION 2u
 
 #define GI_PCAP_NAME_MAX 192u
 #define GI_PCAP_MAX_NAMES 192u
@@ -79,6 +82,14 @@ typedef struct {
     uint64_t first_timestamp_us;
     uint64_t last_timestamp_us;
     char detail[128];
+    /* Fragment tallies close the struct. They are part of ABI 2, not an
+     * offset-compatible extension: a build that reports ABI 1 is rejected by
+     * the loader, so nothing is expected to read this layout through the old
+     * definition. Only the first fragment of a datagram carries a transport
+     * header, so ``fragment_later_count`` explains packets that report no
+     * ports. */
+    uint32_t fragment_first_count;
+    uint32_t fragment_later_count;
 } gi_pcap_summary;
 
 /* One directional conversation. ``bytes`` sums the IP datagram lengths, so a

@@ -236,7 +236,9 @@ PCAP/PCAPNG analyses return `structure.capture` with `format`, `link_type`,
 `packet_count`, `captured_bytes`, IPv4/IPv6/TCP/UDP/ICMP counts, first/last
 timestamps, a bounded `names` list for DNS questions, TLS SNI and HTTP Host and
 a bounded `flows` list of directional conversations (source/destination, ports,
-protocol, packets and summed IP bytes, heaviest first). `engine` and
+protocol, packets and summed IP bytes, heaviest first). `fragments` counts the
+first and later IP fragments; a later fragment carries no transport header, so
+it is counted but neither named nor given a conversation. `engine` and
 `flows_engine` are `c-native` or `python-fallback`, and `flows_truncated` marks
 a capture with more than 256 conversations. Capture framing is validated by
 `pcap_offline`; packets are never replayed or transmitted.

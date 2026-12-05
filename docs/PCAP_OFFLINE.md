@@ -52,7 +52,10 @@ removidos. Timestamps vêm do cabeçalho do registro (PCAP) ou de
 
 LinkTypes suportados: `0` NULL, `1` Ethernet (com VLANs), `101` RAW, `108`
 LOOP, `113` LINUX_SLL e `276` LINUX_SLL2. Quadros que não são IP e fragmentos
-IP não iniciais são descartados — não há réplica de fragmentos.
+IP não iniciais são descartados — não há réplica de fragmentos. O triage de
+captura pede-os com `iter_packets(..., include_fragments=True)` para os contar
+em `fragments` (`first`/`later`): só o primeiro fragmento tem cabeçalho de
+transporte, por isso os restantes não geram nomes nem conversas.
 
 `iter_frames(data)` devolve `(timestamp_em_segundos, linktype, quadro)` para
 **todo** quadro capturado, IP ou não, e `ip_packet(quadro, linktype)` extrai o

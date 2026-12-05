@@ -71,6 +71,12 @@ class AsyncRunTests(Base):
         self.assertEqual(run["progress"]["pending"], 0)
         self.assertIn("late answer", [item["value"] for item in run["results"]])
         self.assertEqual(run["result_count"], len(run["results"]))
+        # The terminal status is committed before the worker clears its
+        # heartbeat, so the job can still touch the database after the poll
+        # above returns. Let the whole job return before tearDown deletes the
+        # temporary directory, otherwise the late write recreates a file inside
+        # it ("Directory not empty" on macOS, "WinError 32" on Windows).
+        intel._settle_background()
 
     def test_synchronous_run_is_unchanged(self):
         run = run_query(self.database, value="example.org", connector_ids=["local-structure"])

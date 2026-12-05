@@ -42,8 +42,13 @@ check is deliberately conservative: an unrecognised header is still handed to
 
 ## ABI verification
 
-Every engine exports a version function returning the integer
-`NATIVE_ABI_VERSION` (currently `1`):
+Every engine exports a version function returning the integer its loader
+expects: `NATIVE_ABI_VERSION` (currently `2`) for the C file-intelligence
+engine, and `GRAPH_ABI_VERSION` / `RUST_ABI_VERSION` (both `1`) for the C++ and
+Rust engines. The C ABI moved to `2` when `gi_pcap_summary` gained the fragment
+tallies: a build from before that change would report `fragments` as zero, so
+the loader rejects it and the Python reference takes over. The C++ and Rust
+layouts did not change, which is why their versions stay at `1`.
 
 | Engine | ABI symbol | Required symbols |
 | --- | --- | --- |
@@ -60,6 +65,12 @@ only the feature is disabled and the base engine keeps working:
 | `c_similarity_digests` | `gi_tlsh`, `gi_ssdeep`, `gi_tlsh_distance`, `gi_ssdeep_compare` |
 | `rust_signature_scan` | `gi_signature_scan` |
 | `rust_typosquat` | `gi_typosquat` |
+
+Optional symbols are bound from the base library object that already passed
+its version check, so an ABI mismatch disables them as well (they are
+reported as `base-unavailable`) and they can never bind a build the loader
+rejected: a stale C library cannot keep serving TLSH/ssdeep, and a stale C++
+library cannot keep serving graph analytics.
 
 The loader sets `argtypes`/`restype` for every symbol it uses. A missing ABI
 symbol, an uncallable ABI symbol, a version mismatch or a missing required

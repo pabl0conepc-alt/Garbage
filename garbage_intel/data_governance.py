@@ -2316,7 +2316,10 @@ def find_temp_files(
         older_than_seconds, "older_than_seconds", minimum=0, maximum=MAX_TTL_SECONDS
     )
     wanted = tuple(_text__w3_21b(suffix, "suffix", limit=40).lower() for suffix in suffixes)
-    cutoff = _now().timestamp() - older_than_seconds
+    # ``older_than_seconds=0`` means "any age", not "older than this instant":
+    # Windows resolves ``time.time()`` coarser than the file mtime, so a file
+    # written a moment ago can look newer than the current tick.
+    cutoff = _now().timestamp() - older_than_seconds if older_than_seconds else None
     found: list[Path] = []
     for path in sorted(root.rglob("*")):
         if len(found) >= limit:
@@ -2326,7 +2329,7 @@ def find_temp_files(
                 continue
             if wanted and path.suffix.lower() not in wanted:
                 continue
-            if path.stat().st_mtime > cutoff:
+            if cutoff is not None and path.stat().st_mtime > cutoff:
                 continue
         except OSError:
             continue

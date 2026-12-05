@@ -278,6 +278,22 @@ def _resize_background_pool(workers: int) -> None:
                 pass  # non-CPython executors keep their default size
 
 
+def _settle_background(timeout: float = 10.0) -> None:
+    """Block until every job already queued in the background pool returns.
+
+    A single probe submitted to an idle pool is not a barrier: it runs in a
+    second worker while the real job is still going. One probe per worker is,
+    because none of them can start before the queue ahead of it is consumed.
+    Callers that delete the database a run writes to need this.
+    """
+    with _BACKGROUND_LOCK:
+        executor = _BACKGROUND
+        workers = max(1, int(getattr(executor, "_max_workers", 1) or 1))
+    probes = [executor.submit(lambda: None) for _ in range(workers)]
+    for probe in probes:
+        probe.result(timeout=timeout)
+
+
 _REGISTRY: dict[str, Connector] = {}
 _REGISTRY_LOCK = threading.Lock()
 RATE_LIMITER = RateLimiter()

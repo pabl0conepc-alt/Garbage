@@ -24,9 +24,9 @@ from garbage_intel.store import create_investigation
 from garbage_intel.workspace import set_module_state
 
 try:
-    from pcap_fixtures import classic_pcap
+    from pcap_fixtures import classic_pcap, fragmented_pcap
 except ModuleNotFoundError:  # ``python -m unittest tests.test_file_intel``
-    from tests.pcap_fixtures import classic_pcap
+    from tests.pcap_fixtures import classic_pcap, fragmented_pcap
 
 
 def zip_bytes(entries: dict[str, bytes]) -> bytes:
@@ -209,6 +209,25 @@ class FileIntelligenceTests(unittest.TestCase):
         self.assertIn(("192.0.2.10", 50001, "203.0.113.55", 443, "tcp", 1), conversations)
         self.assertFalse(capture["flows_truncated"])
         self.assertIn(capture["flows_engine"], {"c-native", "python-fallback"})
+
+    def test_fragments_are_counted_but_do_not_invent_conversations(self):
+        analysis = analyze_bytes(fragmented_pcap(), "fragments.pcap")
+        capture = analysis["structure"]["capture"]
+        self.assertEqual(capture["fragments"], {"first": 2, "later": 2})
+        # Only the first fragment of each datagram carries a transport header.
+        self.assertEqual(capture["protocols"]["ipv4"], 2)
+        self.assertEqual(capture["protocols"]["ipv6"], 2)
+        self.assertEqual(capture["protocols"]["udp"], 2)
+        self.assertEqual(
+            {
+                (item["source"], item["source_port"], item["protocol"], item["packets"])
+                for item in capture["flows"]
+            },
+            {
+                ("192.0.2.10", 53000, "udp", 1),
+                ("2001:db8::1", 53001, "udp", 1),
+            },
+        )
 
     def test_strings_and_indicators_are_syntactic_only(self):
         data = b"Contact analyst@example.org or visit https://example.org/x at 203.0.113.9"
