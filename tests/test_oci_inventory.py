@@ -8,10 +8,14 @@ from unittest.mock import patch
 
 from garbage_intel.oci_inventory import (
     OCI_MANIFEST_MEDIA_TYPES,
+    classify_manifest,
     compare_digests,
     explain_manifest,
+    export_manifest,
+    index_manifest,
     layer_report,
     sha256_digest,
+    track_manifest,
     validate_manifest,
 )
 from garbage_intel.errors import ValidationError
@@ -347,6 +351,234 @@ class ExplainManifestTests(unittest.TestCase):
         bad["schemaVersion"] = 1
         with self.assertRaises(ValidationError):
             explain_manifest(bad)
+
+
+class ClassifyManifestTests(unittest.TestCase):
+    def test_classifies_manifest_config_and_layers(self):
+        result = classify_manifest(make_manifest())
+        self.assertEqual(result["manifest"]["class"], "oci-image-manifest")
+        self.assertEqual(result["manifest"]["media_type"], MANIFEST_MEDIA_TYPE)
+        self.assertEqual(result["config"]["class"], "config")
+        self.assertEqual(
+            [layer["class"] for layer in result["layers"]], ["plain", "gzip"]
+        )
+        self.assertEqual(
+            result["classes"],
+            {"config": 1, "gzip": 1, "plain": 1, "unknown": 0},
+        )
+        self.assertEqual(
+            result["counts"],
+            {"entries": 3, "layers": 2, "known": 3, "unknown": 0},
+        )
+
+    def test_docker_media_types_are_known(self):
+        manifest = make_manifest(
+            media_type="application/vnd.docker.distribution.manifest.v2+json"
+        )
+        manifest["config"]["mediaType"] = (
+            "application/vnd.docker.container.image.v1+json"
+        )
+        manifest["layers"][0]["mediaType"] = (
+            "application/vnd.docker.image.rootfs.diff.tar"
+        )
+        manifest["layers"][1]["mediaType"] = (
+            "application/vnd.docker.image.rootfs.diff.tar.gzip"
+        )
+        result = classify_manifest(manifest)
+        self.assertEqual(result["manifest"]["class"], "docker-image-manifest")
+        self.assertEqual(result["config"]["class"], "config")
+        self.assertEqual(
+            [layer["class"] for layer in result["layers"]], ["plain", "gzip"]
+        )
+
+    def test_unknown_media_types_are_counted(self):
+        manifest = make_manifest()
+        manifest["layers"][0]["mediaType"] = (
+            "application/vnd.oci.image.layer.v1.tar+zstd"
+        )
+        del manifest["layers"][1]["mediaType"]
+        manifest["config"]["mediaType"] = "application/octet-stream"
+        result = classify_manifest(manifest)
+        self.assertEqual(
+            [layer["class"] for layer in result["layers"]],
+            ["unknown", "unknown"],
+        )
+        self.assertEqual(result["config"]["class"], "unknown")
+        self.assertEqual(result["classes"]["unknown"], 3)
+        self.assertEqual(result["counts"]["known"], 0)
+
+    def test_deterministic_and_validates(self):
+        self.assertEqual(
+            classify_manifest(make_manifest()), classify_manifest(make_manifest())
+        )
+        bad = make_manifest()
+        bad["schemaVersion"] = 1
+        with self.assertRaises(ValidationError):
+            classify_manifest(bad)
+
+
+class IndexManifestTests(unittest.TestCase):
+    def test_indexes_config_and_layers_by_digest(self):
+        result = index_manifest(make_manifest())
+        config = result["config"]
+        self.assertEqual(
+            (config["position"], config["digest"]),
+            (0, sha256_digest(CONFIG)),
+        )
+        self.assertEqual([layer["position"] for layer in result["layers"]], [0, 1])
+        self.assertEqual(
+            result["digests"],
+            sorted(
+                [sha256_digest(CONFIG), sha256_digest(LAYER_PLAIN), sha256_digest(LAYER_GZIP)]
+            ),
+        )
+        self.assertEqual(list(result["by_digest"]), sorted(result["by_digest"]))
+        entry = result["by_digest"][sha256_digest(LAYER_GZIP)][0]
+        self.assertEqual((entry["role"], entry["position"]), ("layer", 1))
+        self.assertEqual(entry["media_type"], GZIP_MEDIA_TYPE)
+        self.assertEqual(entry["size"], len(LAYER_GZIP))
+        self.assertEqual(result["duplicates"], [])
+        self.assertEqual(
+            result["counts"],
+            {"config": 1, "layers": 2, "entries": 3, "unique_digests": 3},
+        )
+
+    def test_duplicate_digests_keep_every_position(self):
+        manifest = make_manifest()
+        manifest["layers"].append(copy.deepcopy(manifest["layers"][0]))
+        result = index_manifest(manifest)
+        digest = sha256_digest(LAYER_PLAIN)
+        self.assertEqual(result["duplicates"], [digest])
+        self.assertEqual(
+            [entry["position"] for entry in result["by_digest"][digest]], [0, 2]
+        )
+        self.assertEqual(result["counts"]["unique_digests"], 3)
+
+    def test_deterministic_and_validates(self):
+        self.assertEqual(index_manifest(make_manifest()), index_manifest(make_manifest()))
+        with self.assertRaises(ValidationError):
+            index_manifest({"schemaVersion": 2})
+
+
+class TrackManifestTests(unittest.TestCase):
+    def test_identical_manifests_do_not_change(self):
+        result = track_manifest(make_manifest(), make_manifest())
+        self.assertFalse(result["changed"])
+        self.assertEqual(
+            result["layers"],
+            {"added": [], "removed": [], "reordered": [], "media_type_changed": []},
+        )
+        self.assertFalse(result["config"]["changed"])
+        self.assertFalse(result["media_type"]["changed"])
+        self.assertEqual(result["problems"], [])
+
+    def test_added_reordered_and_config_change(self):
+        previous = make_manifest()
+        current = make_manifest()
+        current["layers"].reverse()
+        extra = {
+            "mediaType": PLAIN_MEDIA_TYPE,
+            "digest": sha256_digest(b"new layer"),
+            "size": 9,
+        }
+        current["layers"].append(extra)
+        current["config"]["digest"] = sha256_digest(b"other config")
+        result = track_manifest(previous, current)
+        self.assertTrue(result["changed"])
+        self.assertTrue(result["config"]["changed"])
+        self.assertEqual(result["layers"]["added"], [sha256_digest(b"new layer")])
+        self.assertEqual(result["layers"]["removed"], [])
+        self.assertEqual(
+            sorted(item["digest"] for item in result["layers"]["reordered"]),
+            sorted([sha256_digest(LAYER_PLAIN), sha256_digest(LAYER_GZIP)]),
+        )
+        positions = {
+            item["digest"]: (item["previous_position"], item["current_position"])
+            for item in result["layers"]["reordered"]
+        }
+        self.assertEqual(
+            positions[sha256_digest(LAYER_PLAIN)], (0, 1)
+        )
+        self.assertEqual(result["counts"]["reordered"], 2)
+        self.assertTrue(any("config" in problem for problem in result["problems"]))
+
+    def test_removed_layer_and_manifest_media_type_change(self):
+        previous = make_manifest()
+        current = make_manifest(
+            media_type="application/vnd.docker.distribution.manifest.v2+json"
+        )
+        removed = current["layers"].pop()
+        result = track_manifest(previous, current)
+        self.assertTrue(result["media_type"]["changed"])
+        self.assertEqual(result["layers"]["removed"], [removed["digest"]])
+        self.assertEqual(result["layers"]["added"], [])
+        self.assertEqual(result["counts"]["previous_layers"], 2)
+        self.assertEqual(result["counts"]["current_layers"], 1)
+
+    def test_layer_media_type_change(self):
+        previous = make_manifest()
+        current = make_manifest()
+        current["layers"][0]["mediaType"] = GZIP_MEDIA_TYPE
+        result = track_manifest(previous, current)
+        self.assertEqual(
+            result["layers"]["media_type_changed"],
+            [
+                {
+                    "digest": sha256_digest(LAYER_PLAIN),
+                    "previous": PLAIN_MEDIA_TYPE,
+                    "current": GZIP_MEDIA_TYPE,
+                }
+            ],
+        )
+
+    def test_deterministic_and_validates(self):
+        self.assertEqual(
+            track_manifest(make_manifest(), make_manifest()),
+            track_manifest(make_manifest(), make_manifest()),
+        )
+        with self.assertRaises(ValidationError):
+            track_manifest(make_manifest(), "not a manifest")
+
+
+class ExportManifestTests(unittest.TestCase):
+    def test_json_export_is_deterministic(self):
+        text = export_manifest(make_manifest())
+        self.assertEqual(text, export_manifest(make_manifest()))
+        payload = json.loads(text)
+        self.assertEqual(payload["schema_version"], 2)
+        self.assertEqual(payload["media_type"], MANIFEST_MEDIA_TYPE)
+        self.assertEqual(payload["config"]["digest"], sha256_digest(CONFIG))
+        self.assertEqual(
+            [layer["digest"] for layer in payload["layers"]],
+            [sha256_digest(LAYER_PLAIN), sha256_digest(LAYER_GZIP)],
+        )
+        self.assertEqual(text, json.dumps(payload, sort_keys=True))
+
+    def test_jsonl_config_first_then_layers_in_order(self):
+        text = export_manifest(make_manifest(), fmt="jsonl")
+        self.assertTrue(text.endswith("\n"))
+        entries = [json.loads(line) for line in text.splitlines()]
+        self.assertEqual(
+            [entry["role"] for entry in entries], ["config", "layer", "layer"]
+        )
+        self.assertEqual([entry["position"] for entry in entries], [0, 0, 1])
+        self.assertEqual(entries[0]["digest"], sha256_digest(CONFIG))
+        self.assertEqual(
+            [entry["digest"] for entry in entries[1:]],
+            [sha256_digest(LAYER_PLAIN), sha256_digest(LAYER_GZIP)],
+        )
+        self.assertEqual(text, export_manifest(make_manifest(), fmt="jsonl"))
+
+    def test_rejects_unknown_format(self):
+        for fmt in ("xml", "JSON", "", None, 3):
+            with self.subTest(fmt=fmt):
+                with self.assertRaisesRegex(ValidationError, "fmt must be"):
+                    export_manifest(make_manifest(), fmt=fmt)
+
+    def test_rejects_unserialisable_annotations(self):
+        manifest = make_manifest(annotations={"custom": object()})
+        with self.assertRaisesRegex(ValidationError, "serial"):
+            export_manifest(manifest)
 
 
 class OfflineTests(unittest.TestCase):
