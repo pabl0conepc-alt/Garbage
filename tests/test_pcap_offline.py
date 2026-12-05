@@ -9,6 +9,7 @@ from unittest import mock
 
 from garbage_intel.errors import ValidationError
 from garbage_intel.pcap_offline import (
+    explain_capture,
     iter_packets,
     tcp_flow_summary,
     udp_sessions,
@@ -529,6 +530,46 @@ class OfflineOnlyTests(unittest.TestCase):
 
         self.assertEqual(report["packets"], 2)
         self.assertEqual(len(packets), 2)
+
+
+class ExplainCaptureTests(unittest.TestCase):
+    def test_explains_classic_capture(self):
+        capture = classic_pcap([
+            (1, 0, ethernet(ip_packet(6, tcp_segment(50000, 80, payload=b"GET /")))),
+            (2, 0, ethernet(ip_packet(6, tcp_segment(80, 50000, flags=0x12), source=DST, destination=SRC))),
+            (3, 0, ethernet(ip_packet(17, udp_datagram(53000, 53, b"dns")))),
+        ])
+        result = explain_capture(capture)
+        self.assertEqual(result["facts"]["format"], "pcap")
+        self.assertEqual(result["facts"]["frames"], 3)
+        self.assertEqual(result["facts"]["ip_packets"], 3)
+        self.assertEqual(result["facts"]["transport"], {"tcp": 2, "udp": 1, "other": 0})
+        self.assertEqual(result["facts"]["first_timestamp"], 1.0)
+        self.assertEqual(result["facts"]["last_timestamp"], 3.0)
+        self.assertEqual(result["facts"]["duration_seconds"], 2.0)
+        self.assertEqual(result["top_tcp_flows"][0]["packets"], 2)
+        self.assertIn("tcp_present", result["reason_codes"])
+        self.assertIn("udp_present", result["reason_codes"])
+        self.assertEqual(result, explain_capture(capture))
+
+    def test_explains_empty_capture(self):
+        result = explain_capture(classic_pcap([]))
+        self.assertEqual(result["facts"]["frames"], 0)
+        self.assertIsNone(result["facts"]["first_timestamp"])
+        self.assertIn("empty_capture", result["reason_codes"])
+        self.assertEqual(result["top_tcp_flows"], [])
+
+    def test_explains_pcapng_and_limits_flows(self):
+        capture = shb() + idb() + epb(frame=ethernet(ip_packet(6, tcp_segment(50000, 80))))
+        result = explain_capture(capture, max_flows=1)
+        self.assertEqual(result["facts"]["format"], "pcapng")
+        self.assertEqual(len(result["top_tcp_flows"]), 1)
+        with self.assertRaises(ValidationError):
+            explain_capture(classic_pcap([]), max_flows=0)
+
+    def test_rejects_invalid_capture(self):
+        with self.assertRaises(ValidationError):
+            explain_capture(b"not a capture")
 
 
 if __name__ == "__main__":

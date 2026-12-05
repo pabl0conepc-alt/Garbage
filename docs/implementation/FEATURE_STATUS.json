@@ -10,9 +10,9 @@
   "needs_research"
  ],
  "counts": {
-  "existing": 288,
+  "existing": 291,
   "partial": 298,
-  "planned": 106,
+  "planned": 103,
   "needs_research": 40
  },
  "capabilities": {
@@ -1268,13 +1268,13 @@
   },
   "Containers OCI — explicar manifestos e camadas": {
    "category": "Containers OCI",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "11179-11259"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**`, `docs/**`, `web/**` for OCI manifest/layer explanation",
-   "notes": "`data_workbench.explain_query` (`garbage_intel/data_workbench.py:1105`) explains SQL, a different object."
+   "evidence": "`garbage_intel/oci_inventory.py` (`explain_manifest`); `tests/test_oci_inventory.py` (`ExplainManifestTests`)",
+   "notes": "Offline explanation of an OCI image manifest and its layers with per-layer digest status and reason codes; sizes only come from exported blobs; no registry access, no execution, no writes."
   },
   "Containers OCI — exportar manifestos e camadas": {
    "category": "Containers OCI",
@@ -4628,13 +4628,13 @@
   },
   "PCAP — explicar capturas de pacotes": {
    "category": "PCAP",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "38395-38475"
    ],
    "proposal_count": 81,
-   "evidence": "No match after searching `garbage_intel/*.py` (`grep '^def (explain\\",
-   "notes": "describe)'` — only `garbage_intel/data_workbench.py:1105` `explain_query` for SQL), `docs/W3_11*.md`, `web/views-w3-infra.js:117-122` (allowed network functions), `garbage_intel/api.py:571,574`"
+   "evidence": "`garbage_intel/pcap_offline.py` (`explain_capture`); `tests/test_pcap_offline.py` (`ExplainCaptureTests`)",
+   "notes": "Offline explanation of a pcap/pcapng capture: frame, timestamp, linktype, IP-version and transport counts plus capped TCP flow and UDP session summaries; no socket, no payload execution, bounded by the MAX_* limits."
   },
   "PCAP — exportar capturas de pacotes": {
    "category": "PCAP",
@@ -5228,13 +5228,13 @@
   },
   "SBOM SPDX — explicar pacotes e relações": {
    "category": "SBOM SPDX",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "4375-4455"
    ],
    "proposal_count": 81,
-   "evidence": "`docs/implementation/BACKLOG_CLUSTERS.json:64120`; no match after searching `garbage_intel/supply_chain.py`, `garbage_intel/sbom.py`, `garbage_intel/reporting.py`, `docs/SBOM.md`, `docs/W3_14A.md`, `docs/W3_14B.md`; adjacent only: `component_identifiers` (`garbage_intel/supply_chain.py:677`), `parse_license_expression` (`:813`), `explain_query` (`garbage_intel/data_workbench.py:1105`, other domain)",
-   "notes": "No explanation/narrative generator turning SPDX packages and relationships into a human explanation with source-file references."
+   "evidence": "`garbage_intel/sbom.py` (`explain_document`); `tests/test_sbom.py` (`ExplainDocumentTests`)",
+   "notes": "Offline explanation of an already-imported SBOM document: component, purl, license and missing-field counts plus declared relationship types; nothing is resolved, downloaded or executed."
   },
   "SBOM SPDX — exportar pacotes e relações": {
    "category": "SBOM SPDX",

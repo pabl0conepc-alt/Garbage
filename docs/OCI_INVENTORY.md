@@ -103,6 +103,34 @@ Lista as camadas com tamanho comprimido e não comprimido:
 Divergências entre o `size` declarado e o tamanho real do blob, e blobs cujos
 bytes não conferem com a própria chave, aparecem em `problems`.
 
+### `explain_manifest(manifest, *, blobs=None, inventory=None) -> dict`
+
+Camada de explicação sobre as três funções acima: devolve um resumo em texto,
+linhas determinísticas e códigos de motivo, sem buscar, executar ou gravar
+nada. Um manifesto estruturalmente inválido levanta `ValidationError`.
+
+```python
+{
+  "summary": str,
+  "lines": [str, ...],
+  "layers": [{"index", "digest", "media_type", "status",
+              "size_compressed", "size_uncompressed", "code"}, ...],
+  "facts": {"schema_version", "media_type", "config_digest", "layer_count",
+            "verified", "mismatch", "not_exported",
+            "total_size_compressed", "total_size_uncompressed",
+            "inventory_match"},          # None sem inventário
+  "reason_codes": [str, ...],             # ordenado, sem duplicatas
+  "problems": [str, ...]
+}
+```
+
+`code` por camada: `layer_digest_verified`, `layer_digest_mismatch` ou
+`layer_not_exported`. Códigos de topo: `all_digests_verified`, `digest_mismatch`,
+`blobs_not_exported`, `no_blobs_supplied`, `inventory_match` e
+`inventory_mismatch`. Tamanhos só aparecem quando `blobs` é fornecido; sem
+inventário, `inventory_match` é `None`. A mesma entrada produz sempre o mesmo
+dicionário.
+
 ## Uso
 
 ```python

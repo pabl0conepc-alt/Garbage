@@ -29,7 +29,7 @@ endpoint response actions or active API testing).
 `existing` entry; `tests/test_check_feature_status.py` runs it in CI, so a
 rename or deletion that breaks a claim fails the suite.
 
-Current counts (2026-12-01): 288 existing / 298 partial / 106 planned /
+Current counts (2026-12-04): 291 existing / 298 partial / 103 planned /
 0 rejected / 40 needs_research.
 
 ## Stage ledger

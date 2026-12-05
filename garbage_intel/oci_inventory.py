@@ -416,3 +416,120 @@ def layer_report(
         "uncompressed_known": len(known_uncompressed),
         "problems": problems,
     }
+
+
+def explain_manifest(
+    manifest: Any,
+    *,
+    blobs: Mapping[str, Any] | None = None,
+    inventory: Any | None = None,
+) -> dict[str, Any]:
+    """Explain an OCI image manifest and its layers as deterministic lines.
+
+    Reuses :func:`validate_manifest` for digest status, :func:`layer_report`
+    for sizes (only when exported blobs are supplied) and
+    :func:`compare_digests` when an inventory is supplied. The result has
+    ``summary``, ``lines``, per-layer entries, ``facts``, ``reason_codes`` and
+    ``problems``. Nothing is fetched, executed or written; a structurally
+    invalid manifest raises ``ValidationError``.
+    """
+    parsed = _manifest(manifest)
+    report = validate_manifest(manifest, blobs=blobs)
+    sizes = layer_report(manifest, blobs=blobs) if blobs is not None else None
+    comparison = compare_digests(manifest, inventory) if inventory is not None else None
+
+    status_text = {
+        "verified": "verified",
+        "mismatch": "mismatch (got {actual})",
+        "not_exported": "not exported",
+    }
+    codes = {
+        "verified": "layer_digest_verified",
+        "mismatch": "layer_digest_mismatch",
+        "not_exported": "layer_not_exported",
+    }
+    layers = []
+    for index, item in enumerate(report["layers"]):
+        size = sizes["layers"][index] if sizes is not None else None
+        layers.append(
+            {
+                "index": index,
+                "digest": item["digest"],
+                "media_type": item["media_type"],
+                "status": item["status"],
+                "size_compressed": size["size_compressed"] if size is not None else None,
+                "size_uncompressed": size["size_uncompressed"] if size is not None else None,
+                "code": codes[item["status"]],
+            }
+        )
+
+    counts = report["counts"]
+    problems = list(report["problems"])
+    if comparison is not None:
+        problems.extend(comparison["problems"])
+
+    reason_codes = set()
+    if counts["mismatch"] == 0 and counts["verified"] > 0:
+        reason_codes.add("all_digests_verified")
+    if counts["mismatch"] > 0:
+        reason_codes.add("digest_mismatch")
+    if counts["not_exported"] > 0:
+        reason_codes.add("blobs_not_exported")
+    if blobs is None:
+        reason_codes.add("no_blobs_supplied")
+    if comparison is not None:
+        reason_codes.add("inventory_match" if comparison["match"] else "inventory_mismatch")
+
+    summary = (
+        f"OCI image manifest v{parsed['schema_version']} with {len(layers)} layer(s): "
+        f"{counts['verified']} verified, {counts['mismatch']} mismatch, "
+        f"{counts['not_exported']} not exported."
+    )
+    if comparison is not None:
+        summary += " Inventory: match." if comparison["match"] else " Inventory: mismatch."
+
+    lines = [
+        f"manifest: mediaType={report['media_type']}, config={report['config']['digest']}",
+    ]
+    config = report["config"]
+    config_text = status_text[config["status"]].format(actual=config["actual"])
+    lines.append(f"config {config['digest']}: {config_text}")
+    for item in layers:
+        text = status_text[item["status"]].format(actual=None)
+        compressed = item["size_compressed"] if item["size_compressed"] is not None else "unknown"
+        uncompressed = item["size_uncompressed"] if item["size_uncompressed"] is not None else "unknown"
+        lines.append(
+            f"layers[{item['index']}] {item['digest']} mediaType={item['media_type'] or 'unknown'}: "
+            f"{text}; compressed={compressed} bytes; uncompressed={uncompressed} bytes"
+        )
+    if comparison is not None:
+        if comparison["match"]:
+            lines.append("inventory: match")
+        else:
+            lines.append(
+                "inventory: mismatch "
+                f"(config={comparison['config']['status']}, "
+                f"missing={len(comparison['layers']['missing'])}, "
+                f"extra={len(comparison['layers']['extra'])})"
+            )
+    lines.extend(f"problem: {problem}" for problem in problems)
+
+    return {
+        "summary": summary,
+        "lines": lines,
+        "layers": layers,
+        "facts": {
+            "schema_version": parsed["schema_version"],
+            "media_type": report["media_type"],
+            "config_digest": report["config"]["digest"],
+            "layer_count": len(layers),
+            "verified": counts["verified"],
+            "mismatch": counts["mismatch"],
+            "not_exported": counts["not_exported"],
+            "total_size_compressed": sizes["total_size_compressed"] if sizes is not None else 0,
+            "total_size_uncompressed": sizes["total_size_uncompressed"] if sizes is not None else 0,
+            "inventory_match": comparison["match"] if comparison is not None else None,
+        },
+        "reason_codes": sorted(reason_codes),
+        "problems": problems,
+    }

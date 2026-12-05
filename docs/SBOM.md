@@ -131,12 +131,41 @@ Os testes em `tests/test_sbom.py` confirmam isso ao trocar `json.loads` e
 `ET.fromstring` por funções que falham de propósito: os adaptadores alheios
 continuam funcionando. Também verificam que nenhuma conexão de rede é aberta.
 
+## Explicação do documento
+
+`explain_document(document) -> dict` resume um `SbomDocument` já importado, sem
+resolver, baixar ou executar nada. Devolve:
+
+```python
+{
+  "summary": str,
+  "lines": [str, ...],
+  "facts": {
+    "format", "version", "name",
+    "components", "unique_purls", "duplicate_purls",
+    "missing_version", "missing_supplier", "missing_license",
+    "licenses",              # {id SPDX: quantidade}, ordenado
+    "relationships",         # total
+    "relationship_types",    # {tipo: quantidade}, ordenado
+  },
+  "reason_codes": [str, ...],  # ordenado
+}
+```
+
+Relações contadas: SPDX JSON (`relationships[].relationshipType`), SPDX
+tag-value (`Relationship: A TIPO B`) e CycloneDX (`dependencies[].dependsOn`,
+contado como `DEPENDS_ON`). Formas desconhecidas em `extra` são ignoradas.
+Códigos: `no_components`/`single_component`/`multiple_components`,
+`duplicate_purls`, `missing_versions`, `missing_suppliers`, `missing_licenses`,
+`multiple_licenses`, `relationships_present`/`no_relationships`. Um objeto que
+não seja `SbomDocument` levanta `ValidationError`.
+
 ## Testes
 
 ```sh
 python3 -m unittest tests.test_sbom -v
 ```
 
-São 14 testes sintéticos: validação, normalização, campos desconhecidos,
-preservação por cópia, independência dos adaptadores e equivalência do mesmo
-componente representado nos cinco formatos.
+São 21 testes sintéticos: validação, normalização, campos desconhecidos,
+preservação por cópia, independência dos adaptadores, equivalência do mesmo
+componente representado nos cinco formatos e a explicação de pacotes/relações.
