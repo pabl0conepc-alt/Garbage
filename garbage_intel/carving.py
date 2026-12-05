@@ -9,6 +9,11 @@ Nothing is carved out, executed or written: the input bytes stay in memory and
 every output is a plain Python value. Large inputs and long hit lists are
 bounded (``MAX_CARVE_BYTES``, ``MAX_CARVE_HITS``) so a hostile buffer cannot
 make a caller allocate or print without limit.
+
+Two further capabilities are covered here: :func:`compare_carved_blocks`
+compares two buffers at block and signature level, and
+:func:`index_carved_blocks` builds a bounded index by signature and block with
+an optional lookup.  Both remain list-only and in-memory.
 """
 
 from __future__ import annotations
@@ -31,6 +36,8 @@ MAX_CARVE_BYTES = 64 * 1024 * 1024
 MAX_CARVE_BLOCK_SIZE = 1024 * 1024
 MAX_CARVE_HITS = 4096
 MAX_CARVE_LINES = 128
+MAX_CARVE_CHANGES = 512
+MAX_INDEX_OFFSETS = 256
 CARVE_FORMATS = frozenset({"json", "jsonl"})
 
 _SIGNATURE_NAMES = frozenset(name for name, _label in KINDS.values())
@@ -384,4 +391,171 @@ def carving_report(
             "signatures": len(tracked["counts_by_signature"]),
         },
         "problems": problems,
+    }
+
+
+def _block_signatures(tracked: dict[str, Any]) -> dict[int, list[str]]:
+    """Group a tracking result into ``block -> sorted unique signatures``."""
+    grouped: dict[int, set[str]] = {}
+    for hit in tracked["hits"]:
+        grouped.setdefault(hit["block"], set()).add(hit["signature"])
+    return {index: sorted(names) for index, names in grouped.items()}
+
+
+def compare_carved_blocks(
+    data: Any,
+    other: Any,
+    *,
+    block_size: int = DEFAULT_BLOCK_SIZE,
+    signatures: Any = None,
+) -> dict[str, Any]:
+    """Compare two buffers block by block and signature by signature.
+
+    ``data`` and ``other`` are analyst-supplied bytes, at most
+    ``MAX_CARVE_BYTES``. A block is ``added`` when only ``other`` has hits in
+    it, ``removed`` when only ``data`` does and ``changed`` when both have hits
+    but the signature set differs. Per-signature counts are compared too
+    (``added``/``removed``/``changed`` with the signed ``delta``).
+
+    Lists are capped at ``MAX_CARVE_CHANGES`` and ``truncated`` is true when a
+    cap was reached or either scan was truncated; ``identical`` is only true
+    when no difference was found at all. Nothing is carved or written.
+    """
+    size = _block_size(block_size)
+    names = _signatures(signatures)
+    left = _track(_data(data), size, names)
+    right = _track(_data(other, "other"), size, names)
+    left_blocks = _block_signatures(left)
+    right_blocks = _block_signatures(right)
+
+    added: list[dict[str, Any]] = []
+    removed: list[dict[str, Any]] = []
+    changed: list[dict[str, Any]] = []
+    for index in sorted(set(left_blocks) | set(right_blocks)):
+        before = left_blocks.get(index)
+        after = right_blocks.get(index)
+        if before is None:
+            added.append({"block": index, "signatures": after})
+        elif after is None:
+            removed.append({"block": index, "signatures": before})
+        elif before != after:
+            changed.append({"block": index, "before": before, "after": after})
+
+    left_counts = left["counts_by_signature"]
+    right_counts = right["counts_by_signature"]
+    sig_added = sorted(set(right_counts) - set(left_counts))
+    sig_removed = sorted(set(left_counts) - set(right_counts))
+    sig_changed = [
+        {
+            "signature": name,
+            "before": left_counts[name],
+            "after": right_counts[name],
+            "delta": right_counts[name] - left_counts[name],
+        }
+        for name in sorted(set(left_counts) & set(right_counts))
+        if left_counts[name] != right_counts[name]
+    ]
+    capped = (
+        len(added) > MAX_CARVE_CHANGES
+        or len(removed) > MAX_CARVE_CHANGES
+        or len(changed) > MAX_CARVE_CHANGES
+        or len(sig_changed) > MAX_CARVE_CHANGES
+    )
+    return {
+        "block_size": size,
+        "left": {
+            "data_size": left["data_size"],
+            "block_count": left["block_count"],
+            "hits": left["count"],
+        },
+        "right": {
+            "data_size": right["data_size"],
+            "block_count": right["block_count"],
+            "hits": right["count"],
+        },
+        "blocks": {
+            "added": added[:MAX_CARVE_CHANGES],
+            "removed": removed[:MAX_CARVE_CHANGES],
+            "changed": changed[:MAX_CARVE_CHANGES],
+        },
+        "signatures": {
+            "added": sig_added[:MAX_CARVE_CHANGES],
+            "removed": sig_removed[:MAX_CARVE_CHANGES],
+            "changed": sig_changed[:MAX_CARVE_CHANGES],
+        },
+        "counts": {
+            "left_hits": left["count"],
+            "right_hits": right["count"],
+            "added_blocks": len(added),
+            "removed_blocks": len(removed),
+            "changed_blocks": len(changed),
+        },
+        "identical": not added and not removed and not changed and not sig_added
+        and not sig_removed and not sig_changed,
+        "truncated": left["truncated"] or right["truncated"] or capped,
+    }
+
+
+def index_carved_blocks(
+    data: Any,
+    *,
+    block_size: int = DEFAULT_BLOCK_SIZE,
+    signatures: Any = None,
+    signature: str | None = None,
+    block: int | None = None,
+) -> dict[str, Any]:
+    """Build a bounded in-memory index of hits by signature and by block.
+
+    ``by_signature`` keeps, per signature with hits, the hit count, the first
+    ``MAX_INDEX_OFFSETS`` offsets and blocks, and its own ``truncated`` flag;
+    ``by_block`` lists blocks with hits. ``signature`` and ``block`` are
+    optional exact filters whose hits are returned in ``matches``.
+
+    The whole scan is bounded by ``MAX_CARVE_BYTES`` and ``MAX_CARVE_HITS``;
+    unknown signature names and negative blocks raise ``ValidationError``.
+    The index is a plain dict: nothing is persisted, carved or executed.
+    """
+    tracked = track_carved_blocks(
+        data, block_size=block_size, signatures=signatures
+    )
+    if signature is not None:
+        if not isinstance(signature, str) or signature not in tracked["signatures"]:
+            raise ValidationError(f"unknown signature name: {signature!r}")
+    if block is not None and (
+        isinstance(block, bool) or not isinstance(block, int) or block < 0
+    ):
+        raise ValidationError("block must be a non-negative integer")
+
+    by_signature: dict[str, dict[str, Any]] = {}
+    for name in tracked["counts_by_signature"]:
+        offsets = [hit["offset"] for hit in tracked["hits"] if hit["signature"] == name]
+        blocks = sorted(
+            {hit["block"] for hit in tracked["hits"] if hit["signature"] == name}
+        )
+        by_signature[name] = {
+            "count": len(offsets),
+            "offsets": offsets[:MAX_INDEX_OFFSETS],
+            "blocks": blocks[:MAX_INDEX_OFFSETS],
+            "truncated": len(offsets) > MAX_INDEX_OFFSETS,
+        }
+    per_block = _per_block(tracked["hits"])
+    matches = [
+        hit
+        for hit in tracked["hits"]
+        if (signature is None or hit["signature"] == signature)
+        and (block is None or hit["block"] == block)
+    ]
+    return {
+        "data_size": tracked["data_size"],
+        "block_size": tracked["block_size"],
+        "block_count": tracked["block_count"],
+        "signatures": tracked["signatures"],
+        "by_signature": by_signature,
+        "by_block": per_block[:MAX_CARVE_HITS],
+        "query": {"signature": signature, "block": block},
+        "matches": matches,
+        "count": len(matches),
+        "truncated": tracked["truncated"]
+        or len(per_block) > MAX_CARVE_HITS
+        or any(entry["truncated"] for entry in by_signature.values()),
     }
