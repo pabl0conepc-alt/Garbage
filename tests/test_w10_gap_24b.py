@@ -138,6 +138,9 @@ TEST_METHODS = {
         "test_changing_any_factor_misses_without_global_purge",
     ),
     "G-1179": ("test_invalidate_only_removes_the_exact_variant",),
+    # R02-N5 replaced the two former runner tests: the successful-boundary
+    # case became the two refusal cases below, and the errors/network case was
+    # renamed. All replacement tests keep asserting the same contract.
     "G-1180": (
         "test_execution_is_never_available",
         "test_execution_requires_explicit_approval",

@@ -1,0 +1,61 @@
+garbage-api: "POST /api/git/inventory HTTP/1.1" 413 -
+garbage-api: "POST /api/git/validate HTTP/1.1" 413 -
+garbage-api: "POST /api/git/compare HTTP/1.1" 413 -
+garbage-api: "POST /api/git/integrity HTTP/1.1" 413 -
+garbage-api: "POST /api/git/explain HTTP/1.1" 413 -
+garbage-api: "POST /api/git/export HTTP/1.1" 413 -
+garbage-api: "POST /api/git/report HTTP/1.1" 413 -
+garbage-api: "POST /api/git/index HTTP/1.1" 413 -
+garbage-api: "POST /api/git/track HTTP/1.1" 413 -
+=== B1 cross-pack REF_DELTA cycle ===
+PASS B1 no RecursionError, valid=False | ['DELTA_CYCLE']
+PASS B1 reason-coded DELTA_CYCLE/DEPTH | ['DELTA_CYCLE']
+PASS B1 shared cross-pack depth budget | ['DELTA_DEPTH_EXCEEDED: depth=2 limit=2 requested_offset=12']
+=== B2 filesystem compressed object digest ===
+PASS B2 source stores zlib bytes
+PASS B2 valid filesystem object verifies | []
+PASS B2 objects_verified==1 | 1
+PASS B2 tamper actual == sha1(framed) | actual=95fc2fbdded56df649abc5ff63cdea7bb5491533 zlib=8f0a8c7f1ea18d7778404143ee8b03cfd11ed0c2 framed=95fc2fbdded56df649abc5ff63cdea7bb5491533
+PASS B2 tamper not sha1(compressed)
+PASS B2 declared hash over framed bytes | []
+=== B3 tag depth boundary ===
+PASS B3 exactly MAX_TAG_DEPTH peels | valid=True peeled=ffffffff chain=8 issues=[]
+PASS B3 MAX_TAG_DEPTH+1 rejected | valid=False issues=['TAG_DEPTH']
+=== B4 stale packed-ref peel ===
+PASS B4 invalid ref line does not pass peel to main | peeled=None issues=['REF_MALFORMED: <packed-refs> [packed]: expected oid and name on line 2', 'REF_MALFORMED: <packed-refs> [packed]: orphan peel on line 3']
+PASS B4 orphan peel issue emitted | ['REF_MALFORMED: <packed-refs> [packed]: expected oid and name on line 2', 'REF_MALFORMED: <packed-refs> [packed]: orphan peel on line 3']
+FAIL B4 comment/blank gap is an orphan peel ('# a comment\n') | peeled=3333333333333333333333333333333333333333 issues=[]
+FAIL B4 comment/blank gap is an orphan peel ('\n') | peeled=3333333333333333333333333333333333333333 issues=[]
+FAIL B4 comment/blank gap is an orphan peel ('\n# c\n\n') | peeled=3333333333333333333333333333333333333333 issues=[]
+=== B5 set determinism ===
+PASS B5 set exported as sorted list | ['alpha', 'mike', 'zulu']
+PASS B5 stable across PYTHONHASHSEED | 0=dabc0169 1=dabc0169 2=dabc0169 3=dabc0169 random=dabc0169
+=== B6 issue ordering ties ===
+PASS B6 issue order permutation invariant | [['ref[a ]: reason=ref_name_invalid', 'ref[a ]: reason=ref_target_invalid detail=bad2'], ['ref[a ]: reason=ref_name_invalid', 'ref[a ]: reason=ref_target_invalid detail=bad2']]
+PASS B6 long clipped keys permutation invariant | [['ref[refs/heads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…]: reason=ref_target_invalid detail=bad-target', 'ref[refs/heads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…]: reason=ref_name_invalid'], ['ref[refs/heads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…]: reason=ref_target_invalid detail=bad-target', 'ref[refs/heads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…]: reason=ref_name_invalid']]
+=== B7 trailing data notes ===
+PASS B7 all 3 objects valid | [[], [], []]
+PASS B7 no spurious trailing notes | []
+PASS B7 loose trailing bytes still reported | issues=['TRAILING_DATA: bytes=7 oid=b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0'] notes=['HASH_VERIFIED: algorithm=sha1 oid=b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0']
+=== B8 bytes-like payloads ===
+PASS B8 bytearray/memoryview accepted | []
+PASS B8 bytes-like declared hash accepted | []
+PASS B8 inputs not mutated
+=== B9 fixture layout ===
+PASS B9 fanout loose object path exists | /var/tmp/tmpx4hclwx4/scope/probe.git/objects/cc/cccccccccccccccccccccccccccccccccccccc
+=== D1 HTTP GitLimitError normalisation ===
+PASS D1 /api/git/inventory -> 413 PAYLOAD_TOO_LARGE | 413 PAYLOAD_TOO_LARGE
+PASS D1 /api/git/validate -> 413 PAYLOAD_TOO_LARGE | 413 PAYLOAD_TOO_LARGE
+PASS D1 /api/git/compare -> 413 PAYLOAD_TOO_LARGE | 413 PAYLOAD_TOO_LARGE
+PASS D1 /api/git/integrity -> 413 PAYLOAD_TOO_LARGE | 413 PAYLOAD_TOO_LARGE
+PASS D1 /api/git/explain -> 413 PAYLOAD_TOO_LARGE | 413 PAYLOAD_TOO_LARGE
+PASS D1 /api/git/export -> 413 PAYLOAD_TOO_LARGE | 413 PAYLOAD_TOO_LARGE
+PASS D1 /api/git/report -> 413 PAYLOAD_TOO_LARGE | 413 PAYLOAD_TOO_LARGE
+PASS D1 /api/git/index -> 413 PAYLOAD_TOO_LARGE | 413 PAYLOAD_TOO_LARGE
+PASS D1 /api/git/track -> 413 PAYLOAD_TOO_LARGE | 413 PAYLOAD_TOO_LARGE
+
+=== SUMMARY: 33/36 passed ===
+FAILED:
+  - B4 comment/blank gap is an orphan peel ('# a comment\n')
+  - B4 comment/blank gap is an orphan peel ('\n')
+  - B4 comment/blank gap is an orphan peel ('\n# c\n\n')

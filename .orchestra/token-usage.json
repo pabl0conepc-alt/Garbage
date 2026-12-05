@@ -1,0 +1,249 @@
+{
+  "run_total": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "total_tokens": 0,
+    "total_budget": 0
+  },
+  "tasks": {
+    "T001": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T002": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T039": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T017": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T007": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T006": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T032": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T024": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T036": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T005": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T009": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T025": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T030": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T018": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T026": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T003": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T004": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T012": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T020": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T023": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T027": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T016": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T008": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T029": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T013": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T022": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T038": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T034": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T015": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T021": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T037": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T031": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T028": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T019": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T011": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T010": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T014": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T033": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    },
+    "T035": {
+      "input_tokens": null,
+      "output_tokens": null,
+      "total_tokens": null,
+      "note": "OpenCode subagents do not report token usage; approximate only."
+    }
+  },
+  "calibration": {
+    "ratio": 1.0,
+    "sample_size": 0,
+    "recent_tasks": []
+  }
+}

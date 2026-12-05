@@ -1,0 +1,133 @@
+{
+  "corrections": [
+    {
+      "reason": "harmonize tool-blocked family to needs_research (debug D09)",
+      "status": "needs_research",
+      "match": {
+        "category": "Testes de API"
+      }
+    },
+    {
+      "reason": "harmonize Rekor transparency family to needs_research (debug D09)",
+      "status": "needs_research",
+      "match": {
+        "category": "Transparência",
+        "status_in": [
+          "planned"
+        ]
+      }
+    },
+    {
+      "reason": "false existing: no cross-artifact comparator (debug D01)",
+      "status": "partial",
+      "match": {
+        "capability": "Artefatos Windows — comparar Prefetch/Amcache/LNK",
+        "status": "existing"
+      }
+    },
+    {
+      "reason": "rule-side only, inconsistent with match-side siblings (debug D10)",
+      "status": "partial",
+      "match": {
+        "capability": "YARA — comparar regras e correspondências",
+        "status": "existing"
+      }
+    },
+    {
+      "reason": "rule-side only, inconsistent with match-side siblings (debug D10)",
+      "status": "partial",
+      "match": {
+        "capability": "YARA — detectar alterações regras e correspondências",
+        "status": "existing"
+      }
+    },
+    {
+      "reason": "rule-side only, inconsistent with match-side siblings (debug D10)",
+      "status": "partial",
+      "match": {
+        "capability": "YARA — inventariar regras e correspondências",
+        "status": "existing"
+      }
+    },
+    {
+      "reason": "rule-side only, inconsistent with match-side siblings (debug D10)",
+      "status": "partial",
+      "match": {
+        "capability": "YARA — validar regras e correspondências",
+        "status": "existing"
+      }
+    },
+    {
+      "reason": "finding-level implementation judged as domain-level (debug D07)",
+      "status": "partial",
+      "match": {
+        "capability": "PCAP — exportar capturas de pacotes",
+        "status": "existing"
+      }
+    },
+    {
+      "reason": "finding-level implementation judged as domain-level (debug D07)",
+      "status": "partial",
+      "match": {
+        "capability": "SAST — validar AST e fluxos de código",
+        "status": "existing"
+      }
+    },
+    {
+      "reason": "finding-level implementation judged as domain-level (debug D07)",
+      "status": "partial",
+      "match": {
+        "capability": "SAST — comparar AST e fluxos de código",
+        "status": "existing"
+      }
+    },
+    {
+      "reason": "finding-level implementation judged as domain-level (debug D07)",
+      "status": "partial",
+      "match": {
+        "capability": "SAST — detectar alterações AST e fluxos de código",
+        "status": "existing"
+      }
+    },
+    {
+      "reason": "hash recorded but not verified / same diff judged partial elsewhere (debug D06)",
+      "status": "partial",
+      "match": {
+        "capability": "Metadados de rede — verificar integridade logs de protocolos",
+        "status": "existing"
+      }
+    },
+    {
+      "reason": "hash recorded but not verified / same diff judged partial elsewhere (debug D06)",
+      "status": "partial",
+      "match": {
+        "capability": "Metadados de rede — detectar alterações logs de protocolos",
+        "status": "existing"
+      }
+    },
+    {
+      "reason": "generic monitoring/correlation only, consistent with OCI acompanhar=planned (debug D02)",
+      "status": "planned",
+      "match": {
+        "capability": "Cloud GCP — acompanhar IAM e recursos",
+        "status": "partial"
+      }
+    },
+    {
+      "reason": "generic monitoring/correlation only, consistent with OCI acompanhar=planned (debug D02)",
+      "status": "planned",
+      "match": {
+        "capability": "Configuração segura — acompanhar baselines",
+        "status": "partial"
+      }
+    },
+    {
+      "reason": "generic monitoring/correlation only, consistent with OCI acompanhar=planned (debug D02)",
+      "status": "planned",
+      "match": {
+        "capability": "Configuração segura — correlacionar baselines",
+        "status": "partial"
+      }
+    }
+  ]
+}

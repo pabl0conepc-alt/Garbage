@@ -1,0 +1,227 @@
+{
+  "stage": "09",
+  "domain": "Carving",
+  "source_plan": ".orchestra/results/stage01/review-04.md",
+  "shared_contract": {
+    "module": "garbage_intel/carving_model.py",
+    "rules": [
+      "stdlib only, offline, no subprocess/network, no execution of input",
+      "caller-supplied data only; never mutate input",
+      "malformed data -> issues with stable reason codes; invalid types -> TypeError/ValueError",
+      "no people/username fields; read-only by default"
+    ]
+  },
+  "packages": [
+    {
+      "id": "P01",
+      "title": "carving shared model",
+      "objective": "Implement the shared carving source model, bounds, canonicalisation and Result contract.",
+      "files": [
+        "garbage_intel/carving_model.py",
+        "tests/test_carving_model.py",
+        "docs/carving_MODEL.md"
+      ],
+      "depends_on": [],
+      "priority": "high",
+      "criteria": [
+        "coerce_carving accepts the model, a dict, supplied data and a read-only filesystem path",
+        "canonical/stable_id stable across key orders; input never mutated; oversized input raises a limit error",
+        "invalid types raise TypeError/ValueError; no people/username fields",
+        "python3 -m unittest tests.test_carving_model -v passes with at least 10 tests"
+      ]
+    },
+    {
+      "id": "P02",
+      "title": "carving bounded reader",
+      "objective": "Read operator-supplied carving exports into the shared model with per-field provenance. block/signature metadata only; never carve or extract payload bytes",
+      "files": [
+        "garbage_intel/carving_reader.py",
+        "tests/test_carving_reader.py",
+        "docs/carving_READER.md"
+      ],
+      "depends_on": [
+        "T001"
+      ],
+      "priority": "high",
+      "criteria": [
+        "read_carving parses the supplied export deterministically with provenance",
+        "malformed or truncated input becomes issues with stable reason codes; nesting and size bounded",
+        "no subprocess, no network, no execution of supplied bytes; input never mutated",
+        "python3 -m unittest tests.test_carving_reader -v passes"
+      ]
+    },
+    {
+      "id": "P03",
+      "title": "carving inventory, classify and index",
+      "objective": "Close inventariar, classificar and indexar over parsed carving data.",
+      "files": [
+        "garbage_intel/carving_inventory.py",
+        "tests/test_carving_inventory.py",
+        "docs/carving_INVENTORY.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "inventory_carving produces a stable deduplicated catalogue with provenance",
+        "classify_carving assigns deterministic categories and reason codes",
+        "index_carving is serializable and queryable; no SQL, no db.py import, no schema change",
+        "python3 -m unittest tests.test_carving_inventory -v passes"
+      ]
+    },
+    {
+      "id": "P04",
+      "title": "carving compare, detect changes and correlate",
+      "objective": "Close comparar, detectar alterações and correlacionar between carving exports.",
+      "files": [
+        "garbage_intel/carving_compare.py",
+        "tests/test_carving_compare.py",
+        "docs/carving_COMPARE.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "compare_carving reports added/removed/changed records by stable key",
+        "detect_carving_changes returns before/after verdicts with reason codes and no guessed identities",
+        "correlate_carving links records with provenance, never people",
+        "python3 -m unittest tests.test_carving_compare -v passes"
+      ]
+    },
+    {
+      "id": "P05",
+      "title": "carving validation and integrity",
+      "objective": "Close validar and verificar integridade for carving exports.",
+      "files": [
+        "garbage_intel/carving_integrity.py",
+        "tests/test_carving_integrity.py",
+        "docs/carving_INTEGRITY.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "validate_carving reports per-record schema errors with stable reason codes and never raises on malformed data",
+        "verify_carving_integrity compares declared digests and reports first_mismatch; no signature claim",
+        "python3 -m unittest tests.test_carving_integrity -v passes"
+      ]
+    },
+    {
+      "id": "P06",
+      "title": "carving explain, export, report and track",
+      "objective": "Close explicar, exportar, gerar relatório and acompanhar for carving exports.",
+      "files": [
+        "garbage_intel/carving_reporting.py",
+        "tests/test_carving_reporting.py",
+        "docs/carving_REPORTING.md"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "explain_carving produces provenance statements with reason codes and no inferred causality",
+        "export_carving supports JSON, JSON Lines, CSV, Markdown and HTML with escaping and deterministic ordering",
+        "carving_report_sections composes validated sections; track_carving compares supplied snapshots only, no scheduler/network",
+        "python3 -m unittest tests.test_carving_reporting -v passes"
+      ]
+    },
+    {
+      "id": "P07",
+      "title": "Read-only carving API wiring",
+      "objective": "Expose additive read-only routes under /api/carving/* with unknown-field rejection.",
+      "files": [
+        "garbage_intel/api.py",
+        "tests/test_carving_api.py"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005",
+        "T006"
+      ],
+      "priority": "high",
+      "criteria": [
+        "routes inventory, validate, compare, integrity, explain, export, report, index and track are read-only",
+        "unknown fields rejected; standard VALIDATION_ERROR code at the HTTP boundary; disabled module yields ModuleDisabledError; schema stays 20",
+        "each route registered exactly once",
+        "python3 -m unittest tests.test_carving_api -v passes"
+      ]
+    },
+    {
+      "id": "P08",
+      "title": "carving UI wiring",
+      "objective": "Add one vanilla-JS screen driving the read-only carving routes.",
+      "files": [
+        "web/views-carving.js",
+        "web/index.html",
+        "web/app.js"
+      ],
+      "depends_on": [
+        "T007"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "node --check web/views-carving.js passes and tests.test_web_surface still passes",
+        "nav hidden when module disabled; escaped output; no eval; one script tag and one G.NAV item"
+      ]
+    },
+    {
+      "id": "P09",
+      "title": "carving integration and negatives",
+      "objective": "Prove the carving capabilities compose offline and fail closed.",
+      "files": [
+        "tests/test_carving_integration.py"
+      ],
+      "depends_on": [
+        "T003",
+        "T004",
+        "T005",
+        "T006",
+        "T007"
+      ],
+      "priority": "high",
+      "criteria": [
+        "one flow covers inventory, index, compare, validate, verify, classify, explain, export, report and track",
+        "negatives cover malformed input, oversized source, unknown API fields and a socket guard",
+        "python3 -m unittest tests.test_carving_integration -v passes"
+      ]
+    },
+    {
+      "id": "P10",
+      "title": "carving docs and status bookkeeping",
+      "objective": "Make closure of the Carving capabilities auditable.",
+      "files": [
+        "docs/carving.md",
+        "README.md",
+        "docs/implementation/FEATURE_STATUS.json",
+        "docs/implementation/MASTER_ROADMAP.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002",
+        "T003",
+        "T004",
+        "T005",
+        "T006",
+        "T007",
+        "T008",
+        "T009"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "all open 'Carving' rows become existing with real function/test evidence",
+        "total stays 732 and all counts consistent; README gets one row and one doc bullet",
+        "json.tool and git diff --check clean"
+      ]
+    }
+  ]
+}

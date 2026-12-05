@@ -1,0 +1,36 @@
+=== E1: unbounded zlib decompress in git_refs._object_body ===
+compressed=54935 expand=-1 limit=10485760 positional_args=-1 issues=['TAG_INFLATE_LIMIT: refs/tags/bomb [object]: inflated size 12582912 exceeds limit 10485760'] valid=False
+PASS E1 zlib bomb bounded by MAX_BYTES | git_refs inflated 0 bytes (MAX_BYTES=10485760)
+=== E2: cross-pack REF_DELTA cycle ===
+RecursionError: maximum recursion depth exceeded
+FAIL E2 cross-pack delta cycle detected | unescaped RecursionError
+=== E3: tag peeling depth off-by-one ===
+n=7 issues=[] peeled=ffffffff chain_len=7
+PASS E3 chain of 7 tags peels cleanly
+n=8 issues=['TAG_DEPTH'] peeled=None chain_len=8
+FAIL E3 chain of 8 tags peels cleanly
+=== E4: stale 'previous' attaches peel to wrong packed ref ===
+issues= ['REF_MALFORMED'] main.peeled= 3333333333333333333333333333333333333333
+FAIL E4 orphan peel not misattributed
+=== E5: git_integrity vs filesystem loose object representation ===
+loose key= ['b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0'] stored= 789c4bcac94f523065c848cdc9c90700
+issues= ['object[b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0]: reason=digest_mismatch detail=expected=b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0 actual=931dc3eed3df9c41c988a6e241c0758eb63b0ed9']
+FAIL E5 filesystem source verifies | all objects reported mismatched
+=== E6: validate_git rejects bytearray coerce_source accepts ===
+coerce_source accepts bytearray: True validate issues: ['object[c1b0730e0133447badcfd47fd144e254807b06e1]: reason=object_value_invalid detail=bytearray']
+FAIL E6 bytearray accepted consistently
+=== E7: git_reporting set rendering ===
+stable_id set: 1394c05755db518999848d6dcaa9e48a82a38c9916aa973aefc0be8f1657d1f0
+exported cell: {   "columns": [     "objects"   ],   "format_version": 1,   "row_count": 1,   "rows": [     {       "objects": {         "x": {           "tags": "{'delta', 'beta', 'epsilon', 'gamma', 'alpha'}"         }       }     }   ] } 
+=== E8: query_git_index filters ===
+ref filter: ['ref:refs/heads/main']
+key+oid AND: ['ref:refs/heads/main']
+by_ref: {'refs/heads/main': ['object:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'ref:refs/heads/main']} by_oid: {'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': ['ref:refs/heads/main']}
+=== E9: git_integrity issue order depends on input order (clipped-key tie) ===
+A: ['ref[a ]: reason=ref_name_invalid', 'ref[a ]: reason=ref_target_invalid detail=bad2']
+B: ['ref[a ]: reason=ref_target_invalid detail=bad2', 'ref[a ]: reason=ref_name_invalid']
+FAIL E9 deterministic issue order
+=== E10: spurious trailing-data notes on a well-formed multi-object pack ===
+2147e418 valid= True ['OBJECT_TRAILING_COMPRESSED_DATA: offset=26']
+6cbc8780 valid= True ['OBJECT_TRAILING_COMPRESSED_DATA: offset=41']
+fe4f02ad valid= True ['OBJECT_TRAILING_COMPRESSED_DATA: offset=12']

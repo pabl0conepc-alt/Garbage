@@ -1,0 +1,177 @@
+{
+  "stage": "02",
+  "domain": "Git e histórico + Integridade Git",
+  "source_plan": ".orchestra/results/stage01/review-04.md",
+  "shared_contract": {
+    "module": "garbage_intel/git_model.py",
+    "api": [
+      "ValidationError, GitLimitError",
+      "GitSource dataclass: root (str|None), objects (dict[str, bytes]), refs (dict[str,str]), packed_refs (str|None), packs (dict[str, bytes])",
+      "coerce_source(source) -> GitSource: accepts a GitSource, a dict with those keys, or a read-only filesystem path",
+      "MAX_OBJECTS=20000, MAX_BYTES=10485760, MAX_REFS=5000",
+      "canonical(obj) -> deterministic JSON string (sort_keys=True, no spaces)",
+      "stable_id(obj) -> sha256 hex of canonical(obj)",
+      "Result dataclass: valid: bool, issues: list[str], notes: list[str], totals: dict, as_dict()"
+    ],
+    "rules": [
+      "stdlib only, offline, no subprocess, no network, no execution of input",
+      "caller-supplied data only; never mutate input",
+      "malformed data -> issues/notes with stable reason codes; invalid argument types -> TypeError/ValueError",
+      "all output deterministic and bounded; no schema change; no people/username fields"
+    ]
+  },
+  "packages": [
+    {
+      "id": "P01",
+      "title": "Git shared model and bounds",
+      "objective": "Implement the shared GitSource model, deterministic canonicalisation, stable ids, bounds and Result contract that all other Git modules import.",
+      "files": ["garbage_intel/git_model.py", "tests/test_git_model.py", "docs/GIT_MODEL.md"],
+      "depends_on": [],
+      "priority": "high",
+      "criteria": [
+        "coerce_source accepts a GitSource, a dict and a filesystem path; filesystem mode is read-only and never writes",
+        "canonical and stable_id are stable across dict key orders; input is never mutated (assert with copy.deepcopy)",
+        "oversized input raises GitLimitError; invalid argument types raise TypeError/ValueError",
+        "at least 10 tests pass in python3 -m unittest tests.test_git_model -v"
+      ]
+    },
+    {
+      "id": "P02",
+      "title": "Git loose objects and pack reader",
+      "objective": "Read loose objects and pack index v2 entries from an analyst-supplied .git source with hash verification and bounded delta resolution.",
+      "files": ["garbage_intel/git_objects.py", "tests/test_git_objects.py", "docs/GIT_OBJECTS.md"],
+      "depends_on": ["T001"],
+      "priority": "high",
+      "criteria": [
+        "read_loose_object decodes zlib, parses type/size header and verifies SHA-256/SHA-1 digest against the object id",
+        "read_pack_index parses v2 fanout and sorted SHA table; read_pack_entry resolves OFS_DELTA and REF_DELTA chains with a depth bound",
+        "malformed or truncated objects produce issues with reason codes, never exceptions; oversized input raises GitLimitError",
+        "python3 -m unittest tests.test_git_objects -v passes with hand-crafted fixture bytes only"
+      ]
+    },
+    {
+      "id": "P03",
+      "title": "Git refs and tag reader",
+      "objective": "Read HEAD, loose refs, packed-refs and annotated tags into a deterministic ref inventory.",
+      "files": ["garbage_intel/git_refs.py", "tests/test_git_refs.py", "docs/GIT_REFS.md"],
+      "depends_on": ["T001"],
+      "priority": "high",
+      "criteria": [
+        "read_refs resolves HEAD, refs/heads, refs/tags, refs/remotes and packed-refs with provenance for each ref",
+        "annotated tag objects are dereferenced read-only; symbolic refs are resolved with a cycle bound",
+        "duplicate or dangling refs are recorded as issues; input not mutated; deterministic ordering",
+        "python3 -m unittest tests.test_git_refs -v passes"
+      ]
+    },
+    {
+      "id": "P04",
+      "title": "Git inventory, classify and index",
+      "objective": "Close the inventariar, classificar and indexar verbs over objects, refs and packs.",
+      "files": ["garbage_intel/git_inventory.py", "tests/test_git_inventory.py", "docs/GIT_INVENTORY.md"],
+      "depends_on": ["T002", "T003"],
+      "priority": "high",
+      "criteria": [
+        "inventory_git produces a stable, deduplicated catalog of objects, refs and packs with per-field provenance",
+        "classify_git assigns deterministic categories (commit/tree/blob/tag/pack/ref) with reason codes",
+        "index_git builds a serializable, queryable index; no SQL, no db.py import, no schema change",
+        "python3 -m unittest tests.test_git_inventory -v passes"
+      ]
+    },
+    {
+      "id": "P05",
+      "title": "Git compare, detect changes and correlate",
+      "objective": "Close the comparar, detectar alterações and correlacionar verbs across two Git sources or snapshots.",
+      "files": ["garbage_intel/git_compare.py", "tests/test_git_compare.py", "docs/GIT_COMPARE.md"],
+      "depends_on": ["T002", "T003"],
+      "priority": "high",
+      "criteria": [
+        "compare_git_sources reports added/removed/changed objects and refs with stable keys",
+        "detect_git_changes returns before/after verdicts with reason codes and no guessed identities",
+        "correlate_git_records links objects to refs and commits with per-field provenance, never people",
+        "python3 -m unittest tests.test_git_compare -v passes"
+      ]
+    },
+    {
+      "id": "P06",
+      "title": "Git validate and verify integrity",
+      "objective": "Close the validar and verificar integridade verbs with object-level and ref-level verification.",
+      "files": ["garbage_intel/git_integrity.py", "tests/test_git_integrity.py", "docs/GIT_INTEGRITY.md"],
+      "depends_on": ["T002", "T003"],
+      "priority": "high",
+      "criteria": [
+        "validate_git reports per-record schema errors with stable reason codes and never raises on malformed data",
+        "verify_git_integrity recomputes object digests, checks declared hashes and reports first_mismatch without executing input",
+        "output states that this is tamper evidence, not a signature or external trust anchor",
+        "python3 -m unittest tests.test_git_integrity -v passes"
+      ]
+    },
+    {
+      "id": "P07",
+      "title": "Git explain, export, report and track",
+      "objective": "Close the explicar, exportar, gerar relatório and acompanhar verbs with offline, bounded outputs.",
+      "files": ["garbage_intel/git_reporting.py", "tests/test_git_reporting.py", "docs/GIT_REPORTING.md"],
+      "depends_on": ["T004", "T005", "T006"],
+      "priority": "medium",
+      "criteria": [
+        "explain_git produces provenance-carrying statements with reason codes and no inferred causality",
+        "export_git supports JSON, JSON Lines, CSV, Markdown and HTML with escaping, formula-safe CSV and deterministic ordering",
+        "git_report_sections composes validated sections with a generated method statement; track_git compares supplied snapshots only (no scheduler, no webhook, no network)",
+        "python3 -m unittest tests.test_git_reporting -v passes"
+      ]
+    },
+    {
+      "id": "P08",
+      "title": "Read-only Git API wiring",
+      "objective": "Expose additive read-only HTTP routes under /api/git/* with unknown-field rejection and no schema change.",
+      "files": ["garbage_intel/api.py", "tests/test_git_api.py"],
+      "depends_on": ["T004", "T005", "T006", "T007"],
+      "priority": "high",
+      "criteria": [
+        "routes inventory, validate, compare, integrity, explain, export, report, index and track are read-only and reject unknown fields",
+        "disabled module yields the existing ModuleDisabledError path; existing body caps respected",
+        "_STATIC_FILES contains views-git.js; schema version remains 20 and no migration is added",
+        "python3 -m unittest tests.test_git_api -v passes"
+      ]
+    },
+    {
+      "id": "P09",
+      "title": "Git UI wiring",
+      "objective": "Add one vanilla-JS screen driving the read-only Git routes with additive nav integration.",
+      "files": ["web/views-git.js", "web/index.html", "web/app.js"],
+      "depends_on": ["T008"],
+      "priority": "medium",
+      "criteria": [
+        "node --check web/views-git.js passes and tests.test_web_surface still passes",
+        "nav entry hidden when the gating module is disabled; all rendered record content escaped",
+        "no eval, no people or username fields, exactly one script tag and one additive G.NAV item"
+      ]
+    },
+    {
+      "id": "P10",
+      "title": "Git integration and negative matrix",
+      "objective": "Prove the Git capabilities compose offline and that all failure modes fail closed.",
+      "files": ["tests/test_git_integration.py"],
+      "depends_on": ["T004", "T005", "T006", "T007", "T008"],
+      "priority": "high",
+      "criteria": [
+        "one end-to-end flow covers inventory, index, compare, validate, seal/verify, classify, explain, export, report and track",
+        "negatives cover corrupt object, cyclic symbolic ref, oversized source, unknown API fields, provenance-fusion attempt and a socket guard",
+        "all files written only under tempfile.TemporaryDirectory; python3 -m unittest tests.test_git_integration -v passes"
+      ]
+    },
+    {
+      "id": "P11",
+      "title": "Git docs and status bookkeeping",
+      "objective": "Make closure of the 24 Git capabilities auditable with docs, README and updated status artifacts.",
+      "files": ["docs/GIT_REPOSITORY.md", "README.md", "docs/implementation/FEATURE_STATUS.json", "docs/implementation/MASTER_ROADMAP.md"],
+      "depends_on": ["T001", "T002", "T003", "T004", "T005", "T006", "T007", "T008", "T009", "T010"],
+      "priority": "medium",
+      "criteria": [
+        "all 12 'Git e histórico' and all 12 'Integridade Git' rows are existing with evidence citing exact new functions and tests",
+        "total remains 732 capabilities; every status string is one of existing/partial/planned/rejected/needs_research",
+        "README gains one capability row and one offline-doc bullet; no claim of live git operations, attribution or people data",
+        "python3 -m json.tool docs/implementation/FEATURE_STATUS.json >/dev/null and git diff --check both clean"
+      ]
+    }
+  ]
+}

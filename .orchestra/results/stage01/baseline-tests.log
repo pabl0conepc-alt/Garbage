@@ -1,0 +1,452 @@
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/investigations/30f330b7-9858-4f70-bba5-7586111f2965/observations HTTP/1.1" 201 -
+garbage-api: "GET /api/investigations/30f330b7-9858-4f70-bba5-7586111f2965/report HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/30f330b7-9858-4f70-bba5-7586111f2965/observations HTTP/1.1" 201 -
+garbage-api: "GET /api/investigations/30f330b7-9858-4f70-bba5-7586111f2965/report HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/30f330b7-9858-4f70-bba5-7586111f2965/timeline HTTP/1.1" 200 -
+garbage-api: "GET /reports/30f330b7-9858-4f70-bba5-7586111f2965 HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "PATCH /api/investigations/dc8c3307-ba77-4f06-a5b8-71d6ce78fe3d HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/dc8c3307-ba77-4f06-a5b8-71d6ce78fe3d/observations HTTP/1.1" 409 -
+garbage-api: "PATCH /api/investigations/dc8c3307-ba77-4f06-a5b8-71d6ce78fe3d HTTP/1.1" 200 -
+garbage-api: "PATCH /api/investigations/dc8c3307-ba77-4f06-a5b8-71d6ce78fe3d HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/dc8c3307-ba77-4f06-a5b8-71d6ce78fe3d/observations HTTP/1.1" 409 -
+garbage-api: "GET /api/intel/cisa-kev HTTP/1.1" 404 -
+garbage-api: "POST /api/intel/cisa-kev/refresh HTTP/1.1" 200 -
+garbage-api: "POST /api/intel/cisa-kev/refresh HTTP/1.1" 400 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/investigations/f43c28a6-1e83-4059-aa3d-0170512d7138/observations HTTP/1.1" 201 -
+garbage-api: "GET /reports/f43c28a6-1e83-4059-aa3d-0170512d7138 HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/investigations/b9b096f9-aa86-454b-bfd5-e43be9797c2c/observations HTTP/1.1" 201 -
+garbage-api: "POST /api/intelligence/text HTTP/1.1" 200 -
+garbage-api: "GET /api/intelligence/inspect?value=203.0.113.9&investigation_id=b9b096f9-aa86-454b-bfd5-e43be9797c2c HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/b9b096f9-aa86-454b-bfd5-e43be9797c2c/coverage HTTP/1.1" 200 -
+garbage-api: "POST /api/intelligence/text HTTP/1.1" 400 -
+garbage-api: "POST /api/intelligence/text HTTP/1.1" 400 -
+garbage-api: "GET /api/intelligence/inspect HTTP/1.1" 400 -
+garbage-api: "GET /api/investigations HTTP/1.1" 403 -
+garbage-api: "GET /api/health HTTP/1.1" 403 -
+garbage-api: "GET / HTTP/1.1" 200 -
+garbage-api: "GET /favicon.svg HTTP/1.1" 200 -
+garbage-api: "POST /api/entities HTTP/1.1" 201 -
+garbage-api: "GET /api/transforms?entity_id=5241b6f5-cade-414c-8297-6fdbf5995e67 HTTP/1.1" 200 -
+garbage-api: "POST /api/transforms/run HTTP/1.1" 201 -
+garbage-api: "GET /api/entities/5241b6f5-cade-414c-8297-6fdbf5995e67/transforms HTTP/1.1" 200 -
+garbage-api: "POST /api/transforms/run HTTP/1.1" 400 -
+garbage-api: "POST /api/entities HTTP/1.1" 201 -
+garbage-api: "GET /api/resolution/candidates?level=exact HTTP/1.1" 200 -
+garbage-api: "POST /api/resolution/merge HTTP/1.1" 200 -
+garbage-api: "GET /api/entities/5241b6f5-cade-414c-8297-6fdbf5995e67/aliases HTTP/1.1" 200 -
+garbage-api: "POST /api/graph/import HTTP/1.1" 200 -
+garbage-api: "POST /api/graph/import HTTP/1.1" 201 -
+garbage-api: "POST /api/graph/import HTTP/1.1" 400 -
+garbage-api: "PATCH /api/modules/entity-resolution HTTP/1.1" 200 -
+garbage-api: "GET /api/resolution/candidates HTTP/1.1" 409 -
+garbage-api: "GET /api/route-that-does-not-exist HTTP/1.1" 404 -
+garbage-api: "GET /api/investigations/11111111-2222-3333-4444-555555555555 HTTP/1.1" 404 -
+garbage-api: "POST /api/investigations HTTP/1.1" 415 -
+garbage-api: "POST /api/investigations HTTP/1.1" 400 -
+garbage-api: "POST /api/investigations HTTP/1.1" 400 -
+garbage-api: "POST /api/investigations HTTP/1.1" 413 -
+garbage-api: "GET /api/entities?limit=abc HTTP/1.1" 400 -
+garbage-api: "GET /api/entities?limit=0 HTTP/1.1" 400 -
+garbage-api: "GET /api/entities?limit=999999 HTTP/1.1" 400 -
+garbage-api: "GET /api/entities?offset=-1 HTTP/1.1" 400 -
+garbage-api: "GET /api/activities?limit=abc HTTP/1.1" 400 -
+garbage-api: "GET /api/search?limit=nope HTTP/1.1" 400 -
+garbage-api: "GET /api/entities?search=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…
+garbage-api: "GET /api/health HTTP/1.1" 200 -
+garbage-api: "GET /api/health HTTP/1.1" 403 -
+garbage-api: "GET /api/health HTTP/1.1" 403 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "GET /api/investigations HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations?limit=2 HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations?limit=2&offset=1 HTTP/1.1" 200 -
+garbage-api: "GET /api/modules?limit=2 HTTP/1.1" 200 -
+garbage-api: "GET /api/modules?limit=0 HTTP/1.1" 400 -
+garbage-api: "GET /api/indicators?limit=1000 HTTP/1.1" 200 -
+garbage-api: "GET /hexview.css HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations HTTP/1.1" 400 -
+garbage-api: "POST /api/entities HTTP/1.1" 400 -
+garbage-api: "POST /api/intelligence/text HTTP/1.1" 400 -
+garbage-api: "GET /api/taxii/servers/11111111-2222-3333-4444-555555555555/discover HTTP/1.1" 502 -
+garbage-api: "GET /api/w3/unix/catalog HTTP/1.1" 200 -
+garbage-api: "GET /api/w3/acquisition/catalog HTTP/1.1" 200 -
+garbage-api: "GET /api/w3/acquisition/catalog?section=invalid HTTP/1.1" 400 -
+garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 200 -
+garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
+garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
+garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
+garbage-api: "POST /api/w3/acquisition/preflight HTTP/1.1" 400 -
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/deletion_audit.py:196: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe06980>
+  (row["connector_id"], row["query_type"], row["query_value"])
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+garbage-api: "GET / HTTP/1.1" 200 -
+garbage-api: "GET / HTTP/1.1" 200 -
+garbage-api: "GET /api/health HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/entities HTTP/1.1" 201 -
+garbage-api: "POST /api/entities HTTP/1.1" 201 -
+garbage-api: "POST /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/entities HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/entities HTTP/1.1" 200 -
+garbage-api: "POST /api/relationships HTTP/1.1" 201 -
+garbage-api: "GET /api/graph?investigation_id=f04ad7ed-3804-4dae-be9f-0d5bca8adfbd HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/evidence HTTP/1.1" 201 -
+garbage-api: "POST /api/evidence/dea62915-499c-4edb-a880-ed574d3d7d03/verify HTTP/1.1" 200 -
+garbage-api: "GET /api/evidence/dea62915-499c-4edb-a880-ed574d3d7d03/download HTTP/1.1" 200 -
+garbage-api: "POST /api/evidence/dea62915-499c-4edb-a880-ed574d3d7d03/notes HTTP/1.1" 201 -
+garbage-api: "GET /api/evidence/dea62915-499c-4edb-a880-ed574d3d7d03/custody HTTP/1.1" 200 -
+garbage-api: "GET /api/search?q=example HTTP/1.1" 200 -
+garbage-api: "POST /api/monitors HTTP/1.1" 201 -
+garbage-api: "POST /api/monitors/9e19d7f9-cd8d-46db-b23e-d66253790e57/run HTTP/1.1" 201 -
+garbage-api: "POST /api/monitors/9e19d7f9-cd8d-46db-b23e-d66253790e57/run HTTP/1.1" 201 -
+garbage-api: "GET /api/notifications?unread=1 HTTP/1.1" 200 -
+garbage-api: "POST /api/notifications/read HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/report HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/export?format=html&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/export?format=markdown&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/export?format=json&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/export?format=csv&sections=summary,entities,custody,methodology HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/package HTTP/1.1" 200 -
+garbage-api: "POST /api/cases/import HTTP/1.1" 200 -
+garbage-api: "POST /api/cases/import HTTP/1.1" 201 -
+garbage-api: "GET /api/investigations/a01a1f45-9d0e-42e5-9f98-e34e21afc042/report HTTP/1.1" 200 -
+garbage-api: "GET /api/evidence/70dc88a9-421e-4c88-9441-6bc99bbbaab7/download HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations/f04ad7ed-3804-4dae-be9f-0d5bca8adfbd/archive HTTP/1.1" 200 -
+garbage-api: "GET /api/investigations HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/intelligence/files HTTP/1.1" 201 -
+garbage-api: "GET /api/intelligence/files?investigation_id=69fdef61-b3b6-4229-990a-31849f557d58 HTTP/1.1" 200 -
+garbage-api: "GET /api/intelligence/files/e73015ad-a0cd-46fd-8eca-53a129135830 HTTP/1.1" 200 -
+garbage-api: "POST /api/intelligence/files HTTP/1.1" 409 -
+garbage-api: "POST /api/intelligence/files HTTP/1.1" 400 -
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe05210>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe066b0>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe05a80>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe07a60>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe07880>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pablo/Documentos/Projeto Padrão/Garbage/garbage_intel/native.py:1148: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe07d30>
+  hits = [(int(record.offset), int(record.kind), int(record.extra)) for record in records[: count.value]]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+garbage-api: "GET /api/intel/connectors HTTP/1.1" 200 -
+garbage-api: "GET /api/intel/detect?value=evil%5B.%5Dexample HTTP/1.1" 200 -
+garbage-api: "POST /api/intel/runs HTTP/1.1" 201 -
+garbage-api: "GET /api/intel/runs/4c73eb3c-edc2-49a9-89c3-d1f9adbdfd79 HTTP/1.1" 200 -
+garbage-api: "GET /api/intel/runs HTTP/1.1" 200 -
+garbage-api: "POST /api/intel/runs HTTP/1.1" 400 -
+garbage-api: "POST /api/intel/runs HTTP/1.1" 400 -
+garbage-api: "GET /api/intel/runs/00000000-0000-0000-0000-000000000000 HTTP/1.1" 404 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/intel/runs/4c73eb3c-edc2-49a9-89c3-d1f9adbdfd79/record HTTP/1.1" 201 -
+garbage-api: "POST /api/intel/runs/4c73eb3c-edc2-49a9-89c3-d1f9adbdfd79/record HTTP/1.1" 400 -
+garbage-api: "GET /api/sniper/catalog HTTP/1.1" 200 -
+garbage-api: "POST /api/sniper/searches HTTP/1.1" 400 -
+garbage-api: "POST /api/sniper/searches HTTP/1.1" 400 -
+garbage-api: "POST /api/sniper/searches HTTP/1.1" 201 -
+garbage-api: "GET /api/sniper/searches HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96?raw=1 HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/export?format=json HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/export?format=csv HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/export?format=html HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/export?format=pdf HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/export?format=xls HTTP/1.1" 400 -
+garbage-api: "PUT /api/intel/connectors/t-dns2 HTTP/1.1" 200 -
+garbage-api: "POST /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96/cancel HTTP/1.1" 200 -
+garbage-api: "DELETE /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96 HTTP/1.1" 200 -
+garbage-api: "GET /api/sniper/searches/9e9440cd-3fd3-483b-bd29-81f44eebaa96 HTTP/1.1" 404 -
+garbage-api: "GET /views-sniper.js HTTP/1.1" 200 -
+garbage-api: "GET / HTTP/1.1" 200 -
+garbage-api: "GET /hexview.css HTTP/1.1" 200 -
+garbage-api: "POST /api/investigations HTTP/1.1" 201 -
+garbage-api: "POST /api/utilities/deletion-audit HTTP/1.1" 400 -
+garbage-api: "POST /api/utilities/deletion-audit HTTP/1.1" 200 -
+garbage-api: "POST /api/utilities/deletion-audit/verify HTTP/1.1" 200 -
+garbage-api: "POST /api/utilities/deletion-audit/verify HTTP/1.1" 200 -
+garbage-api: "POST /api/utilities/deletion-audit/verify HTTP/1.1" 400 -
+garbage-api: "GET /api/utilities/parser-cache HTTP/1.1" 200 -
+garbage-api: "DELETE /api/utilities/parser-cache?identifier=32b025a52c40ea354245f3431b074f0eafcc26a209fedc6542ced259279ef397 HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/parser-cache HTTP/1.1" 200 -
+garbage-api: "DELETE /api/utilities/parser-cache?identifier=../segredo HTTP/1.1" 400 -
+garbage-api: "DELETE /api/utilities/parser-cache HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit/migrations HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit/wal HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit/migrations HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit/wal HTTP/1.1" 200 -
+garbage-api: "GET /api/utilities/schema-audit HTTP/1.1" 409 -
+garbage-api: "GET /api/utilities/parser-cache HTTP/1.1" 409 -
+garbage-api: "GET /api/health HTTP/1.1" 200 -
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53fe7f3d0>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa5424418a0>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa540d484f0>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0a5c0>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0b880>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0b970>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0a110>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0b790>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0b1f0>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0bf10>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0bc40>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0b010>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0ba60>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0b5b0>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0b2e0>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0be20>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0b100>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0bb50>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff09b70>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0a6b0>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/re/_parser.py:189: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa53ff0b3d0>
+  i = min(i, l)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+======================================================================
+ERROR: test_all_ids_have_callable_implementation (test_w10_gap_24b.CoverageMatrixTests.test_all_ids_have_callable_implementation) (id='G-1180', symbol='rc._RUNNER_SOURCE')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w10_gap_24b.py", line 202, in test_all_ids_have_callable_implementation
+    value = _resolve(symbol)
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w10_gap_24b.py", line 176, in _resolve
+    value = getattr(value, attribute)
+AttributeError: module 'garbage_intel.resilience_checks' has no attribute '_RUNNER_SOURCE'
+
+======================================================================
+ERROR: test_isolated_runner_blocks_socket_by_contract (test_w10_gap_24b.OfflineContractTests.test_isolated_runner_blocks_socket_by_contract)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w10_gap_24b.py", line 293, in test_isolated_runner_blocks_socket_by_contract
+    self.assertIn("socket.socket = _blocked", rc._RUNNER_SOURCE)
+                                              ^^^^^^^^^^^^^^^^^
+AttributeError: module 'garbage_intel.resilience_checks' has no attribute '_RUNNER_SOURCE'
+
+======================================================================
+FAIL: test_measured_baseline_covers_three_current_documents (test_check_test_count_docs.GuardBaselineTests.test_measured_baseline_covers_three_current_documents)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_check_test_count_docs.py", line 37, in test_measured_baseline_covers_three_current_documents
+    self.assertEqual((guard.MEASURED_RUN, guard.MEASURED_SKIPPED), (3193, 5))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Tuples differ: (3723, 34) != (3193, 5)
+
+First differing element 0:
+3723
+3193
+
+- (3723, 34)
++ (3193, 5)
+
+======================================================================
+FAIL: test_cli_exit_codes_and_output (test_check_test_count_docs.GuardCheckTests.test_cli_exit_codes_and_output)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_check_test_count_docs.py", line 113, in test_cli_exit_codes_and_output
+    self.assertEqual(code, 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^
+AssertionError: 1 != 0
+
+======================================================================
+FAIL: test_consistent_documents_pass (test_check_test_count_docs.GuardCheckTests.test_consistent_documents_pass)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_check_test_count_docs.py", line 70, in test_consistent_documents_pass
+    self.assertEqual(guard.check(paths), [])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['/var/tmp/tmp_bs9u7h8/README.md: claims 3[374 chars]md)'] != []
+
+First list contains 3 additional elements.
+First extra element 0:
+'/var/tmp/tmp_bs9u7h8/README.md: claims 3193 run / 5 skipped; expected 3723 run / 34 skipped (measured 2026-11-29, docs/W12_REVIEW_04.md)'
+
++ []
+- ['/var/tmp/tmp_bs9u7h8/README.md: claims 3193 run / 5 skipped; expected 3723 '
+-  'run / 34 skipped (measured 2026-11-29, docs/W12_REVIEW_04.md)',
+-  '/var/tmp/tmp_bs9u7h8/STATUS.md: claims 3193 run / 5 skipped; expected 3723 '
+-  'run / 34 skipped (measured 2026-11-29, docs/W12_REVIEW_04.md)',
+-  '/var/tmp/tmp_bs9u7h8/TESTING.md: claims 3193 run / 5 skipped; expected 3723 '
+-  'run / 34 skipped (measured 2026-11-29, docs/W12_REVIEW_04.md)']
+
+======================================================================
+FAIL: test_stale_but_mutually_agreeing_documents_fail (test_check_test_count_docs.GuardCheckTests.test_stale_but_mutually_agreeing_documents_fail)
+The exact false positive: 1517 everywhere used to return exit 0.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_check_test_count_docs.py", line 77, in test_stale_but_mutually_agreeing_documents_fail
+    self.assertTrue(all("expected 3193 run / 5 skipped" in problem for problem in problems))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_all_ids_have_a_test (test_w10_gap_24b.CoverageMatrixTests.test_all_ids_have_a_test) (id='G-1180', method='test_result_is_json_and_data_crosses_the_boundary')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w10_gap_24b.py", line 213, in test_all_ids_have_a_test
+    self.assertIn(name, available)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+AssertionError: 'test_result_is_json_and_data_crosses_the_boundary' not found in {'test_missing_optional_dependencies_keep_fallbacks', 'test_execution_requires_explicit_approval', 'setUp', 'tearDown', 'test_family_policy_and_overrides', 'test_small_benchmark_is_reproducible_and_bounded', 'test_connected_read_preserves_state', 'test_truncation_and_missing_paths', 'test_errors_and_network_are_never_reached', 'test_stale_plan_and_unsafe_paths_are_rejected', 'test_matrix_covers_platforms_architectures_and_absent_engines', 'test_execution_is_never_available', 'test_benchmark_rejects_excessive_requests', 'test_version_window_is_pure_and_bounded', 'test_missing_marker_and_unsafe_paths', 'test_json_pointer_reference_cycles', 'test_compaction_requires_valid_backup_and_can_replace', 'test_cycles_are_detected_and_interrupt_the_walk', 'test_evidence_caches_and_indexes_are_counted_by_category', 'test_delete_source_requires_full_verification', 'flip', 'test_shared_references_are_not_false_positives', 'test_stale_backup_is_refused_and_non_sqlite_is_invalid', 'test_plan_execute_and_verify', 'test_required_stdlib_features_exist_on_host', 'test_limits_and_flat_inputs', 'test_arguments_are_validated', 'test_architecture_aliases_and_host', 'test_disconnect_keeps_partial_data_and_state', 'test_deadline_is_monotonic_and_checkable', 'test_syntax_check_flags_newer_grammar'}
+
+======================================================================
+FAIL: test_all_ids_have_a_test (test_w10_gap_24b.CoverageMatrixTests.test_all_ids_have_a_test) (id='G-1180', method='test_errors_and_network_are_contained')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w10_gap_24b.py", line 213, in test_all_ids_have_a_test
+    self.assertIn(name, available)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+AssertionError: 'test_errors_and_network_are_contained' not found in {'test_missing_optional_dependencies_keep_fallbacks', 'test_execution_requires_explicit_approval', 'setUp', 'tearDown', 'test_family_policy_and_overrides', 'test_small_benchmark_is_reproducible_and_bounded', 'test_connected_read_preserves_state', 'test_truncation_and_missing_paths', 'test_errors_and_network_are_never_reached', 'test_stale_plan_and_unsafe_paths_are_rejected', 'test_matrix_covers_platforms_architectures_and_absent_engines', 'test_execution_is_never_available', 'test_benchmark_rejects_excessive_requests', 'test_version_window_is_pure_and_bounded', 'test_missing_marker_and_unsafe_paths', 'test_json_pointer_reference_cycles', 'test_compaction_requires_valid_backup_and_can_replace', 'test_cycles_are_detected_and_interrupt_the_walk', 'test_evidence_caches_and_indexes_are_counted_by_category', 'test_delete_source_requires_full_verification', 'flip', 'test_shared_references_are_not_false_positives', 'test_stale_backup_is_refused_and_non_sqlite_is_invalid', 'test_plan_execute_and_verify', 'test_required_stdlib_features_exist_on_host', 'test_limits_and_flat_inputs', 'test_arguments_are_validated', 'test_architecture_aliases_and_host', 'test_disconnect_keeps_partial_data_and_state', 'test_deadline_is_monotonic_and_checkable', 'test_syntax_check_flags_newer_grammar'}
+
+======================================================================
+FAIL: test_string_paths_are_read_for_api_and_route_extraction (test_w3_24c.GapClosureTests.test_string_paths_are_read_for_api_and_route_extraction)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w3_24c.py", line 373, in test_string_paths_are_read_for_api_and_route_extraction
+    self.assertEqual(len(routes_by_path), 190)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 297 != 190
+
+======================================================================
+FAIL: test_all_entries_are_defined_and_unique (test_w3_consistency.W3ConsistencyTests.test_all_entries_are_defined_and_unique) (module='data_governance')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w3_consistency.py", line 91, in test_all_entries_are_defined_and_unique
+    self.assertEqual(duplicated, [], f"{module}: __all__ has duplicates")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['RetentionPolicy'] != []
+
+First list contains 1 additional elements.
+First extra element 0:
+'RetentionPolicy'
+
+- ['RetentionPolicy']
++ [] : data_governance: __all__ has duplicates
+
+======================================================================
+FAIL: test_old_ambiguous_names_are_gone_and_new_names_are_exported (test_w6_fix_07.PublicNameCollisionTests.test_old_ambiguous_names_are_gone_and_new_names_are_exported) (module='garbage_intel.supply_chain', name='SbomDependency')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w6_fix_07.py", line 62, in test_old_ambiguous_names_are_gone_and_new_names_are_exported
+    self.assertFalse(
+    ~~~~~~~~~~~~~~~~^
+        hasattr(module, old),
+        ^^^^^^^^^^^^^^^^^^^^^
+        f"{module.__name__} ainda expõe o nome ambíguo {old}",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: True is not false : garbage_intel.supply_chain ainda expõe o nome ambíguo Dependency
+
+======================================================================
+FAIL: test_old_ambiguous_names_are_gone_and_new_names_are_exported (test_w6_fix_07.PublicNameCollisionTests.test_old_ambiguous_names_are_gone_and_new_names_are_exported) (module='garbage_intel.ir_dossier', name='OperationalDependency')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w6_fix_07.py", line 62, in test_old_ambiguous_names_are_gone_and_new_names_are_exported
+    self.assertFalse(
+    ~~~~~~~~~~~~~~~~^
+        hasattr(module, old),
+        ^^^^^^^^^^^^^^^^^^^^^
+        f"{module.__name__} ainda expõe o nome ambíguo {old}",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: True is not false : garbage_intel.ir_dossier ainda expõe o nome ambíguo Dependency
+
+======================================================================
+FAIL: test_old_ambiguous_names_are_gone_and_new_names_are_exported (test_w6_fix_07.PublicNameCollisionTests.test_old_ambiguous_names_are_gone_and_new_names_are_exported) (module='garbage_intel.hunt_timeline', name='TimelineEvent')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w6_fix_07.py", line 62, in test_old_ambiguous_names_are_gone_and_new_names_are_exported
+    self.assertFalse(
+    ~~~~~~~~~~~~~~~~^
+        hasattr(module, old),
+        ^^^^^^^^^^^^^^^^^^^^^
+        f"{module.__name__} ainda expõe o nome ambíguo {old}",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: True is not false : garbage_intel.hunt_timeline ainda expõe o nome ambíguo HuntEvent
+
+======================================================================
+FAIL: test_old_ambiguous_names_are_gone_and_new_names_are_exported (test_w6_fix_07.PublicNameCollisionTests.test_old_ambiguous_names_are_gone_and_new_names_are_exported) (module='garbage_intel.hunt_workbench', name='WorkbenchEvent')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w6_fix_07.py", line 62, in test_old_ambiguous_names_are_gone_and_new_names_are_exported
+    self.assertFalse(
+    ~~~~~~~~~~~~~~~~^
+        hasattr(module, old),
+        ^^^^^^^^^^^^^^^^^^^^^
+        f"{module.__name__} ainda expõe o nome ambíguo {old}",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: True is not false : garbage_intel.hunt_workbench ainda expõe o nome ambíguo HuntEvent
+
+======================================================================
+FAIL: test_old_ambiguous_names_are_gone_and_new_names_are_exported (test_w6_fix_07.PublicNameCollisionTests.test_old_ambiguous_names_are_gone_and_new_names_are_exported) (module='garbage_intel.ir_dossier', name='DossierStatement')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_w6_fix_07.py", line 62, in test_old_ambiguous_names_are_gone_and_new_names_are_exported
+    self.assertFalse(
+    ~~~~~~~~~~~~~~~~^
+        hasattr(module, old),
+        ^^^^^^^^^^^^^^^^^^^^^
+        f"{module.__name__} ainda expõe o nome ambíguo {old}",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: True is not false : garbage_intel.ir_dossier ainda expõe o nome ambíguo Statement
+
+----------------------------------------------------------------------
+Ran 4249 tests in 1258.157s
+
+FAILED (failures=13, errors=2, skipped=5)

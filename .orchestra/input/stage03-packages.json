@@ -1,0 +1,340 @@
+{
+  "stage": "03",
+  "domain": "Anomalias — séries temporais",
+  "source_plan": ".orchestra/results/stage01/review-05.md",
+  "packages": [
+    {
+      "id": "P01",
+      "title": "Series shared primitives",
+      "objective": "Implement the pure, stdlib-only primitives (coerce_events, timestamp normalisation, stable SHA-256 series keys, bounds) that every other series module imports.",
+      "files": [
+        "garbage_intel/series_common.py",
+        "tests/test_series_common.py",
+        "docs/SERIES_COMMON.md"
+      ],
+      "depends_on": [],
+      "priority": "high",
+      "criteria": [
+        "coerce_events gives identical canonical records for list, {'events': ...}, JSON string and bytes",
+        "input is never mutated (assert with copy.deepcopy) and canonical SHA-256 is stable across dict key orders",
+        "malformed entries counted in totals.skipped; non bytes/text types raise TypeError; oversized input truncated=True at 20000 events",
+        "at least 12 tests pass in python3 -m unittest tests.test_series_common -v"
+      ]
+    },
+    {
+      "id": "P02",
+      "title": "Series inventory and catalog",
+      "objective": "Group imported events into stable, deduplicated series with provenance kept separate.",
+      "files": [
+        "garbage_intel/series_catalog.py",
+        "tests/test_series_catalog.py",
+        "docs/SERIES_CATALOG.md"
+      ],
+      "depends_on": [
+        "T001"
+      ],
+      "priority": "high",
+      "criteria": [
+        "two logically identical series in different input orders yield identical series_id and catalog JSON",
+        "undated events counted but never fused; provenance systems kept in separate entries",
+        "duplicate native ids and duplicate raw contents both reported; result has totals, issues, notes, valid",
+        "no people fields are read; python3 -m unittest tests.test_series_catalog -v passes"
+      ]
+    },
+    {
+      "id": "P03",
+      "title": "Persistent sidecar series index",
+      "objective": "Build a deterministic serializable series index with explicit operator-supplied path persistence and no database change.",
+      "files": [
+        "garbage_intel/series_index.py",
+        "tests/test_series_index.py",
+        "docs/SERIES_INDEX.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "build_series_index round-trips byte-identically under json.dumps(sort_keys=True)",
+        "query_series_index returns at most limit entries sorted by series_id and honours signature/provenance/time filters",
+        "read_index rejects files over 10 MiB or malformed content with ValidationError; write_index uses temp+replace and refuses paths outside the caller directory",
+        "no import of db.py, no SQL, no schema change; python3 -m unittest tests.test_series_index -v passes"
+      ]
+    },
+    {
+      "id": "P04",
+      "title": "Series validation",
+      "objective": "Provide per-record schema validation with stable, documented reason codes.",
+      "files": [
+        "garbage_intel/series_validation.py",
+        "tests/test_series_validation.py",
+        "docs/SERIES_VALIDATION.md"
+      ],
+      "depends_on": [
+        "T001"
+      ],
+      "priority": "high",
+      "criteria": [
+        "invalid timestamp, missing required field, unknown field and duplicate id map to documented reason codes",
+        "series_schema_report aggregates counts deterministically; malformed records never raise; bad argument types raise TypeError/ValueError",
+        "more than 20000 events truncated with a counter; timezone declarations cross-checked via review_timezone_divergence",
+        "python3 -m unittest tests.test_series_validation -v passes"
+      ]
+    },
+    {
+      "id": "P05",
+      "title": "Series integrity seal",
+      "objective": "Implement series-level tamper evidence with SHA-256 and a per-record hash chain.",
+      "files": [
+        "garbage_intel/series_integrity.py",
+        "tests/test_series_integrity.py",
+        "docs/SERIES_INTEGRITY.md"
+      ],
+      "depends_on": [
+        "T001"
+      ],
+      "priority": "high",
+      "criteria": [
+        "reordering, editing or deleting one record sets valid=False and reports the correct first_mismatch_index",
+        "identical events with different dict key order produce the same head; declared-digest mismatch is an issue not an exception",
+        "output notes state this is not a digital signature or trusted timestamp; input not mutated",
+        "python3 -m unittest tests.test_series_integrity -v passes"
+      ]
+    },
+    {
+      "id": "P06",
+      "title": "Rule-based series classifier",
+      "objective": "Close the planned classification capability with a deterministic stdlib rule-based classifier.",
+      "files": [
+        "garbage_intel/series_classifier.py",
+        "tests/test_series_classifier.py",
+        "docs/SERIES_CLASSIFIER.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "synthetic flat, spike, drop and gap fixtures classify as flat, spiky, falling and gappy; too few samples yields insufficient",
+        "bucket_seconds<=0, window<=0 or threshold<=0 raise ValueError; every class carries reason codes and evidence counts",
+        "deterministic, non-mutating; docs say lead for review not attribution and confirm no scikit-learn",
+        "python3 -m unittest tests.test_series_classifier -v passes"
+      ]
+    },
+    {
+      "id": "P07",
+      "title": "Unified series explanation",
+      "objective": "Compose annotation, timezone and anomaly primitives into one provenance-carrying explanation flow.",
+      "files": [
+        "garbage_intel/series_explain.py",
+        "tests/test_series_explain.py",
+        "docs/SERIES_EXPLAIN.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002",
+        "T006"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "output contains notes, reasons, evidence_refs, totals and every statement carries its source",
+        "annotated events are copies (input unchanged via copy.deepcopy); no causal claim from mere proximity",
+        "unknown annotation category rejected; deterministic; python3 -m unittest tests.test_series_explain -v passes"
+      ]
+    },
+    {
+      "id": "P08",
+      "title": "Series export serializers",
+      "objective": "Provide bounded, deterministic, escaped JSON/CSV/Markdown export of series data.",
+      "files": [
+        "garbage_intel/series_export.py",
+        "tests/test_series_export.py",
+        "docs/SERIES_EXPORT.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002"
+      ],
+      "priority": "high",
+      "criteria": [
+        "JSON round-trip preserves series_id and provenance; CSV quotes newlines/commas and prefixes formula-like cells",
+        "Markdown escapes record content; exceeding the cap sets truncated=True",
+        "functions return str/bytes only with no file or network write; unknown format raises ValidationError",
+        "python3 -m unittest tests.test_series_export -v passes"
+      ]
+    },
+    {
+      "id": "P09",
+      "title": "Series report generation",
+      "objective": "Build a series-specific section selector composing inventory, validation, classification, explanation, integrity and export.",
+      "files": [
+        "garbage_intel/series_report.py",
+        "tests/test_series_report.py",
+        "docs/SERIES_REPORT.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002",
+        "T004",
+        "T006",
+        "T007",
+        "T008",
+        "T005"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "default render includes all six sections plus a generated method statement; any known subset can be selected",
+        "unknown section or format raises ValidationError; output deterministic and all record content escaped",
+        "no data leaves the process; python3 -m unittest tests.test_series_report -v passes"
+      ]
+    },
+    {
+      "id": "P10",
+      "title": "Offline series watch",
+      "objective": "Implement manual baseline/change tracking for series with capped history and explicit-path state.",
+      "files": [
+        "garbage_intel/series_watch.py",
+        "tests/test_series_watch.py",
+        "docs/SERIES_WATCH.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002",
+        "T003",
+        "T005"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "first run status=baseline, identical second run unchanged, changed run changed with added/removed series ids",
+        "due_series_watches produces one catch-up after missed slots, never a burst; history capped at 50 and diff at 500",
+        "state written atomically only to an explicit operator path; no import of net, no webhook, no background thread",
+        "python3 -m unittest tests.test_series_watch -v passes"
+      ]
+    },
+    {
+      "id": "P11",
+      "title": "Read-only series API wiring",
+      "objective": "Expose additive read-only HTTP routes under /api/series/* gated on the analytics module.",
+      "files": [
+        "garbage_intel/api.py",
+        "tests/test_series_api.py"
+      ],
+      "depends_on": [
+        "T002",
+        "T003",
+        "T004",
+        "T005",
+        "T006",
+        "T007",
+        "T008",
+        "T009",
+        "T010"
+      ],
+      "priority": "high",
+      "criteria": [
+        "routes inventory, validate, classify, explain, export, report, integrity, index and watch accept only documented fields and reject unknown fields",
+        "all routes read-only with no case/schema mutation; disabled analytics yields ModuleDisabledError; body caps respected",
+        "_STATIC_FILES contains views-series.js; no migration and schema version remains 20",
+        "python3 -m unittest tests.test_series_api -v passes"
+      ]
+    },
+    {
+      "id": "P12",
+      "title": "Series UI wiring",
+      "objective": "Add one vanilla-JS screen driving the read-only series routes, with additive nav integration.",
+      "files": [
+        "web/views-series.js",
+        "web/index.html",
+        "web/app.js"
+      ],
+      "depends_on": [
+        "T011"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "node --check web/views-series.js passes and tests.test_ui_assets still passes",
+        "nav entry hidden when analytics disabled; all rendered record content escaped; no eval and no people/username fields",
+        "exactly one script tag added to index.html and exactly one additive G.NAV item in app.js"
+      ]
+    },
+    {
+      "id": "P13",
+      "title": "Series integration and negative matrix",
+      "objective": "Prove the nine open capabilities compose offline and that all failure modes fail closed.",
+      "files": [
+        "tests/test_series_integration.py"
+      ],
+      "depends_on": [
+        "T002",
+        "T003",
+        "T004",
+        "T005",
+        "T006",
+        "T007",
+        "T008",
+        "T009",
+        "T010",
+        "T011"
+      ],
+      "priority": "high",
+      "criteria": [
+        "one end-to-end flow covers inventory, index round-trip, validate, seal/verify, classify, explain, export, report and watch",
+        "negative cases cover tampered seal, malformed/oversized index, unknown API fields, oversized input, disabled module, provenance fusion attempt and a socket guard",
+        "all files written only under tempfile.TemporaryDirectory; python3 -m unittest tests.test_series_integration -v passes"
+      ]
+    },
+    {
+      "id": "P14",
+      "title": "Series docs and status bookkeeping",
+      "objective": "Make capability closure auditable with docs, README and updated status artifacts.",
+      "files": [
+        "docs/SERIES_ANALYSIS.md",
+        "README.md",
+        "docs/implementation/FEATURE_STATUS.json",
+        "docs/implementation/MASTER_ROADMAP.md"
+      ],
+      "depends_on": [
+        "T001",
+        "T002",
+        "T003",
+        "T004",
+        "T005",
+        "T006",
+        "T007",
+        "T008",
+        "T009",
+        "T010",
+        "T011",
+        "T012",
+        "T013"
+      ],
+      "priority": "medium",
+      "criteria": [
+        "all 9 Anomalias rows move to existing with evidence citing exact new functions and tests; the 3 formerly existing rows keep citations",
+        "status counts become existing 207 / partial 348 / planned 134 / needs_research 43 with total 732 unchanged",
+        "README gains one capability row and one offline-doc bullet; no claim of live monitoring, attribution or people data",
+        "python3 -m json.tool docs/implementation/FEATURE_STATUS.json >/dev/null and git diff --check both clean"
+      ]
+    }
+  ],
+  "shared_contract": {
+    "module": "garbage_intel/series_common.py",
+    "api": [
+      "coerce_events(list | {\"events\":...} | JSON text | bytes) -> list[dict]",
+      "normalise_timestamp(value) -> ISO-8601 UTC string",
+      "series_key(events) / series_id(events) -> stable SHA-256 over canonical events",
+      "ValidationError, SeriesLimitError",
+      "MAX_EVENTS=20000, MAX_SERIES=500, MAX_TEXT=100000, MAX_INDEX_BYTES=10485760",
+      "Result(valid, issues, notes, totals, as_dict())"
+    ],
+    "rules": [
+      "stdlib only, offline, no network, no execution of input",
+      "caller-supplied bytes/exports only; never mutate input",
+      "malformed data -> issues with stable reason codes; invalid types -> TypeError/ValueError",
+      "no people/username fields; no attribution; read-only by default"
+    ]
+  },
+  "task_id_convention": "Task ID T00N corresponds to work package P0N (e.g. P02 -> T002)."
+}

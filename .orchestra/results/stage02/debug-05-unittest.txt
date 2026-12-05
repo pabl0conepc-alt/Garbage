@@ -1,0 +1,62 @@
+======================================================================
+ERROR: test_absolute_pointer_escape_is_refused (tests.test_git_model.PointerConfinementTests.test_absolute_pointer_escape_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_git_model.py", line 433, in test_absolute_pointer_escape_is_refused
+    self._make_gitdir(outside)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_git_model.py", line 405, in _make_gitdir
+    with open(os.path.join(objects, oid[:2], oid[2:]), "wb") as stream:
+         ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/var/tmp/tmpe6v0in6r/outside-git/objects/cc/cccccccccccccccccccccccccccccccccccccc'
+
+======================================================================
+ERROR: test_in_scope_pointer_updates_provenance (tests.test_git_model.PointerConfinementTests.test_in_scope_pointer_updates_provenance)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_git_model.py", line 464, in test_in_scope_pointer_updates_provenance
+    oid = self._make_gitdir(git_dir)
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_git_model.py", line 405, in _make_gitdir
+    with open(os.path.join(objects, oid[:2], oid[2:]), "wb") as stream:
+         ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/var/tmp/tmpf622l87c/scope/meta/git/objects/cc/cccccccccccccccccccccccccccccccccccccc'
+
+======================================================================
+ERROR: test_parent_traversal_pointer_is_refused (tests.test_git_model.PointerConfinementTests.test_parent_traversal_pointer_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_git_model.py", line 424, in test_parent_traversal_pointer_is_refused
+    oid = self._make_gitdir(outside)
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_git_model.py", line 405, in _make_gitdir
+    with open(os.path.join(objects, oid[:2], oid[2:]), "wb") as stream:
+         ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/var/tmp/tmp3cdusd8f/outside-git/objects/cc/cccccccccccccccccccccccccccccccccccccc'
+
+======================================================================
+ERROR: test_symlinked_gitdir_escape_is_refused (tests.test_git_model.PointerConfinementTests.test_symlinked_gitdir_escape_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_git_model.py", line 440, in test_symlinked_gitdir_escape_is_refused
+    self._make_gitdir(outside)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_git_model.py", line 405, in _make_gitdir
+    with open(os.path.join(objects, oid[:2], oid[2:]), "wb") as stream:
+         ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/var/tmp/tmpcdomer04/outside-git/objects/cc/cccccccccccccccccccccccccccccccccccccc'
+
+======================================================================
+ERROR: test_symlinked_objects_dir_escape_is_refused (tests.test_git_model.PointerConfinementTests.test_symlinked_objects_dir_escape_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_git_model.py", line 451, in test_symlinked_objects_dir_escape_is_refused
+    self._make_gitdir(os.path.dirname(outside_objects))
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/pablo/Documentos/Projeto Padrão/Garbage/tests/test_git_model.py", line 405, in _make_gitdir
+    with open(os.path.join(objects, oid[:2], oid[2:]), "wb") as stream:
+         ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/var/tmp/tmp8waf0zxp/objects/cc/cccccccccccccccccccccccccccccccccccccc'
+
+----------------------------------------------------------------------
+Ran 199 tests in 0.958s
+
+FAILED (errors=5)

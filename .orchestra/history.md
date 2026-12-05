@@ -1,0 +1,137 @@
+# Orchestra history — Garbage backlog
+
+- [01:18] Run initialized (fresh): 59,292 proposals reduced to 732 capabilities. Previous empty .orchestra/ left untouched.
+- [04:20] Decomposer completed — 39 tasks in 1 wave (Stage 01 audit). Input classified as rich.
+- [04:20] Auto-approved DAG (autonomy: full_auto). Branch feat/backlog-orchestration created.
+- [01:20] Dispatched 39 Stage-01 audit agents (full_auto, wave 1). Heartbeats written.
+- [01:21] T001 (Stage 01 audit slice 01) — done. 19 capabilities: 4 existing, 14 partial, 1 planned; gaps in time-series classifier and Windows cross-artifact correlation
+- [01:21] T002 (Stage 01 audit slice 02) — done. 19 capabilities: 7 partial, 12 planned; gaps in grants/PostgreSQL support and Windows parser correctness bugs
+- [01:22] T039 (Stage 01 audit slice 39) — done. 10 capabilities: all planned (audio/FFmpeg/spectrogram absent); no audio data model or output wiring
+- [01:22] T017 (Stage 01 audit slice 17) — done. 19 capabilities: all planned (no Git fsck object reader, no bounded Nmap XML parser)
+- [01:22] T007 (Stage 01 audit slice 07) — done. 19 capabilities: 5 existing, 2 partial, 12 planned; OCI inventory covered, OpenSCAP and DAST readers absent
+- [01:22] T006 (Stage 01 audit slice 06) — done. 19 capabilities: 6 existing, 13 partial; cloud posture covered, OpenSCAP/Steampipe/ScoutSuite adapters absent
+- [01:23] T032 (Stage 01 audit slice 32) — done. 19 capabilities: 1 existing, 10 partial, 8 needs_research (Schemathesis unavailable); X.509 chain flows shallow
+- [01:23] T024 (Stage 01 audit slice 24) — done. 19 capabilities: 2 existing, 10 partial, 7 planned; OpenTelemetry/Loki absent, STIX lifecycle shallow
+- [01:23] T036 (Stage 01 audit slice 36) — done. 19 capabilities: 4 existing, 8 partial, 7 planned; video frames absent, EVTX BinXML not expanded
+- [01:23] T005 (Stage 01 audit slice 05) — done. 19 capabilities: 11 existing, 8 partial; AWS/Azure covered, no cloud-to-format export pipeline
+- [01:23] T009 (Stage 01 audit slice 09) — done. 19 capabilities: 11 existing, 6 partial, 2 planned; dependency explain/correlate gaps
+- [01:23] T025 (Stage 01 audit slice 25) — done. 19 capabilities: 10 existing, 8 partial, 1 planned; PCAP explainer absent, no continuous monitoring
+- [01:23] T030 (Stage 01 audit slice 30) — done. 19 capabilities: 5 existing, 2 partial, 12 planned; AI prompt filters absent
+- [01:23] T018 (Stage 01 audit slice 18) — done. 19 capabilities: 3 existing, 13 partial, 3 planned; no osquery/Fleet/Nmap parsers
+- [01:23] T026 (Stage 01 audit slice 26) — done. 19 capabilities: 5 existing, 14 needs_research (Velociraptor/VQL absent, SAST AST flows absent)
+- [01:23] T003 (Stage 01 audit slice 03) — done. 19 capabilities: 4 existing, 12 partial, 3 planned; no cross-workflow correlation or CAPA export
+- [01:23] T004 (Stage 01 audit slice 04) — done. 19 capabilities: 4 existing, 10 partial, 5 planned; carving family lacks extraction, integrity verdicts missing
+- [01:23] T012 (Stage 01 audit slice 12) — done. 19 capabilities: 4 existing, 15 partial; no domain-specific export/report flows for functions/executables
+- [01:23] T020 (Stage 01 audit slice 20) — done. 19 capabilities: all partial; MISP taxonomy data model absent, no combined journald+auth flow
+- [01:23] T023 (Stage 01 audit slice 23) — done. 19 capabilities: 4 partial, 15 planned; OCR/IPTC/XMP and observability pipeline absent
+- [01:23] T027 (Stage 01 audit slice 27) — done. 19 capabilities: 8 existing, 11 partial; no continuous SBOM tracking or AST-level correlation
+- [01:23] T016 (Stage 01 audit slice 16) — done. 19 capabilities: 7 existing, 7 partial, 5 planned; no git object/ref/pack reader, IaC explain absent
+- [01:24] T008 (Stage 01 audit slice 08) — done. 19 capabilities: 15 partial, 4 planned; no offline DAST/ZAP flow, DNS taxonomy absent
+- [01:24] T029 (Stage 01 audit slice 29) — done. 19 capabilities: 6 existing, 13 partial; no STIX change detection/integrity or persistent index
+- [01:24] T013 (Stage 01 audit slice 13) — done. 19 capabilities: 6 existing, 10 partial, 3 planned; firmware partition+string flow absent
+- [01:24] T022 (Stage 01 audit slice 22) — done. 19 capabilities: 4 existing, 14 partial, 1 planned; media XMP/IPTC absent
+- [01:24] T038 (Stage 01 audit slice 38) — done. 19 capabilities: 2 existing, 15 partial, 2 planned; YARA covered, audio absent
+- [01:24] T034 (Stage 01 audit slice 34) — done. 19 capabilities: 4 existing, 9 partial, 6 needs_research; no Rekor/transparency-log model
+- [01:24] T015 (Stage 01 audit slice 15) — done. 19 capabilities: 4 existing, 15 partial; IAM/IDS flows lack provenance and JSON Lines output
+- [01:24] T021 (Stage 01 audit slice 21) — done. 19 capabilities: 10 partial, 9 needs_research; no Volatility 3 or MISP event model
+- [01:24] T037 (Stage 01 audit slice 37) — done. 19 capabilities: 5 existing, 14 partial; Registry export/report/index and monitoring absent
+- [01:24] T031 (Stage 01 audit slice 31) — done. 19 capabilities: 16 existing, 3 partial; supply-chain tracking/export and TLS chain validation gaps
+- [01:25] T028 (Stage 01 audit slice 28) — done. 19 capabilities: 11 existing, 6 partial, 2 planned; no STIX bundle diff or SPDX explain
+- [01:25] T019 (Stage 01 audit slice 19) — done. 19 capabilities: 7 existing, 11 partial, 1 planned; no K8s digest integrity or licence linkage
+- [01:25] T011 (Stage 01 audit slice 11) — done. 19 capabilities: 10 existing, 9 partial; no unified document integrity verdict or email export/index
+- [01:25] T010 (Stage 01 audit slice 10) — done. 19 capabilities: 8 existing, 11 partial; no cross-image correlation or document-specific index/export
+- [01:25] T014 (Stage 01 audit slice 14) — done. 19 capabilities: 4 existing, 14 partial, 1 planned; Git history family shallow, vuln reporting incomplete
+- [01:25] T033 (Stage 01 audit slice 33) — done. 19 capabilities: 3 existing, 16 planned; threat modeling and API testing absent
+- [01:25] T035 (Stage 01 audit slice 35) — done. 19 capabilities: 5 existing, 7 partial, 7 planned; Rekor proofs and video frames absent
+- [01:25] Wave 1 complete — 39/39 Stage-01 audit tasks done. 732/732 capabilities classified (192 existing, 352 partial, 151 planned, 37 needs_research, 0 rejected).
+- [01:29] D09 (Stage 01 debug) — done. 76 classifications checked, 2 status inconsistencies found (Testes de API, Transparência/Rekor).
+- [01:29] D04 (Stage 01 debug) — done. 76 classifications verified; 4 citation defects, no status changes.
+- [01:29] D01 (Stage 01 debug) — done. 76 verified; 1 false existing (comparar Prefetch/Amcache/LNK -> partial).
+- [01:30] D10 (Stage 01 debug) — done. 48 verified, JSON/roadmap consistent, 4 YARA status corrections recommended.
+- [01:30] D03 (Stage 01 debug) — done. 76 verified; 2 duplicate marks and 1 FTS5 evidence claim need correction.
+- [01:30] D07 (Stage 01 debug) — done. 76 verified; 4 row-level corrections (PCAP export, 3 SAST AST rows).
+- [01:31] D06 (Stage 01 debug) — done. 76 verified; 2 false existing (Metadados de rede) corrected.
+- [01:31] D02 (Stage 01 debug) — done. 76 verified; 3 partial->planned corrections (GCP/Configuração segura).
+- [01:31] D05 (Stage 01 debug) — done. 76 verified; 8 citation defects, no status changes.
+- [01:33] D08 (Stage 01 debug) — done. 76 verified; 9 non-blocking evidence defects.
+- [01:33] Fase B complete — 10 debug agents verified 760 classifications; 20 status corrections applied.
+- [01:37] R1 blocking fixes applied: audit counts synced, DAG repaired, 78 citations normalised.
+- [01:38] Fase B complete — 10 debug agents verified 760 classifications; 0 status corrections applied.
+- [01:38] R1 (Fase C) — 3 blocking fixes applied and verified: audit counts, DAG counters, 1294 resolving citations.
+- [01:38] R4 (Fase C) — feasibility review done. Priority: Git objects/refs/packs (33 caps), STIX/MISP/OpenCTI (33), Nmap XML (12). Open count corrected to 551.
+- [01:40] R3 fixes applied: 7 downgrades, 4 evidence rewrites, 45 reports annotated.
+- [01:40] R2 (Fase C) — 0 policy violations found across 732 capabilities.
+- [01:40] Stage 02 decomposed — 11 tasks across 7 waves.
+- [01:41] ETAPA 002 wave 1 — dispatched 7 implementation agents (P01-P07).
+- [01:45] T007 — done. P07 implemented explain/export/report/track verbs, 37 tests passing
+- [01:46] T006 — done. P06 implemented validate/verify_integrity verbs, 19 tests passing
+- [01:46] T001 — done. P01 implemented git_model contract, 30 tests passing
+- [01:47] T003 — done. P03 implemented Git refs/HEAD/packed-refs reader, 19 tests passing
+- [01:48] T005 — done. P05 implemented compare/detect_changes/correlate verbs, 30 tests passing; cross-module check 191 tests OK
+- [01:49] T004 — done. P04 implemented inventory/classify/index verbs, 21 tests passing
+- [01:52] T002 — done. P02 implemented Git loose object/pack index/delta reader, 37 tests passing
+- [01:52] ETAPA 002 wave 2 — dispatched P08-P11; core 7 modules verified with 193 passing tests.
+- [01:59] T010 — done. P10 integration and negative matrix, 9 tests passing
+- [01:59] T011 — done. P11 docs/status bookkeeping, 24 Git rows closed
+- [02:00] T009 — done. P09 Git UI wiring, node-check and web surface tests passing
+- [02:02] T008 — done. P08 read-only Git API, 14 tests passing after integration fixes
+- [02:03] ETAPA 002 Fase A complete — 11/11 tasks, 216 Git tests OK.
+- [02:05] D02 (ETAPA 002 debug) — fixed duplicate __all__ entry; w3 consistency OK.
+- [02:06] D07 (ETAPA 002 debug) — security PASS with 2 advisories (gitdir containment, bounded zlib in refs).
+- [02:06] D03 (ETAPA 002 debug) — fixed G-1180 coverage drift; 15 tests OK.
+- [02:08] D07 advisory fixed: bounded zlib inflation in git_refs tag peeling, 20 tests OK.
+- [02:09] D07 advisory fixed: gitdir containment enforced, 35 tests OK.
+- [02:10] D05 (ETAPA 002 debug) — 9 logic bugs found in Git core; fixes dispatched to module owners.
+- [02:10] D10 (ETAPA 002 debug) — PASS: no dependency/architecture regressions; schema 20 intact.
+- [02:11] D06 (ETAPA 002 debug) — 1 API defect: GitLimitError not normalised to standard 413 code.
+- [02:12] D01 (ETAPA 002 debug) — ambiguous public names fixed; 26 tests OK.
+- [02:16] All 9 D05 bugs fixed by module owners; core Git suite green.
+- [02:17] D08 (ETAPA 002 debug) — conditional pass; 37 citations refreshed, progress/task boxes synced.
+- [09:58] D04 (ETAPA 002 debug) — doc/test-count guards fixed (4465/5, 306 routes).
+- [09:59] R1 (ETAPA 002 review) — PASS: architecture sound, 213 tests OK; citations refreshed.
+- [10:00] R5 (ETAPA 002 review) — Stage 003 plan validated; 4 corrections applied (counts, deps, UI test, contract).
+- [10:01] R2 (ETAPA 002 review) — PASS/COMPLIANT, 237 Git tests OK, no policy violations.
+- [10:03] R4 (ETAPA 002 review) — 4 doc defects fixed; 12 citations refreshed; awaiting measured suite count.
+- [10:06] R3 (ETAPA 002 review) — PASS; low peel-after-comment defect fixed in git_refs.
+- [10:07] ETAPA 002 Fase C complete — 5 reviewers: R1 PASS, R2 PASS/COMPLIANT, R3 PASS, R4 conditional (doc fixes applied), R5 plan validated/corrected.
+- [10:07] Stage 03 decomposed — 14 tasks across 8 waves.
+- [10:08] ETAPA 003 wave 1 — dispatched 14 implementation agents (Anomalias / séries temporais).
+- [10:32] T001 — done. P01 series_common primitives, 28 tests passing
+- [10:32] T005 — done. P05 series integrity hash chain, 24 tests passing
+- [10:32] T006 — done. P06 rule-based series classifier, 28 tests passing
+- [10:33] T007 — done. P07 series explanation flow, 11 tests passing
+- [10:33] T004 — done. P04 series validation, 24 tests passing
+- [10:35] T003 — done. P03 series sidecar index, 24 tests passing
+- [10:35] T008 — done. P08 series export serializers, 24 tests passing
+- [10:36] T009 — done. P09 series report composition, 29 tests passing
+- [10:36] T012 — done. P12 series UI wiring, node-check and 11 UI asset tests passing
+- [10:36] T010 — done. P10 series offline watch, 34 tests passing
+- [10:37] T013 — done. P13 series integration and negative matrix, 10 tests passing
+- [10:38] T002 — done. P02 series catalog, 17 tests passing
+- [10:39] T014 — done. P14 docs/status bookkeeping, 9 Anomalias rows closed (207/348/134/43)
+- [10:40] T011 — done. P11 read-only series API, 20 tests passing
+- [10:48] D09 (ETAPA 003 debug) — PASS: 273/273 series tests; route guard updated to 315.
+- [10:50] D10 (ETAPA 003 debug) — PASS with 3 non-blocking advisories; no policy violations.
+- [10:53] D08 defects fixed: route guards 315, PROGRESS updated, stale citation repaired.
+- [11:30] ETAPA 003 Fase B complete — 10 agents, 43 bugs fixed across series modules and API.
+- [11:02] R5 (ETAPA 003 review) — Stage 004 plan corrected (UI suite, counts 240/321/131/40, roadmap headers).
+- [11:45] R2 (ETAPA 003 review) — BLOCKING people-field leak in series_index provenance; fix dispatched.
+- [11:50] R4 defects fixed: progress, known failures, DAG, collector, route comment, TESTING doc.
+- [11:55] R1 (ETAPA 003 review) — PASS with findings; 323 series tests OK; medium API/watch semantics finding noted.
+- [12:00] R2-01 fixed — series_index provenance filtered recursively; 35 tests OK, HTTP-level probe clean.
+- [12:05] ETAPA 003 Fase C complete — R1 PASS, R2 blocking leak fixed, R3 PASS (43 fixes verified), R4 bookkeeping fixed, R5 plan corrections applied.
+- [11:10] Stage 04 decomposed — 10 tasks across 7 waves.
+- [11:10] ETAPA 004 wave 1 — dispatched 10 CTI bundle agents (33 capabilities).
+- [11:14] T008 — done. P08 CTI bundle UI wiring, node-check and 11 UI asset tests passing
+- [11:15] T001 — done. P01 CTI bundle shared model, 33 tests passing
+- [11:31] T004 — done. P04 CTI compare/detect/correlate verbs, 34 tests passing
+- [11:35] T009 — done. P09 CTI integration and negatives, 9 tests passing
+- [11:35] T002 — done. P02 CTI bundle readers (STIX/MISP/OpenCTI), 28 tests passing
+- [11:36] T006 — done. P06 CTI reporting verbs, 61 tests passing
+- [11:37] T005 — done. P05 CTI validation/integrity verbs, 30 tests passing
+- [11:37] T003 — done. P03 CTI inventory/classify/index verbs, 43 tests passing
+- [11:38] T010 — done. P10 CTI docs/status bookkeeping, 33 rows closed (240/321/131/40)
+- [11:39] T007 — done. P07 read-only CTI API, 13 tests passing
+- [12:40] D07 (ETAPA 004 debug) — PROGRESS/KNOWN_FAILURES synced to ETAPA 004 closure.
+- [21:06] ETAPA 004 Fase C — reviewer sub-agents blocked by free usage limit; orchestrator direct verification recorded (293 CTI tests OK).
+- [21:11] ETAPA 005 implemented directly by orchestrator: 12 Nmap capabilities, 20 offline tests, 12 API routes, UI.
