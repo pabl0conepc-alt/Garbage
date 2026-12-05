@@ -9,6 +9,7 @@ from unittest.mock import patch
 from garbage_intel.oci_inventory import (
     OCI_MANIFEST_MEDIA_TYPES,
     compare_digests,
+    explain_manifest,
     layer_report,
     sha256_digest,
     validate_manifest,
@@ -297,6 +298,55 @@ class LayerReportTests(unittest.TestCase):
         manifest["layers"][1]["size"] = len(multi)
         report = layer_report(manifest, blobs={sha256_digest(multi): multi})
         self.assertIsNone(report["layers"][1]["size_uncompressed"])
+
+
+class ExplainManifestTests(unittest.TestCase):
+    def test_explains_verified_manifest_and_layers(self):
+        result = explain_manifest(make_manifest(), blobs=exported_blobs())
+        self.assertIn("2 layer(s)", result["summary"])
+        self.assertEqual(result["facts"]["verified"], 3)
+        self.assertEqual(result["facts"]["mismatch"], 0)
+        self.assertEqual(result["facts"]["not_exported"], 0)
+        self.assertEqual([item["code"] for item in result["layers"]],
+                         ["layer_digest_verified", "layer_digest_verified"])
+        self.assertEqual(result["reason_codes"], ["all_digests_verified"])
+        self.assertEqual(result["problems"], [])
+        self.assertEqual(result, explain_manifest(make_manifest(), blobs=exported_blobs()))
+
+    def test_explains_mismatch_and_not_exported(self):
+        blobs = exported_blobs()
+        bad = sha256_digest(LAYER_PLAIN)
+        blobs[bad] = b"tampered"
+        del blobs[sha256_digest(LAYER_GZIP)]
+        result = explain_manifest(make_manifest(), blobs=blobs)
+        self.assertEqual(result["layers"][0]["code"], "layer_digest_mismatch")
+        self.assertEqual(result["layers"][1]["code"], "layer_not_exported")
+        self.assertIn("digest_mismatch", result["reason_codes"])
+        self.assertIn("blobs_not_exported", result["reason_codes"])
+        self.assertTrue(any(line.startswith("problem: ") for line in result["lines"]))
+
+    def test_explains_inventory_comparison(self):
+        full = {"config": sha256_digest(CONFIG),
+                "layers": [sha256_digest(LAYER_PLAIN), sha256_digest(LAYER_GZIP)]}
+        result = explain_manifest(make_manifest(), inventory=full)
+        self.assertTrue(result["facts"]["inventory_match"])
+        self.assertIn("inventory_match", result["reason_codes"])
+        partial = {"config": sha256_digest(CONFIG), "layers": [sha256_digest(LAYER_PLAIN)]}
+        result = explain_manifest(make_manifest(), inventory=partial)
+        self.assertFalse(result["facts"]["inventory_match"])
+        self.assertIn("inventory_mismatch", result["reason_codes"])
+
+    def test_explains_sizes_from_layer_report(self):
+        result = explain_manifest(make_manifest(), blobs=exported_blobs())
+        gzip_layer = result["layers"][1]
+        self.assertEqual(gzip_layer["size_uncompressed"], len(LAYER_UNCOMPRESSED))
+        self.assertEqual(gzip_layer["size_compressed"], len(LAYER_GZIP))
+
+    def test_rejects_invalid_manifest(self):
+        bad = make_manifest()
+        bad["schemaVersion"] = 1
+        with self.assertRaises(ValidationError):
+            explain_manifest(bad)
 
 
 class OfflineTests(unittest.TestCase):
