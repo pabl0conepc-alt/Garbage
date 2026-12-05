@@ -334,9 +334,7 @@ class LocalVaultTests(unittest.TestCase):
             self.assertIsInstance(vault.initialize(self.PASSWORD), bool)
             self.assertTrue(vault.exists())
             self.assertTrue(vault.is_unlocked())
-            if os.name == "posix":
-                # Windows has no POSIX mode bits: the vault still restricts the
-                # path, but st_mode cannot express 0o600 there.
+            if os.name == "posix":  # Windows protects the file with ACLs
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertNotIn(self.PASSWORD, path.read_text(encoding="utf-8"))
 

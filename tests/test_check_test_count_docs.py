@@ -39,7 +39,7 @@ def claim(run: int, skipped: int, passed: int | None = None) -> str:
 
 class GuardBaselineTests(unittest.TestCase):
     def test_measured_baseline_covers_three_current_documents(self):
-        self.assertEqual((guard.MEASURED_RUN, guard.MEASURED_SKIPPED), (5142, 34))
+        self.assertEqual((guard.MEASURED_RUN, guard.MEASURED_SKIPPED), (5296, 49))
         self.assertEqual(
             {path.name for path in guard.DEFAULT_PATHS},
             {"README.md", "DEVELOPMENT_STATUS.md", "TESTING.md"},

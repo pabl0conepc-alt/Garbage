@@ -132,8 +132,9 @@ class SeriesApiTests(unittest.TestCase):
         self.assertEqual(
             api._STATIC_FILES["views-series.js"], "text/javascript; charset=utf-8"
         )
-        self.assertEqual(db.SCHEMA_VERSION, 20)
-        self.assertEqual(len(db.MIGRATIONS), 20)
+        # 21 since the OSINT Investigation migration; this surface added none.
+        self.assertEqual(db.SCHEMA_VERSION, 21)
+        self.assertEqual(len(db.MIGRATIONS), 21)
         status, body = self.request("GET", "/views-series.js")
         self.assertEqual(status, 200)
         self.assertIn(b"window.GARBAGE", body)
@@ -189,7 +190,7 @@ class SeriesApiTests(unittest.TestCase):
             status, result = self.post(path, payload)
             self.assertEqual(status, 200, result)
         self.assertEqual(api.list_activities(self.database)["total"], before)
-        self.assertEqual(db.SCHEMA_VERSION, 20)
+        self.assertEqual(db.SCHEMA_VERSION, 21)
 
     def test_watch_route_does_not_write_a_state_file(self):
         before = sorted(p.name for p in Path(self.temp.name).iterdir())

@@ -1443,29 +1443,35 @@ def analyze_bytes(data: bytes, filename: str = "") -> dict[str, Any]:
         flags.extend(binary_flags)
         metadata["binary"] = header
     elif kind == "pcap":
-        capture = scan_capture(data)
-        structure = {"capture": capture}
-        metadata["capture"] = {
-            "format": capture["format"],
-            "packet_count": capture["packet_count"],
-            "link_type": capture["link_type"],
-        }
-        if capture["truncated"]:
-            findings.append(
-                {
-                    "level": "note",
-                    "code": "pcap-truncated",
-                    "message": "The capture ends in a truncated block; packet counts are limited to parsed data.",
-                }
-            )
-        if capture["names_truncated"]:
-            findings.append(
-                {
-                    "level": "note",
-                    "code": "pcap-name-limit",
-                    "message": "The capture contains more DNS/TLS/HTTP names than the 192-name display limit.",
-                }
-            )
+        try:
+            capture = scan_capture(data)
+        except ValidationError as exc:
+            # A damaged capture is reported like other unreadable structures
+            # instead of failing the whole file analysis.
+            flags.append(f"unreadable packet capture ({_brief_error(exc)})")
+        else:
+            structure = {"capture": capture}
+            metadata["capture"] = {
+                "format": capture["format"],
+                "packet_count": capture["packet_count"],
+                "link_type": capture["link_type"],
+            }
+            if capture["truncated"]:
+                findings.append(
+                    {
+                        "level": "note",
+                        "code": "pcap-truncated",
+                        "message": "The capture ends in a truncated block; packet counts are limited to parsed data.",
+                    }
+                )
+            if capture["names_truncated"]:
+                findings.append(
+                    {
+                        "level": "note",
+                        "code": "pcap-name-limit",
+                        "message": "The capture contains more DNS/TLS/HTTP names than the 192-name display limit.",
+                    }
+                )
     elif kind in {"png", "jpeg", "gif", "webp", "bmp"}:
         image = inspect_image(data)
         if image:

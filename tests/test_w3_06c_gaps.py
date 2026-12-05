@@ -13,7 +13,6 @@ Todos os artefatos são sintéticos e criados em diretórios temporários.
 
 import ast
 import json
-import os
 import pathlib
 import shutil
 import tempfile
@@ -169,10 +168,9 @@ class GapRegressionTests(unittest.TestCase):
         report = laa.relevant_apps_report(fake_home)
         payload = json.dumps(report, ensure_ascii=False)
         self.assertNotIn("analyst", payload)
-        # The mask keeps the platform separator (``\home\~`` on Windows).
-        masked_home = f"{os.sep}home{os.sep}~"
-        self.assertIn(masked_home, report["root"])
-        self.assertIn(masked_home, report["apps"][0]["path"])
+        # The mask keeps the host separator; compare with "/" on every OS.
+        self.assertIn("/home/~", report["root"].replace("\\", "/"))
+        self.assertIn("/home/~", report["apps"][0]["path"].replace("\\", "/"))
         self.assertNotIn("analyst", report["read"]["query"])
 
     def test_g0299_aggregate_masks_path_metadata(self):

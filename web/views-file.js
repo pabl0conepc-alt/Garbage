@@ -1009,6 +1009,9 @@
       }
       if (structure.capture) {
         const capture = structure.capture;
+        // IPv6 literals need brackets before a port, or "2001:db8::1:53" is ambiguous.
+        const endpoint = (address, port) => (address.includes(":") ? `[${address}]:${port}` : `${address}:${port}`);
+        const shownFlows = 12;
         sections.push(
           panel(
             {
@@ -1027,16 +1030,19 @@
             capture.flows?.length
               ? table({
                   columns: [
-                    { label: "ORIGEM", render: (row) => el("code", {}, `${row.source}:${row.source_port}`) },
-                    { label: "DESTINO", render: (row) => el("code", {}, `${row.destination}:${row.destination_port}`) },
+                    { label: "ORIGEM", render: (row) => el("code", {}, endpoint(row.source, row.source_port)) },
+                    { label: "DESTINO", render: (row) => el("code", {}, endpoint(row.destination, row.destination_port)) },
                     { label: "PROTOCOLO", render: (row) => badge(row.protocol.toUpperCase(), "info") },
                     { label: "PACOTES", render: (row) => String(row.packets) },
                     { label: "BYTES", render: (row) => formatBytes(row.bytes) },
                   ],
-                  rows: capture.flows.slice(0, 12),
+                  rows: capture.flows.slice(0, shownFlows),
                   emptyMessage: "Nenhuma conversa IP interpretada.",
                 })
               : el("p", { class: "panel-empty" }, "Nenhuma conversa IP foi interpretada."),
+            capture.flows?.length > shownFlows
+              ? el("p", { class: "panel-note" }, `Mostrando as ${shownFlows} conversas mais pesadas de ${capture.flows.length}.`)
+              : null,
             capture.flows_truncated
               ? el(
                   "p",

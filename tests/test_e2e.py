@@ -169,8 +169,13 @@ class FrontendContractTests(unittest.TestCase):
 
     def test_route_catalogue_includes_all_107_w3_routes(self):
         # Gate rígido: 190 anteriores + 107 W3 + 9 Git + 9 séries + 9 CTI + 12 Nmap = 336
+        # + 12 endpoint (osquery/Fleet, somente leitura) = 348
+        # + 12 auditoria de banco (catálogo, somente leitura) = 360
+        # + 12 firmware (imagem em base64, somente leitura) = 372
+        # + 1 rota de leitura /api/system/egress = 373
         # + 9 rotas aditivas /api/git/* (somente leitura).
-        self.assertEqual(len(ROUTES), 336)
+        # + 13 rotas /api/osint/* e 12 rotas /api/registry/* = 398.
+        self.assertEqual(len(ROUTES), 398)
         w3 = [route for route in ROUTES if route[1].pattern.startswith("^/api/w3/")]
         self.assertEqual(len(w3), 107)
         self.assertEqual(len({route[2] for route in w3}), 107)

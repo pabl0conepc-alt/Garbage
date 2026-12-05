@@ -5,7 +5,6 @@ used. The tests exercise the background pool, run heartbeats, interrupted-run
 recovery, result budgets, connector failures and cancellation.
 """
 
-import gc
 import tempfile
 import threading
 import time
@@ -29,27 +28,10 @@ from garbage_intel.intel import (
 from garbage_intel.store import initialize
 from garbage_intel.workspace import update_settings
 
-
-def _drop_temp(temp: tempfile.TemporaryDirectory) -> None:
-    """Remove the temporary database once no pooled job still holds it.
-
-    The background pool keeps its worker threads alive between jobs, and a
-    connection that is still closing makes cleanup fail: Windows refuses to
-    delete the file the thread holds (``WinError 32``) and POSIX reports a
-    directory that grew back between the scan and the ``rmdir`` (``ENOTEMPTY``
-    from a journal that is replaced as it settles). Drain the pool, then
-    collect and retry briefly instead of leaving the directory behind.
-    """
-    intel._settle_background()
-    for attempt in range(20):
-        try:
-            temp.cleanup()
-            return
-        except OSError:
-            if attempt == 19:
-                raise
-            gc.collect()
-            time.sleep(0.1)
+try:
+    from pool_drain import drain, drain_quietly
+except ModuleNotFoundError:  # ``python -m unittest tests.<module>``
+    from tests.pool_drain import drain, drain_quietly
 
 
 class RuntimeCase(unittest.TestCase):
@@ -68,7 +50,8 @@ class RuntimeCase(unittest.TestCase):
             unregister_connector(connector_id)
         intel.RATE_LIMITER.reset()
         intel._resize_background_pool(4)
-        _drop_temp(self.temp)
+        drain_quietly(intel._BACKGROUND)
+        self.temp.cleanup()
 
     def add(self, connector_id, run, **options):
         register_connector(
@@ -340,7 +323,7 @@ class CancellationTests(RuntimeCase):
                 future.result(timeout=10)
         # A queued job still holds the database while it finishes; Windows
         # refuses to delete a file a worker has open, so drain the pool first.
-        intel._settle_background()
+        drain(intel._BACKGROUND)
         with self.assertRaises(NotFoundError):
             intel.cancel_run(self.database, new_id())
 

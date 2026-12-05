@@ -158,12 +158,15 @@ class ShellLauncherTests(_LauncherTestsMixin, unittest.TestCase):
     def test_shell_syntax(self):
         for shell in ("sh", "bash"):
             with self.subTest(shell=shell):
-                # Resolve the interpreter through PATH: a bare "bash" on Windows
-                # is looked up in System32 first and finds the WSL launcher,
-                # which exits 1 without parsing anything.
-                executable = shutil.which(shell)
-                if executable is None:
-                    self.skipTest(f"{shell} is not installed")
+                executable = shutil.which(shell) or shell
+                if os.name == "nt" and "system32" in executable.lower():
+                    # The WSL launcher answers "bash" first on Windows runners
+                    # and exits 1 with no distribution; use Git's bash beside sh.
+                    sibling = shutil.which("sh")
+                    candidate = Path(sibling).with_name("bash.exe") if sibling else None
+                    if candidate is None or not candidate.is_file():
+                        self.skipTest("only the WSL bash launcher is available")
+                    executable = str(candidate)
                 result = subprocess.run(
                     # Git Bash needs a POSIX path; backslashes would be eaten.
                     [executable, "-n", RUN_SH.as_posix()],

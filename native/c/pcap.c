@@ -401,6 +401,7 @@ static void parse_ipv4(pcap_context *context, const unsigned char *data,
                        size_t length) {
     size_t header_length;
     uint16_t flags_fragment;
+    size_t total_length;
     if (length < 20u || (data[0] >> 4) != 4u) {
         return;
     }
@@ -408,6 +409,17 @@ static void parse_ipv4(pcap_context *context, const unsigned char *data,
     if (header_length < 20u || header_length > length) {
         return;
     }
+    /* Mirror pcap_offline._ip_packet: a non-first fragment carries no
+     * transport header, and the datagram ends at its total length, so link
+     * padding and snaplen-cut datagrams are treated like the Python reader. */
+    if ((((size_t)data[6] << 8) | data[7]) & 0x1fffu) {
+        return;
+    }
+    total_length = ((size_t)data[2] << 8) | data[3];
+    if (total_length < header_length || total_length > length) {
+        return;
+    }
+    length = total_length;
     context->summary->ipv4_count++;
     flags_fragment = (uint16_t)(((size_t)data[6] << 8) | data[7]);
     if ((flags_fragment & 0x1fffu) != 0u) {
@@ -426,6 +438,7 @@ static void parse_ipv4(pcap_context *context, const unsigned char *data,
 static void parse_ipv6(pcap_context *context, const unsigned char *data,
                        size_t length) {
     uint8_t next_header;
+    size_t payload_length;
     size_t offset = 40u;
     unsigned guard = 0;
     int later_fragment = 0;
@@ -433,6 +446,11 @@ static void parse_ipv6(pcap_context *context, const unsigned char *data,
     if (length < 40u || (data[0] >> 4) != 6u) {
         return;
     }
+    payload_length = ((size_t)data[4] << 8) | data[5];
+    if (40u + payload_length > length) {
+        return;
+    }
+    length = 40u + payload_length;
     context->summary->ipv6_count++;
     next_header = data[6];
     while (guard++ < 8u && (next_header == 0u || next_header == 43u ||
@@ -480,7 +498,8 @@ static void parse_frame(pcap_context *context, const unsigned char *data,
         }
         ether_type = (uint16_t)(((size_t)data[12] << 8) | data[13]);
         offset = 14u;
-        while ((ether_type == 0x8100u || ether_type == 0x88a8u) &&
+        while ((ether_type == 0x8100u || ether_type == 0x88a8u ||
+                ether_type == 0x9100u) &&
                offset + 4u <= length) {
             ether_type = (uint16_t)(((size_t)data[offset + 2u] << 8) |
                                     data[offset + 3u]);
@@ -499,13 +518,13 @@ static void parse_frame(pcap_context *context, const unsigned char *data,
         ether_type = (uint16_t)(((size_t)data[0] << 8) | data[1]);
         offset = 20u;
     } else if (link_type == 0u || link_type == 108u) { /* BSD loopback */
-        uint32_t family;
-        if (length < 4u ||
-            !read_u32(data, length, 0u, 1, &family)) {
+        /* The address family's byte order depends on the capturing host, so
+         * the IP version nibble decides, as in pcap_offline._ip_packet. */
+        if (length < 4u) {
             return;
         }
         offset = 4u;
-        ether_type = (uint16_t)(family == 2u ? 0x0800u : 0x86ddu);
+        ether_type = length > 4u && (data[4] >> 4) == 6u ? 0x86ddu : 0x0800u;
     } else if (link_type == 101u || link_type == 12u || link_type == 228u ||
                link_type == 229u) { /* raw IP */
         offset = 0u;
@@ -534,6 +553,44 @@ static void update_timestamp(pcap_context *context, uint64_t timestamp_us,
         context->summary->first_timestamp_us = timestamp_us;
     }
     context->summary->last_timestamp_us = timestamp_us;
+}
+
+/* Ticks to microseconds, rounded to nearest like the Python reader, which
+ * divides by the if_tsresol unit and lets datetime round to microseconds.
+ * The top bit of if_tsresol selects a power of two instead of ten. */
+static uint64_t ticks_to_us(uint64_t ticks, uint8_t tsresol) {
+    unsigned exponent = tsresol & 0x7fu;
+    unsigned index;
+    if (tsresol & 0x80u) {
+        uint64_t whole;
+        uint64_t rest;
+        if (exponent == 0u) {
+            return ticks * 1000000u;
+        }
+        if (exponent > 63u) {
+            return 0u;
+        }
+        whole = ticks >> exponent;
+        rest = ticks & ((UINT64_C(1) << exponent) - 1u);
+        return whole * 1000000u +
+               ((rest * 1000000u + (UINT64_C(1) << (exponent - 1u))) >> exponent);
+    }
+    if (exponent <= 6u) {
+        for (index = exponent; index < 6u; index++) {
+            ticks *= 10u;
+        }
+        return ticks;
+    }
+    if (exponent > 25u) {
+        return 0u;
+    }
+    {
+        uint64_t divisor = 1u;
+        for (index = 6u; index < exponent; index++) {
+            divisor *= 10u;
+        }
+        return (ticks + divisor / 2u) / divisor;
+    }
 }
 
 static int supported_linktype(uint32_t link_type) {
@@ -600,7 +657,7 @@ static int parse_classic(const unsigned char *data, size_t length,
         }
         context->summary->packet_count++;
         timestamp_us = (uint64_t)seconds * 1000000u;
-        timestamp_us += nanosecond ? fraction / 1000u : fraction;
+        timestamp_us += nanosecond ? (fraction + 500u) / 1000u : fraction;
         update_timestamp(context, timestamp_us, 1);
         parse_frame(context, data + offset, captured_length, link_type);
         offset += captured_length;
@@ -617,8 +674,10 @@ static int parse_pcapng(const unsigned char *data, size_t length,
     int little = 1;
     int endian_known = 0;
     uint32_t link_types[GI_PCAP_MAX_INTERFACES] = {0};
-    uint8_t resolutions[GI_PCAP_MAX_INTERFACES] = {6};
+    uint8_t resolutions[GI_PCAP_MAX_INTERFACES];
     size_t interface_count = 0;
+    size_t interfaces_seen = 0;
+    uint32_t first_link_type = 0;
     unsigned interface;
     for (interface = 0; interface < GI_PCAP_MAX_INTERFACES; interface++) {
         resolutions[interface] = 6u;
@@ -648,6 +707,13 @@ static int parse_pcapng(const unsigned char *data, size_t length,
             if (!read_u32(data, length, offset + 4u, little, &block_length)) {
                 return -2;
             }
+            /* Interface ids are local to a section (pcap_offline resets them
+             * too), so a new section starts a new interface table. */
+            interface_count = 0;
+            for (interface = 0; interface < GI_PCAP_MAX_INTERFACES; interface++) {
+                link_types[interface] = 0u;
+                resolutions[interface] = 6u;
+            }
         } else if (!endian_known) {
             return -2;
         }
@@ -660,6 +726,9 @@ static int parse_pcapng(const unsigned char *data, size_t length,
             if (!read_u16(data, length, offset + 8u, little, &link_type) ||
                 !supported_linktype((uint32_t)link_type)) {
                 return -2;
+            }
+            if (interfaces_seen++ == 0u) {
+                first_link_type = link_type;
             }
             {
                 link_types[interface_count] = link_type;
@@ -700,21 +769,10 @@ static int parse_pcapng(const unsigned char *data, size_t length,
                 read_u32(data, length, offset + 20u, little, &captured_length) &&
                 packet_offset + captured_length <= offset + block_length) {
                 raw_timestamp = ((uint64_t)high << 32) | low;
-                uint8_t resolution =
-                    interface_id < interface_count
-                        ? resolutions[interface_id]
-                        : 6u;
-                if (resolution <= 6u) {
-                    timestamp_us = raw_timestamp;
-                    for (interface = resolution; interface < 6u; interface++) {
-                        timestamp_us *= 10u;
-                    }
-                } else {
-                    timestamp_us = raw_timestamp;
-                    for (interface = 6u; interface < resolution; interface++) {
-                        timestamp_us /= 10u;
-                    }
-                }
+                timestamp_us = ticks_to_us(
+                    raw_timestamp,
+                    interface_id < interface_count ? resolutions[interface_id]
+                                                   : 6u);
                 context->summary->packet_count++;
                 update_timestamp(context, timestamp_us, 1);
                 parse_frame(context,
@@ -731,10 +789,11 @@ static int parse_pcapng(const unsigned char *data, size_t length,
         offset += block_length;
     }
     context->summary->format = 2u;
-    context->summary->link_type = interface_count != 0u ? link_types[0] : 0u;
+    /* The first interface of the capture, as the Python reader reports. */
+    context->summary->link_type = first_link_type;
     snprintf(context->summary->detail, sizeof(context->summary->detail),
              "pcapng, %s-endian, %u interface(s)", little ? "little" : "big",
-             (unsigned)interface_count);
+             (unsigned)interfaces_seen);
     return 0;
 }
 

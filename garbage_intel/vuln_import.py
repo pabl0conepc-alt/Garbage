@@ -19,7 +19,6 @@ by ``[REDACTED]``. Nothing is sent over the network and nothing is stored.
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import re
 import xml.etree.ElementTree as ElementTree
@@ -28,6 +27,7 @@ from typing import Any, Iterator
 from urllib.parse import urlsplit, urlunsplit
 
 from .errors import ValidationError
+from .net import check_bracketed_host
 
 __all__ = [
     "Finding",
@@ -254,13 +254,9 @@ def _safe_target(value: Any) -> str:
         return text[:MAX_TEXT_CHARS]
     try:
         parsed = urlsplit(text)
-        if "[" in parsed.netloc:
-            # ``urlsplit`` only validates a bracketed host from Python 3.11 on.
-            # An invalid one (``[REDACTED]`` from the redaction above, or a
-            # host smuggled after the bracket) keeps the already-redacted text
-            # verbatim, which is the documented behaviour on every version.
-            bracketed = parsed.netloc.rpartition("]")[0].rpartition("[")[2]
-            ipaddress.ip_address(bracketed)
+        # Same bracket rule on every Python: older patch releases accept
+        # "user:[REDACTED]@host" and would take a different branch.
+        check_bracketed_host(parsed.netloc)
         # userinfo, query and fragment are never part of a finding's target.
         host = parsed.hostname or ""
         if parsed.port:

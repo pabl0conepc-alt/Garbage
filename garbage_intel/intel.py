@@ -66,6 +66,10 @@ ORG_CHAIN_TYPES = ("organization", "btc-address", "eth-address")
 ARTIFACT_TYPES = INDICATOR_TYPES + ACCOUNT_TYPES + ORG_CHAIN_TYPES
 # Types the structural and workspace connectors understand.
 CORE_ARTIFACT_TYPES = INDICATOR_TYPES[:11]
+# Sources validated for the alphanumeric CNPJ (2026 format). Every other
+# connector that accepts "cnpj" answers "unsupported" for one, because it was
+# written for 14 digits.
+ALPHANUMERIC_CNPJ_CONNECTORS = frozenset({"br-documents"})
 # Identify or reach a person: only offline connectors may take them, so no
 # source is ever asked who owns a CPF or a phone number.
 PERSONAL_ARTIFACT_TYPES = ("cpf", "phone")
@@ -389,9 +393,12 @@ def _disabled_connectors(connection: Any, selected: list[Connector]) -> set[str]
 
 def detect_artifact(raw: object) -> dict[str, str]:
     """Classify one artifact without contacting any service."""
-    from .modules.intel_br_connectors import PREFIX, detect, looks_like_address
+    from .modules.intel_br_connectors import PREFIX, detect, looks_like_address, looks_like_alphanumeric_cnpj
 
     value = clean_text(raw, "value", max_length=2000, required=True)
+    # "12.ABC.345/01DE-35" would otherwise read as the domain "12.abc".
+    if looks_like_alphanumeric_cnpj(value):
+        return detect(value.strip())
     cve = _CVE.fullmatch(value.strip())
     if cve:
         return {"type": "cve", "value": f"CVE-{cve.group(1)}-{cve.group(2)}", "label": "CVE"}
@@ -877,9 +884,16 @@ def run_query(
     }
     outcomes: dict[str, tuple[str, list[Finding], str, int, bool]] = {}
     runnable: list[Connector] = []
+    alphanumeric_cnpj = kind == "cnpj" and not detected["value"].isdigit()
     for connector in selected:
         if kind not in connector.accepts:
             outcomes[connector.connector_id] = ("unsupported", [], "", 0, False)
+        elif alphanumeric_cnpj and connector.connector_id not in ALPHANUMERIC_CNPJ_CONNECTORS:
+            # A source written for 14 digits would strip the letters and look
+            # up a different company; it is not asked until it is validated.
+            outcomes[connector.connector_id] = (
+                "unsupported", [], "this source is not validated for alphanumeric CNPJ", 0, False
+            )
         elif connector.connector_id in switched_off:
             outcomes[connector.connector_id] = ("disabled", [], "", 0, False)
         elif connector.connector_id in disabled:
@@ -1675,3 +1689,4 @@ from .modules import intel_br_connectors as _intel_br_connectors  # noqa: E402,F
 from .sniper import connectors_open as _sniper_open  # noqa: E402,F401
 from .sniper import connectors_keyed as _sniper_keyed  # noqa: E402,F401
 from .sniper import connectors_cli as _sniper_cli  # noqa: E402,F401
+from .modules import osint_connectors as _osint_connectors  # noqa: E402,F401

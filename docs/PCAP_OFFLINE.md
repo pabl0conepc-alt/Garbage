@@ -57,6 +57,12 @@ captura pede-os com `iter_packets(..., include_fragments=True)` para os contar
 em `fragments` (`first`/`later`): só o primeiro fragmento tem cabeçalho de
 transporte, por isso os restantes não geram nomes nem conversas.
 
+`iter_frames(data)` devolve `(timestamp_em_segundos, linktype, quadro)` para
+**todo** quadro capturado, IP ou não, e `ip_packet(quadro, linktype)` extrai o
+datagrama IP de um quadro com as mesmas regras de `iter_packets`. A triagem de
+arquivos usa os dois para que o primeiro e o último timestamp cubram também
+quadros ARP e outros não-IP.
+
 ### `tcp_flow_summary(packets) -> dict`
 
 Agrupa pacotes TCP pela tupla bidirecional canônica (`endereço:porta <->
@@ -120,6 +126,18 @@ O agregador nativo é `gi_pcap_conversations` em `native/c/pcap.c`; ele reusa o
 mesmo leitor bounded de PCAP/PCAPNG e não abre sockets. A referência Python
 está em `garbage_intel/modules/pcap_triage.py` (`_Flows`), e ambos partem da
 mesma entrada: C quando a biblioteca está construída, Python caso contrário.
+
+Os dois motores seguem as mesmas regras, e `tests/test_pcap_parity.py` compara
+o relatório inteiro de ambos:
+
+- enquadramento igual ao de `iter_packets`: fragmentos não iniciais e
+  datagramas cortados pelo `snaplen` são ignorados, e o tamanho de um
+  datagrama é o declarado no cabeçalho IP (sem preenchimento Ethernet);
+- `link_type` é o da primeira interface da captura; o primeiro e o último
+  timestamp consideram todos os quadros;
+- `names` (DNS, TLS SNI, HTTP Host): um nome de 192 bytes ou mais é descartado,
+  o texto para no primeiro byte fora do ASCII imprimível e vira minúsculo, e a
+  lista sai ordenada por `kind`, `value` e `qtype`.
 
 ## Testes
 

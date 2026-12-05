@@ -17,7 +17,7 @@ marks unimplemented capabilities as `planned` and refuses to enable them.
 | 3 | Core data and API | Complete |
 | 4 | Entities, sources, relationships, search | Complete for the implemented scope |
 | 5 | Evidence and file/media intelligence | Complete except OCR and video frames: documents, archives, images with EXIF/GPS and perceptual hashes, executables, YARA, custody |
-| 6 | CTI/OSINT | Complete for infrastructure and threats: 92 connectors, transforms, ATT&CK, Sigma, TAXII 2.1, STIX/MISP export; people are out of scope — see [PLANO_OSINT_CSINT.md](PLANO_OSINT_CSINT.md) |
+| 6 | CTI/OSINT | Complete for infrastructure and threats: 99 connectors, transforms, ATT&CK, Sigma, TAXII 2.1, STIX/MISP export; people are out of scope — see [PLANO_OSINT_CSINT.md](PLANO_OSINT_CSINT.md) |
 | 6b | Offline tool coverage (wave 1) | Complete as libraries: 29 standard-library-only modules for artifacts, captures, inventories, imports and diagnostics, plus browser tools and a fixture audit; no HTTP routes or schema changes — see the index below |
 | 7 | Automation and plugin SDK | Complete: local plugins in a separate process, transforms, monitors on a schedule; no free-form flow runner by design |
 | 8 | Native C/C++/Rust engines | Optional helpers implemented with tested Python fallbacks; no benchmark |
@@ -113,7 +113,7 @@ Delivered:
   centrality, deterministic Louvain communities and shortest paths in C++
   (bit-identical Python fallback); node pivot that promotes approved findings
   to entities and unverified relationships citing their source.
-- Later additions: NVD and 92 connectors in total, offline ATT&CK, Sigma, TAXII
+- Later additions: NVD and 99 connectors in total, offline ATT&CK, Sigma, TAXII
   2.1 pulls, STIX/MISP/CSV export, MISP/OpenCTI pushes and Sniper cascade
   search; website, domain and IP sources run as gated connectors.
 

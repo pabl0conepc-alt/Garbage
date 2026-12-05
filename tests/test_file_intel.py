@@ -169,6 +169,17 @@ class FileIntelligenceTests(unittest.TestCase):
         self.assertEqual(macho["metadata"]["binary"]["cpu"], "AArch64")
         self.assertEqual(macho["metadata"]["binary"]["file_type"], "Executable")
 
+    def test_damaged_packet_capture_is_flagged_not_fatal(self):
+        # Only the magic is valid: the analysis must still return, like other
+        # unreadable structures, instead of failing on ValidationError.
+        for blob in (b"\xd4\xc3\xb2\xa1" + b"\x00" * 10, b"\x0a\x0d\x0d\x0a" + b"\xff" * 40):
+            with self.subTest(blob=blob[:4].hex()):
+                analysis = analyze_bytes(blob, "damaged.pcap")
+                self.assertEqual(analysis["format"], "pcap")
+                self.assertNotIn("capture", analysis["structure"])
+                notes = [item["message"] for item in analysis["findings"] if item["code"] == "structural-note"]
+                self.assertTrue(any("unreadable packet capture" in note for note in notes), notes)
+
     def test_packet_capture_is_triaged_offline(self):
         analysis = analyze_bytes(classic_pcap(), "capture.pcap")
         self.assertEqual(analysis["format"], "pcap")

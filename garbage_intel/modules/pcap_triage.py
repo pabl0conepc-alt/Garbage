@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .. import native
-from ..pcap_offline import iter_packets, validate_pcap
+from ..pcap_offline import ip_packet, iter_frames, iter_packets, validate_pcap
 
 _MAX_NAMES = 192
 _MAX_FLOWS = 256
@@ -124,7 +124,15 @@ class _Names:
         self.truncated = False
 
     def add(self, kind: int, value: bytes, aux: int = 0) -> None:
-        text = value.decode("ascii", errors="ignore").strip().lower()[: _MAX_NAME - 1]
+        # Same rules as add_name/lower_copy in native/c/pcap.c: a name that
+        # does not fit the 192-byte slot is dropped, and the text stops at the
+        # first byte outside printable ASCII.
+        if not value or len(value) >= _MAX_NAME:
+            return
+        end = 0
+        while end < len(value) and 0x20 <= value[end] <= 0x7E:
+            end += 1
+        text = value[:end].decode("ascii").lower()
         if not text:
             return
         key = (kind, aux, text)
@@ -137,16 +145,17 @@ class _Names:
 
     def payload(self) -> list[dict[str, Any]]:
         kind_names = {1: "dns", 2: "tls_sni", 3: "http_host"}
-        return [
+        items = [
             {
                 "kind": kind_names.get(kind, "other"),
                 "value": value,
                 **({"qtype": aux} if kind == 1 else {}),
             }
-            for (kind, aux, value) in sorted(
-                self.items, key=lambda item: (item[0], item[2], item[1])
-            )
+            for (kind, aux, value) in self.items
         ]
+        # Same order as native.pcap_scan, so both engines list names alike.
+        items.sort(key=lambda item: (item["kind"], item["value"], item.get("qtype", 0)))
+        return items
 
 
 def _parse_dns(names: _Names, payload: bytes) -> None:
@@ -157,7 +166,8 @@ def _parse_dns(names: _Names, payload: bytes) -> None:
         return
     offset = 12
     for _ in range(min(questions, _MAX_DNS_QUESTIONS)):
-        labels: list[str] = []
+        labels: list[bytes] = []
+        size = 0
         for _ in range(_MAX_LABELS):
             if offset >= len(payload):
                 return
@@ -167,12 +177,15 @@ def _parse_dns(names: _Names, payload: bytes) -> None:
                 break
             if length & 0xC0 or length > 63 or offset + length > len(payload):
                 return
-            labels.append(payload[offset : offset + length].decode("ascii", "ignore"))
+            size += length + (1 if labels else 0)
+            if size >= _MAX_NAME:
+                return  # the C pass stops at a name longer than its slot
+            labels.append(payload[offset : offset + length])
             offset += length
         if offset + 2 > len(payload) or not labels:
             return
         qtype = _u16(payload, offset, False) or 0
-        names.add(1, ".".join(labels).encode("ascii", "ignore"), qtype)
+        names.add(1, b".".join(labels), qtype)
         offset += 4
 
 
@@ -231,9 +244,15 @@ def _parse_http(names: _Names, payload: bytes) -> None:
     start = limit.lower().find(b"\nhost:")
     if start == -1:
         return
-    value = limit[start + 6 :].split(b"\r\n", 1)[0].strip()
-    if value:
-        names.add(3, value)
+    # As parse_http in C: skip blanks after the colon, stop at CR or LF.
+    cursor = start + 6
+    while cursor < len(limit) and limit[cursor] in b" \t":
+        cursor += 1
+    end = cursor
+    while end < len(limit) and limit[end] not in b"\r\n":
+        end += 1
+    if end > cursor:
+        names.add(3, limit[cursor:end])
 
 
 def _transport(
@@ -410,15 +429,20 @@ def _python_scan(data: bytes) -> dict[str, Any]:
     fragments = _fragment_counts()
     first: float = 0.0
     last: float = 0.0
-    for timestamp, _linktype, packet in iter_packets(data, include_fragments=True):
-        if not first:
-            first = timestamp
+    seen = False
+    # Every frame sets the time span, IP or not, as in the C pass.
+    for timestamp, linktype, frame in iter_frames(data):
+        if not seen:
+            first, seen = timestamp, True
         last = timestamp
-        _ip_payload(names, flows, packet, counts, fragments)
+        packet = ip_packet(frame, linktype, keep_fragments=True)
+        if packet is not None:
+            _ip_payload(names, flows, packet, counts, fragments)
     return {
         "engine": "python-fallback",
         "format": report["format"],
-        "link_type": report["linktypes"][0] if report["linktypes"] else 0,
+        # The first interface's LinkType, like the C pass (not the lowest).
+        "link_type": report["interfaces"][0]["linktype"] if report["interfaces"] else 0,
         "packet_count": report["packets"],
         "captured_bytes": len(data),
         "protocols": counts,

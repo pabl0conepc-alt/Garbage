@@ -21,6 +21,11 @@ from garbage_intel.sniper import engine, report
 from garbage_intel.sniper.extract import Scope
 from garbage_intel.store import create_investigation, initialize
 
+try:
+    from pool_drain import drain
+except ModuleNotFoundError:  # ``python -m unittest tests.<module>``
+    from tests.pool_drain import drain
+
 RELEASE = threading.Event()
 
 
@@ -93,7 +98,8 @@ class Base(unittest.TestCase):
             unregister_connector(connector.connector_id)
         # A released job may still hold the database while it finishes; Windows
         # refuses to delete a file a worker has open, so drain the pool first.
-        engine._BACKGROUND.submit(lambda: None).result(timeout=10)
+        drain(engine._BACKGROUND)
+        drain(intel._BACKGROUND)
         self.temp.cleanup()
 
     def search(self, value="example.com", **options):
@@ -180,8 +186,9 @@ class CascadeTests(Base):
             self.assertIn("nunca expandido", reason)
 
     def test_validation(self):
+        # The purpose is optional; when given it must be text.
         with self.assertRaises(ValidationError):
-            engine.start_search(self.database, value="example.com", purpose="curta", wait=True)
+            engine.start_search(self.database, value="example.com", purpose=42, wait=True)
         for bad in ({"max_depth": 9}, {"max_queries": 0}, {"min_relevance": 2}, {"categories": ["nope"]}, {"connectors": ["missing"]}, {"cascade": "yes"}):
             with self.assertRaises(ValidationError, msg=bad):
                 engine.start_search(self.database, value="example.com", purpose=PURPOSE, options=bad, wait=True)
@@ -192,12 +199,10 @@ class CascadeTests(Base):
 class LifecycleTests(Base):
     def test_cancel(self):
         search = engine.start_search(self.database, value="example.com", purpose=PURPOSE, options={"connectors": ["t-slow"]})
-        # The search is recorded as running before it is handed to the pool;
-        # no sleep is needed to make that precondition true.
         self.assertEqual(search["status"], "running")
         # The run row appears once the pool picks the node up; waiting for it
         # keeps the cancellation deterministic on slower hosts.
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 10
         while self.node(engine.get_search(self.database, search["id"]), "example.com")["run_id"] is None:
             if time.monotonic() > deadline:
                 self.fail("the pool never started the run")
@@ -350,7 +355,7 @@ class RuntimeTests(Base):
                 break
             time.sleep(0.05)
         # Same drain as above: the worker must close its handle before cleanup.
-        intel._BACKGROUND.submit(lambda: None).result(timeout=10)
+        drain(intel._BACKGROUND)
         with _connection(self.database) as connection:
             statuses = [
                 row["status"]
@@ -414,6 +419,9 @@ class ReportTests(Base):
     def test_csv_guards_formulas(self):
         self.assertEqual(report._cell("=cmd()"), "'=cmd()")
         self.assertEqual(report._cell("example.com"), "example.com")
+        # Tab and carriage return lead to formulas in spreadsheet apps too.
+        self.assertEqual(report._cell("\t=cmd()"), "'\t=cmd()")
+        self.assertEqual(report._cell("\r=cmd()"), "'\r=cmd()")
 
 
 class SniperApiTests(Base):
@@ -449,7 +457,7 @@ class SniperApiTests(Base):
         self.assertIn("companies-br", catalog["categories"])
         self.assertTrue(any(item["connector_id"] == "gleif" for item in catalog["connectors"]))
 
-        status, error, _ = self.request("POST", "/api/sniper/searches", {"value": "example.com", "async": False})
+        status, error, _ = self.request("POST", "/api/sniper/searches", {"value": "example.com", "purpose": 42, "async": False})
         self.assertEqual(status, 400)
         status, error, _ = self.request("POST", "/api/sniper/searches", {"value": "example.com", "purpose": PURPOSE, "bogus": 1})
         self.assertEqual(status, 400)

@@ -233,8 +233,9 @@ def _local_path(uri: str, root: Path) -> Path | None:
     """Resolve a SARIF artifact URI to a regular path inside ``root``.
 
     Returns ``None`` for remote URIs, traversal (``..``, including percent
-    encoded), Windows drives/UNC paths, NUL characters and anything whose
-    resolved location leaves ``root`` (symlinks included).
+    encoded), UNC paths, Windows drive paths on other systems, NUL characters
+    and anything whose resolved location leaves ``root`` (symlinks included).
+    On Windows a drive path is accepted only when it resolves inside ``root``.
     """
     text = uri.strip()
     if not text or "\x00" in text:
@@ -247,7 +248,9 @@ def _local_path(uri: str, root: Path) -> Path | None:
         if "\x00" in text:
             return None
 
-    match = _SCHEME.match(text)
+    # "C:\\src\\app.js" would otherwise parse as a URI with scheme "c" and be
+    # refused as remote before the drive-letter handling below sees it.
+    match = None if _WINDOWS_DRIVE.match(text) and text[2:3] in ("", "\\", "/") else _SCHEME.match(text)
     absolute = False
     if _WINDOWS_DRIVE.match(text):
         # ``C:\\evidence\\app.js`` also matches the URL-scheme shape, so a drive

@@ -414,6 +414,32 @@ def _ip_packet(
     return None
 
 
+def iter_frames(data: bytes) -> Iterator[tuple[float, int, bytes]]:
+    """Yield ``(timestamp_seconds, linktype, frame)`` for every captured frame.
+
+    Unlike :func:`iter_packets`, non-IP frames are included. The input is
+    fully validated before the first frame is yielded.
+    """
+    raw = _as_bytes(data)
+    report = validate_pcap(raw)
+    if report["format"] == "pcap":
+        endian, nanoseconds = _classic_endian(raw)
+        events = _scan_classic(raw, endian, nanoseconds)
+    else:
+        events = _scan_pcapng(raw, _pcapng_endian(raw))
+    for event in events:
+        if event[0] == "packet":
+            _, timestamp, linktype, frame = event
+            yield timestamp, linktype, frame
+
+
+def ip_packet(
+    frame: bytes, linktype: int, *, keep_fragments: bool = False
+) -> bytes | None:
+    """Return the IP datagram inside one captured frame, or None."""
+    return _ip_packet(frame, linktype, keep_fragments=keep_fragments)
+
+
 def iter_packets(
     data: bytes, *, include_fragments: bool = False
 ) -> Iterator[tuple[float, int, bytes]]:
@@ -424,17 +450,7 @@ def iter_packets(
     header from them, while triage still counts and reports the fragments it
     skipped. The input is fully validated before the first packet is yielded.
     """
-    raw = _as_bytes(data)
-    report = validate_pcap(raw)
-    if report["format"] == "pcap":
-        endian, nanoseconds = _classic_endian(raw)
-        events = _scan_classic(raw, endian, nanoseconds)
-    else:
-        events = _scan_pcapng(raw, _pcapng_endian(raw))
-    for event in events:
-        if event[0] != "packet":
-            continue
-        _, timestamp, linktype, frame = event
+    for timestamp, linktype, frame in iter_frames(data):
         packet = _ip_packet(frame, linktype, keep_fragments=include_fragments)
         if packet is not None:
             yield timestamp, linktype, packet
