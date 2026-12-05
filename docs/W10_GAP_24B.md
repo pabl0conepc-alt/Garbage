@@ -34,7 +34,7 @@ não-objetivos.
 | G-1177 | `read_preserving_state`, `GuardedRead` | **lacuna 1** | reforçado | **amplificado** | reforçado | **lacuna 1** | Symlink no volume podia ler arquivo pessoal fora dele |
 | G-1178 | `parser_cache.ParserCache`, `CacheKey` | ok | ok | ok | ok | ok | Pulado: chave composta por hash/versão/opções |
 | G-1179 | `parser_cache.ParserCache.invalidate` | ok | ok | ok | ok | ok | Pulado: invalidação exata por `CacheKey` |
-| G-1180 | `isolated_parse`, `_RUNNER_SOURCE` | ok | ok | ok | reforçado | ok | Subprocesso `-I`, socket bloqueado, stdout limitado |
+| G-1180 | `isolated_parse` | ok | ok | ok | reforçado | ok | Execução nunca disponível; runner com subprocesso removido (W8-02) |
 | G-1181 | `PARSER_TIMEOUTS`, `timeout_for`, `Deadline`, `parser_deadline`, `timeout_policy_report` | ok | ok | ok | reforçado | ok | Cooperative; nenhum timer forçado em threads |
 | G-1182 | `parser_limits.Limits`, `check_depth`, `check_item` | ok | ok | ok | ok | ok | Pulado: profundidade e itens separados |
 | G-1183 | `parser_limits.Budget`, `read_bounded` | ok | ok | ok | ok | ok | Pulado: orçamento cumulativo |

@@ -86,5 +86,13 @@ class NativeParityTests(unittest.TestCase):
                 self.assertEqual(native.signature_scan(data), es.python_scan(data))
 
 
+class BoundedScanTests(unittest.TestCase):
+    def test_max_hits_caps_the_scan_while_collecting(self):
+        data = b"%PDF-1.4 " * 20_000
+        hits, truncated = es.python_scan(data, max_hits=10)
+        self.assertEqual(len(hits), 10)
+        self.assertTrue(truncated)
+
+
 if __name__ == "__main__":
     unittest.main()

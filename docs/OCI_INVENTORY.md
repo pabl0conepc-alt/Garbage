@@ -103,6 +103,34 @@ Lista as camadas com tamanho comprimido e não comprimido:
 Divergências entre o `size` declarado e o tamanho real do blob, e blobs cujos
 bytes não conferem com a própria chave, aparecem em `problems`.
 
+### `explain_manifest(manifest, *, blobs=None, inventory=None) -> dict`
+
+Camada de explicação sobre as três funções acima: devolve um resumo em texto,
+linhas determinísticas e códigos de motivo, sem buscar, executar ou gravar
+nada. Um manifesto estruturalmente inválido levanta `ValidationError`.
+
+```python
+{
+  "summary": str,
+  "lines": [str, ...],
+  "layers": [{"index", "digest", "media_type", "status",
+              "size_compressed", "size_uncompressed", "code"}, ...],
+  "facts": {"schema_version", "media_type", "config_digest", "layer_count",
+            "verified", "mismatch", "not_exported",
+            "total_size_compressed", "total_size_uncompressed",
+            "inventory_match"},          # None sem inventário
+  "reason_codes": [str, ...],             # ordenado, sem duplicatas
+  "problems": [str, ...]
+}
+```
+
+`code` por camada: `layer_digest_verified`, `layer_digest_mismatch` ou
+`layer_not_exported`. Códigos de topo: `all_digests_verified`, `digest_mismatch`,
+`blobs_not_exported`, `no_blobs_supplied`, `inventory_match` e
+`inventory_mismatch`. Tamanhos só aparecem quando `blobs` é fornecido; sem
+inventário, `inventory_match` é `None`. A mesma entrada produz sempre o mesmo
+dicionário.
+
 ## Uso
 
 ```python
@@ -118,6 +146,79 @@ diff = compare_digests(manifest, inventory)
 sizes = layer_report(manifest, blobs=exported)
 ```
 
+## Classificação, índice, acompanhamento e exportação
+
+As quatro funções seguintes reutilizam `_manifest`/`_descriptor` e as
+constantes existentes; nenhuma função anterior mudou. Continuam offline,
+determinísticas e sem tocar em banco, `api.py` ou `web/`.
+
+### `classify_manifest(manifest) -> dict`
+
+Classifica o manifesto, o config e cada camada pelo `mediaType`: `config`,
+`gzip` (camada tar+gzip), `plain` (camada tar) ou `unknown`. As famílias OCI e
+Docker v2 ficam nas constantes `OCI_CONFIG_MEDIA_TYPES`,
+`GZIP_LAYER_MEDIA_TYPES` e `PLAIN_LAYER_MEDIA_TYPES`.
+
+```python
+{
+  "manifest": {"media_type": "...",
+               "class": "oci-image-manifest|docker-image-manifest"},
+  "config": {"digest", "media_type", "size", "class"},
+  "layers": [{"index", "digest", "media_type", "size", "class"}, ...],
+  "classes": {"config": n, "gzip": n, "plain": n, "unknown": n},  # ordenado
+  "counts": {"entries", "layers", "known", "unknown"}
+}
+```
+
+### `index_manifest(manifest) -> dict`
+
+Índice determinístico por digest, preservando todas as posições:
+
+```python
+{
+  "config": {"role": "config", "position": 0, "digest", "media_type", "size"},
+  "layers": [{"role": "layer", "position": i, "digest", "media_type", "size"}, ...],
+  "by_digest": {digest: [{"role", "position", "media_type", "size"}, ...]},
+  "digests": [str, ...],                    # ordenado
+  "duplicates": [str, ...],                 # digests usados mais de uma vez
+  "counts": {"config", "layers", "entries", "unique_digests"}
+}
+```
+
+Em `by_digest` o config vem antes das camadas e cada grupo é ordenado por
+posição. As chaves do mapa são ordenadas.
+
+### `track_manifest(previous, current) -> dict`
+
+Compara dois manifests:
+
+```python
+{
+  "changed": bool,
+  "config": {"previous", "current", "changed"},
+  "media_type": {"previous", "current", "changed"},
+  "layers": {"added": [digest, ...], "removed": [digest, ...],
+             "reordered": [{"digest", "previous_position", "current_position"}, ...],
+             "media_type_changed": [{"digest", "previous", "current"}, ...]},
+  "counts": {"previous_layers", "current_layers", "added", "removed",
+             "reordered", "common"},
+  "problems": [str, ...]
+}
+```
+
+Listas de camadas são comparadas como multiconjunto (duplicatas contam).
+`reordered` usa a primeira posição de cada digest. `problems` registra troca
+de config, troca do `mediaType` do manifesto e camadas removidas.
+
+### `export_manifest(manifest, *, fmt="json") -> str`
+
+- `json`: objeto normalizado `{schema_version, media_type, config, layers}`
+  com chaves ordenadas.
+- `jsonl`: um descritor por linha, config primeiro e depois as camadas na
+  ordem do manifesto, cada linha com `role` e `position`.
+- Qualquer outro `fmt` levanta `ValidationError`; annotations que não podem
+  virar JSON também.
+
 ## Testes
 
 ```sh
@@ -126,3 +227,4 @@ python3 -m unittest tests.test_oci_inventory -v
 
 Os testes são sintéticos: manifests montados em memória e blobs pequenos
 gerados com `hashlib`/`gzip`. Nenhum fixture ou repositório remoto é usado.
+Cobrem entrada válida, malformada, determinismo e os limites das funções.

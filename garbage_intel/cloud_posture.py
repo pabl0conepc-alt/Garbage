@@ -60,7 +60,15 @@ What is here:
 * :func:`query_audit_trail` - in-memory period/operation queries;
 * :func:`demo_exports` / :func:`run_demo` - synthetic, credential-free demo;
 * :func:`describe_required_apis` - documentation of APIs a live integration
-  would need.  No such integration is implemented here."""
+  would need.  No such integration is implemented here.
+
+w50-d additions (offline, bounded, deterministic):
+
+* :func:`track_gcp_iam_resources` - change feed between successive GCP IAM
+  binding/resource exports, returning a bounded state snapshot for the next
+  run; nothing is scheduled and no GCP API is contacted;
+* :func:`verify_cloud_config_integrity` - per-record SHA-256 manifest and
+  tamper check of exported account configuration against a prior manifest."""
 
 from __future__ import annotations
 
@@ -5437,4 +5445,392 @@ def describe_required_apis() -> dict[str, Any]:
             "Evidence and findings must remain attributable to an export; live results "
             "would need a documented provenance field before being trusted.",
         ],
+    }
+
+
+
+# ---------------------------------------------------------------------------
+# w50-d - GCP IAM/resource tracking across successive exports
+# ---------------------------------------------------------------------------
+
+MAX_TRACK_ITEMS = 10_000
+"""Maximum bindings/resources kept in a tracking state snapshot."""
+
+MAX_TRACK_CHANGES = 2_000
+"""Hard cap on changes returned in one tracking run."""
+
+MAX_TRACK_STRING = 2_048
+"""Maximum length of a tracked role, member, condition or identifier."""
+
+
+def _reject_surrogates(value: Any, label: str) -> None:
+    """Reject lone UTF-16 surrogates in exported cloud data.
+
+    Digests use ``ensure_ascii=False`` followed by UTF-8 encoding, which cannot
+    encode surrogates.  Rejecting them at the boundary keeps the failure a
+    ``ValidationError`` instead of a raw ``UnicodeEncodeError``.
+    """
+    stack = [value]
+    seen: set[int] = set()
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if any("\ud800" <= char <= "\udfff" for char in item):
+                raise ValidationError(
+                    f"{label} must not contain surrogate code points"
+                )
+        elif isinstance(item, Mapping):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            stack.extend(item)
+
+
+def _track_text(value: Any, label: str) -> str:
+    text = _text__w3_09b(value)
+    if text is None or not text:
+        raise ValidationError(f"{label} must be non-empty text")
+    if any("\ud800" <= char <= "\udfff" for char in text):
+        raise ValidationError(f"{label} must not contain surrogate code points")
+    if len(text) > MAX_TRACK_STRING:
+        raise ValidationError(f"{label} exceeds {MAX_TRACK_STRING} characters")
+    return text
+
+
+def _track_json(value: Any, label: str) -> str:
+    _reject_surrogates(value, label)
+    try:
+        text = json.dumps(_sorted_json(value), sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValidationError(f"{label} is not serialisable") from exc
+    if len(text) > MAX_TRACK_STRING:
+        raise ValidationError(f"{label} exceeds {MAX_TRACK_STRING} characters")
+    return text
+
+
+def _track_bindings(source: Any) -> list[dict[str, Any]]:
+    """Stable, de-duplicated GCP IAM bindings for one export/state."""
+    report = analyze_gcp_iam_bindings(source)
+    merged: dict[str, dict[str, Any]] = {}
+    members_total = 0
+    for binding in report["bindings"]:
+        role = _track_text(binding.get("role"), "binding role")
+        condition = binding.get("condition")
+        condition_key = _track_json(condition, "binding condition") if condition is not None else ""
+        key = f"{role}|{condition_key}"
+        entry = merged.setdefault(
+            key,
+            {"key": key, "role": role, "members": set(), "condition": deepcopy(condition)},
+        )
+        for member in binding.get("members") or []:
+            entry["members"].add(_track_text(member, "binding member"))
+            members_total += 1
+            if members_total > MAX_TRACK_ITEMS:
+                raise ValidationError(f"too many binding members (limit {MAX_TRACK_ITEMS})")
+    if len(merged) > MAX_TRACK_ITEMS:
+        raise ValidationError(f"too many bindings (limit {MAX_TRACK_ITEMS})")
+    return [
+        {**entry, "members": sorted(entry["members"])}
+        for entry in (merged[key] for key in sorted(merged))
+    ]
+
+
+def _track_resources(source: Any) -> list[dict[str, Any]]:
+    """Stable GCP resource identities plus a content digest for change detection."""
+    data, _origin = _coerce_source(source)
+    items = _record_items(data, ("resources", "items", "assets", "records", "results", "data"))
+    if len(items) > MAX_TRACK_ITEMS:
+        raise ValidationError(f"too many resources (limit {MAX_TRACK_ITEMS})")
+    seen: dict[str, dict[str, Any]] = {}
+    for position, item in enumerate(items):
+        if not isinstance(item, Mapping):
+            raise ValidationError(f"resource {position} is not an object")
+        _reject_surrogates(item, f"resource {position}")
+        # Tracking identity deliberately excludes region: a moved resource is
+        # a change, not a removal plus an addition.
+        parts = [
+            _provider_name(_first__w3_09c(item, ("provider", "cloudProvider", "cloud"))),
+            _label(_first__w3_09c(item, _ACCOUNT_KEYS)),
+            _label(_first__w3_09c(item, _PROJECT_KEYS)),
+            _label(_first__w3_09c(item, ("compartmentId", "compartmentName"))),
+            _label(_first__w3_09c(item, _ID_KEYS)),
+        ]
+        basis = "id" if parts[-1] != _UNKNOWN else "content"
+        key = json.dumps(parts, ensure_ascii=False)
+        if key in seen:
+            raise ValidationError(f"duplicate resource identity at item {position}: {key}")
+        info = _descriptor(item)
+        for field in ("id", "type", "provider", "account", "project", "region"):
+            if len(info[field]) > MAX_TRACK_STRING:
+                raise ValidationError(f"resource {field} exceeds {MAX_TRACK_STRING} characters")
+        digest = item.get("digest")
+        if not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+            try:
+                payload = json.dumps(
+                    item, sort_keys=True, ensure_ascii=False, default=str
+                )
+            except (TypeError, ValueError, RecursionError) as exc:
+                raise ValidationError(
+                    f"resource {position} is not serialisable"
+                ) from exc
+            digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        seen[key] = {**info, "key": key, "basis": basis, "digest": digest}
+    return [seen[key] for key in sorted(seen)]
+
+
+def _track_state(source: Any) -> dict[str, list[dict[str, Any]]]:
+    return {"bindings": _track_bindings(source), "resources": _track_resources(source)}
+
+
+def track_gcp_iam_resources(
+    previous: Any,
+    current: Any,
+    *,
+    max_changes: int = MAX_TRACK_CHANGES,
+) -> dict[str, Any]:
+    """Track GCP IAM bindings and resources across successive exports.
+
+    ``current`` is the newest operator-supplied GCP export; ``previous`` may be
+    ``None`` (first run, a baseline) or the ``state`` returned by an earlier
+    call.  Bindings are keyed by role plus canonical condition and compared by
+    member set; resources are keyed by the declared identity and compared by a
+    content digest.  The returned ``state`` is a bounded, JSON-ready snapshot
+    to pass as ``previous`` next time.
+
+    Everything is offline and deterministic: no GCP API, scheduler or socket
+    is used, and ``max_changes`` only truncates the reported change feed (the
+    real count stays in ``counts``).  Malformed or over-limit input raises
+    :class:`ValidationError`.
+    """
+    if isinstance(max_changes, bool) or not isinstance(max_changes, int) or max_changes < 0:
+        raise ValidationError("max_changes must be a non-negative integer")
+    new_state = _track_state(current)
+    if previous is None:
+        return {
+            "baseline": True,
+            "changes": [],
+            "state": new_state,
+            "counts": {
+                "bindings": len(new_state["bindings"]),
+                "resources": len(new_state["resources"]),
+                "changes": 0,
+                "added": 0,
+                "removed": 0,
+                "changed": 0,
+                "unchanged": 0,
+            },
+            "truncated": False,
+            "summary": (
+                f"baseline: {len(new_state['bindings'])} binding(s), "
+                f"{len(new_state['resources'])} resource(s)."
+            ),
+        }
+
+    old_state = _track_state(previous)
+    changes: list[dict[str, Any]] = []
+    unchanged = 0
+    old_bindings = {item["key"]: item for item in old_state["bindings"]}
+    new_bindings = {item["key"]: item for item in new_state["bindings"]}
+    for key in sorted(set(new_bindings) - set(old_bindings)):
+        changes.append({"kind": "binding", "status": "added", "key": key,
+                        "after": new_bindings[key]})
+    for key in sorted(set(old_bindings) - set(new_bindings)):
+        changes.append({"kind": "binding", "status": "removed", "key": key,
+                        "before": old_bindings[key]})
+    for key in sorted(set(old_bindings) & set(new_bindings)):
+        old, new = old_bindings[key], new_bindings[key]
+        if old["members"] == new["members"]:
+            unchanged += 1
+            continue
+        changes.append({
+            "kind": "binding", "status": "changed", "key": key,
+            "before": old, "after": new,
+            "added_members": sorted(set(new["members"]) - set(old["members"])),
+            "removed_members": sorted(set(old["members"]) - set(new["members"])),
+        })
+    old_resources = {item["key"]: item for item in old_state["resources"]}
+    new_resources = {item["key"]: item for item in new_state["resources"]}
+    for key in sorted(set(new_resources) - set(old_resources)):
+        changes.append({"kind": "resource", "status": "added", "key": key,
+                        "after": new_resources[key]})
+    for key in sorted(set(old_resources) - set(new_resources)):
+        changes.append({"kind": "resource", "status": "removed", "key": key,
+                        "before": old_resources[key]})
+    for key in sorted(set(old_resources) & set(new_resources)):
+        old, new = old_resources[key], new_resources[key]
+        if old["digest"] == new["digest"]:
+            unchanged += 1
+            continue
+        fields = sorted(
+            field for field in ("id", "type", "provider", "account", "project", "region")
+            if old[field] != new[field]
+        ) or ["content"]
+        changes.append({
+            "kind": "resource", "status": "changed", "key": key,
+            "before": old, "after": new, "changed_fields": fields,
+        })
+
+    changes.sort(key=lambda item: (item["kind"], item["status"], item["key"]))
+    effective = min(max_changes, MAX_TRACK_CHANGES)
+    counts = {
+        "bindings": len(new_state["bindings"]),
+        "resources": len(new_state["resources"]),
+        "changes": len(changes),
+        "added": sum(item["status"] == "added" for item in changes),
+        "removed": sum(item["status"] == "removed" for item in changes),
+        "changed": sum(item["status"] == "changed" for item in changes),
+        "unchanged": unchanged,
+    }
+    truncated = len(changes) > effective
+    return {
+        "baseline": False,
+        "changes": changes[:effective],
+        "state": new_state,
+        "counts": counts,
+        "truncated": truncated,
+        "summary": (
+            f"{counts['changes']} change(s): {counts['added']} added, "
+            f"{counts['removed']} removed, {counts['changed']} changed, "
+            f"{counts['unchanged']} unchanged."
+        ),
+    }
+
+
+
+# ---------------------------------------------------------------------------
+# w50-d - integrity of exported cloud configuration
+# ---------------------------------------------------------------------------
+
+MAX_INTEGRITY_RECORDS = 10_000
+"""Maximum configuration records hashed in one integrity check."""
+
+MAX_INTEGRITY_EXPECTED = 10_000
+"""Maximum expected manifest entries accepted."""
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _config_digest(record: Mapping[str, Any]) -> str:
+    try:
+        payload = json.dumps(
+            record, sort_keys=True, ensure_ascii=False, default=str
+        )
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValidationError("configuration record is not serialisable") from exc
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _expected_digests(expected: Any) -> dict[str, str]:
+    if isinstance(expected, Mapping):
+        items = list(expected.items())
+    elif isinstance(expected, (list, tuple)):
+        items = []
+        for index, item in enumerate(expected):
+            if not isinstance(item, Mapping):
+                raise ValidationError(f"expected[{index}] must be an object with key and sha256")
+            items.append((item.get("key"), item.get("sha256")))
+    else:
+        raise ValidationError("expected must be a mapping or a list of {key, sha256}")
+    if len(items) > MAX_INTEGRITY_EXPECTED:
+        raise ValidationError(f"expected exceeds {MAX_INTEGRITY_EXPECTED} entries")
+    result: dict[str, str] = {}
+    for key, value in items:
+        if not isinstance(key, str) or not key:
+            raise ValidationError("each expected key must be non-empty text")
+        if isinstance(value, Mapping):
+            value = value.get("sha256")
+        if not isinstance(value, str) or not _SHA256_RE.match(value.lower()):
+            raise ValidationError(f"expected digest for {key} must be a SHA-256 hex string")
+        result[key] = value.lower()
+    return result
+
+
+def verify_cloud_config_integrity(records: Any, *, expected: Any = None) -> dict[str, Any]:
+    """Hash exported cloud configuration and detect tampering against a manifest.
+
+    ``records`` is an operator-supplied export (mapping/list, JSON text/bytes or
+    a local JSON/gzip path).  Each record is keyed by its declared identity and
+    hashed canonically.  ``expected`` is a prior ``manifest`` (mapping
+    ``identity -> sha256`` or ``{key, sha256}`` records) from an earlier call;
+    without it the function only builds the manifest (``verified`` is false).
+
+    With a manifest, every identity is classified as ``match``, ``changed``,
+    ``missing`` (expected but absent) or ``unexpected`` (present but not
+    expected).  ``valid`` is true only when all four conditions are clean.
+    Duplicate identities and non-object records raise :class:`ValidationError`
+    instead of being silently skipped.
+    """
+    data, origin = _coerce_source(records)
+    items = _record_items(data, ("resources", "items", "assets", "records", "results", "data"))
+    if len(items) > MAX_INTEGRITY_RECORDS:
+        raise ValidationError(f"too many configuration records (limit {MAX_INTEGRITY_RECORDS})")
+    manifest: dict[str, dict[str, Any]] = {}
+    problems: list[str] = []
+    for position, item in enumerate(items):
+        if not isinstance(item, Mapping):
+            raise ValidationError(f"record {position} is not an object")
+        _reject_surrogates(item, f"record {position}")
+        try:
+            key, basis = _identity(item)
+        except (RecursionError, ValueError, TypeError) as exc:
+            raise ValidationError(
+                f"record {position} is too deeply nested or not serialisable"
+            ) from exc
+        if key in manifest:
+            raise ValidationError(f"duplicate record identity at item {position}: {key}")
+        if basis == "content":
+            problems.append(f"record {position} has no identifier; compared by content digest")
+        manifest[key] = {**_descriptor(item), "sha256": _config_digest(item), "basis": basis}
+
+    expected_map = _expected_digests(expected) if expected is not None else None
+    entries: list[dict[str, Any]] = []
+    counts = {"records": len(manifest), "expected": len(expected_map or {}),
+              "match": 0, "changed": 0, "missing": 0, "unexpected": 0}
+    if expected_map is not None:
+        for key in sorted(set(expected_map) | set(manifest)):
+            want = expected_map.get(key)
+            have = manifest.get(key, {}).get("sha256")
+            if want is None:
+                status = "unexpected"
+            elif have is None:
+                status = "missing"
+            elif want == have:
+                status = "match"
+            else:
+                status = "changed"
+            counts[status] += 1
+            entry: dict[str, Any] = {"key": key, "status": status,
+                                     "expected": want, "actual": have}
+            if status != "match":
+                entry["record"] = manifest.get(key) or {}
+                entries.append(entry)
+                if status == "changed":
+                    problems.append(f"changed: {key}")
+                elif status == "missing":
+                    problems.append(f"missing: {key}")
+                else:
+                    problems.append(f"unexpected: {key}")
+
+    valid = not problems
+    summary = (
+        f"{counts['records']} record(s) hashed"
+        + (f" against {counts['expected']} expected: {counts['match']} match, "
+           f"{counts['changed']} changed, {counts['missing']} missing, "
+           f"{counts['unexpected']} unexpected." if expected_map is not None else ".")
+    )
+    return {
+        "source": origin,
+        "verified": expected_map is not None,
+        "valid": valid,
+        "manifest": manifest,
+        "items": entries,
+        "counts": counts,
+        "problems": problems,
+        "summary": summary,
     }

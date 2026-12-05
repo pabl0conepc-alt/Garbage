@@ -416,3 +416,406 @@ def layer_report(
         "uncompressed_known": len(known_uncompressed),
         "problems": problems,
     }
+
+
+def explain_manifest(
+    manifest: Any,
+    *,
+    blobs: Mapping[str, Any] | None = None,
+    inventory: Any | None = None,
+) -> dict[str, Any]:
+    """Explain an OCI image manifest and its layers as deterministic lines.
+
+    Reuses :func:`validate_manifest` for digest status, :func:`layer_report`
+    for sizes (only when exported blobs are supplied) and
+    :func:`compare_digests` when an inventory is supplied. The result has
+    ``summary``, ``lines``, per-layer entries, ``facts``, ``reason_codes`` and
+    ``problems``. Nothing is fetched, executed or written; a structurally
+    invalid manifest raises ``ValidationError``.
+    """
+    parsed = _manifest(manifest)
+    report = validate_manifest(manifest, blobs=blobs)
+    sizes = layer_report(manifest, blobs=blobs) if blobs is not None else None
+    comparison = compare_digests(manifest, inventory) if inventory is not None else None
+
+    status_text = {
+        "verified": "verified",
+        "mismatch": "mismatch (got {actual})",
+        "not_exported": "not exported",
+    }
+    codes = {
+        "verified": "layer_digest_verified",
+        "mismatch": "layer_digest_mismatch",
+        "not_exported": "layer_not_exported",
+    }
+    layers = []
+    for index, item in enumerate(report["layers"]):
+        size = sizes["layers"][index] if sizes is not None else None
+        layers.append(
+            {
+                "index": index,
+                "digest": item["digest"],
+                "media_type": item["media_type"],
+                "status": item["status"],
+                "size_compressed": size["size_compressed"] if size is not None else None,
+                "size_uncompressed": size["size_uncompressed"] if size is not None else None,
+                "code": codes[item["status"]],
+            }
+        )
+
+    counts = report["counts"]
+    problems = list(report["problems"])
+    if comparison is not None:
+        problems.extend(comparison["problems"])
+
+    reason_codes = set()
+    if counts["mismatch"] == 0 and counts["verified"] > 0:
+        reason_codes.add("all_digests_verified")
+    if counts["mismatch"] > 0:
+        reason_codes.add("digest_mismatch")
+    if counts["not_exported"] > 0:
+        reason_codes.add("blobs_not_exported")
+    if blobs is None:
+        reason_codes.add("no_blobs_supplied")
+    if comparison is not None:
+        reason_codes.add("inventory_match" if comparison["match"] else "inventory_mismatch")
+
+    summary = (
+        f"OCI image manifest v{parsed['schema_version']} with {len(layers)} layer(s): "
+        f"{counts['verified']} verified, {counts['mismatch']} mismatch, "
+        f"{counts['not_exported']} not exported."
+    )
+    if comparison is not None:
+        summary += " Inventory: match." if comparison["match"] else " Inventory: mismatch."
+
+    lines = [
+        f"manifest: mediaType={report['media_type']}, config={report['config']['digest']}",
+    ]
+    config = report["config"]
+    config_text = status_text[config["status"]].format(actual=config["actual"])
+    lines.append(f"config {config['digest']}: {config_text}")
+    for item in layers:
+        text = status_text[item["status"]].format(actual=None)
+        compressed = item["size_compressed"] if item["size_compressed"] is not None else "unknown"
+        uncompressed = item["size_uncompressed"] if item["size_uncompressed"] is not None else "unknown"
+        lines.append(
+            f"layers[{item['index']}] {item['digest']} mediaType={item['media_type'] or 'unknown'}: "
+            f"{text}; compressed={compressed} bytes; uncompressed={uncompressed} bytes"
+        )
+    if comparison is not None:
+        if comparison["match"]:
+            lines.append("inventory: match")
+        else:
+            lines.append(
+                "inventory: mismatch "
+                f"(config={comparison['config']['status']}, "
+                f"missing={len(comparison['layers']['missing'])}, "
+                f"extra={len(comparison['layers']['extra'])})"
+            )
+    lines.extend(f"problem: {problem}" for problem in problems)
+
+    return {
+        "summary": summary,
+        "lines": lines,
+        "layers": layers,
+        "facts": {
+            "schema_version": parsed["schema_version"],
+            "media_type": report["media_type"],
+            "config_digest": report["config"]["digest"],
+            "layer_count": len(layers),
+            "verified": counts["verified"],
+            "mismatch": counts["mismatch"],
+            "not_exported": counts["not_exported"],
+            "total_size_compressed": sizes["total_size_compressed"] if sizes is not None else 0,
+            "total_size_uncompressed": sizes["total_size_uncompressed"] if sizes is not None else 0,
+            "inventory_match": comparison["match"] if comparison is not None else None,
+        },
+        "reason_codes": sorted(reason_codes),
+        "problems": problems,
+    }
+
+
+# Manifest inventory: classify, index, track and export ---------------------
+
+OCI_CONFIG_MEDIA_TYPES = frozenset(
+    {
+        "application/vnd.oci.image.config.v1+json",
+        "application/vnd.docker.container.image.v1+json",
+    }
+)
+GZIP_LAYER_MEDIA_TYPES = frozenset(
+    {
+        "application/vnd.oci.image.layer.v1.tar+gzip",
+        "application/vnd.oci.image.layer.nondistributable.v1.tar+gzip",
+        "application/vnd.docker.image.rootfs.diff.tar.gzip",
+        "application/vnd.docker.image.rootfs.foreign.diff.tar.gzip",
+    }
+)
+PLAIN_LAYER_MEDIA_TYPES = frozenset(
+    {
+        "application/vnd.oci.image.layer.v1.tar",
+        "application/vnd.oci.image.layer.nondistributable.v1.tar",
+        "application/vnd.docker.image.rootfs.diff.tar",
+        "application/vnd.docker.image.rootfs.foreign.diff.tar",
+    }
+)
+EXPORT_FORMATS = frozenset({"json", "jsonl"})
+
+_MANIFEST_CLASS_BY_MEDIA_TYPE = {
+    "application/vnd.oci.image.manifest.v1+json": "oci-image-manifest",
+    "application/vnd.docker.distribution.manifest.v2+json": "docker-image-manifest",
+}
+_MANIFEST_CLASSES = ("config", "gzip", "plain", "unknown")
+
+
+def _descriptor_view(descriptor: Mapping[str, Any]) -> dict[str, Any]:
+    """The stable, exportable fields of a normalised descriptor."""
+    return {
+        "digest": descriptor["digest"],
+        "media_type": descriptor["media_type"],
+        "size": descriptor["size"],
+    }
+
+
+def _config_class(media_type: str | None) -> str:
+    return "config" if media_type in OCI_CONFIG_MEDIA_TYPES else "unknown"
+
+
+def _layer_class(media_type: str | None) -> str:
+    if media_type in GZIP_LAYER_MEDIA_TYPES:
+        return "gzip"
+    if media_type in PLAIN_LAYER_MEDIA_TYPES:
+        return "plain"
+    return "unknown"
+
+
+def classify_manifest(manifest: Any) -> dict[str, Any]:
+    """Classify the manifest, config and layers by media type.
+
+    Classes are ``config``, ``gzip``, ``plain`` and ``unknown`` for the config
+    and layers; ``classes`` counts each class over all descriptors (sorted,
+    zero counts included) and ``counts`` totals the entries. Media types are
+    taken from the OCI and Docker v2 families listed in the module constants;
+    anything else is honestly ``unknown``. A structurally invalid manifest
+    raises ``ValidationError``.
+    """
+    parsed = _manifest(manifest)
+    config = {
+        **_descriptor_view(parsed["config"]),
+        "class": _config_class(parsed["config"]["media_type"]),
+    }
+    layers = [
+        {
+            "index": index,
+            **_descriptor_view(layer),
+            "class": _layer_class(layer["media_type"]),
+        }
+        for index, layer in enumerate(parsed["layers"])
+    ]
+    classes = {name: 0 for name in _MANIFEST_CLASSES}
+    for item in [config, *layers]:
+        classes[item["class"]] += 1
+    entries = 1 + len(layers)
+    return {
+        "manifest": {
+            "media_type": parsed["media_type"],
+            "class": _MANIFEST_CLASS_BY_MEDIA_TYPE[parsed["media_type"]],
+        },
+        "config": config,
+        "layers": layers,
+        "classes": {name: classes[name] for name in sorted(classes)},
+        "counts": {
+            "entries": entries,
+            "layers": len(layers),
+            "known": entries - classes["unknown"],
+            "unknown": classes["unknown"],
+        },
+    }
+
+
+def index_manifest(manifest: Any) -> dict[str, Any]:
+    """Index the config and layers by digest, keeping every position.
+
+    ``config`` and ``layers`` keep the manifest order (positions are relative
+    to each role). ``by_digest`` maps each digest to all of its entries, config
+    first and then layers by position; ``duplicates`` lists digests used more
+    than once. The mapping keys are sorted, so equal manifests give equal
+    indexes.
+    """
+    parsed = _manifest(manifest)
+    entries: list[dict[str, Any]] = [
+        {
+            "role": "config",
+            "position": 0,
+            **_descriptor_view(parsed["config"]),
+        }
+    ]
+    entries += [
+        {
+            "role": "layer",
+            "position": index,
+            **_descriptor_view(layer),
+        }
+        for index, layer in enumerate(parsed["layers"])
+    ]
+    by_digest: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_digest.setdefault(entry["digest"], []).append(dict(entry))
+    for group in by_digest.values():
+        group.sort(
+            key=lambda item: (0 if item["role"] == "config" else 1, item["position"])
+        )
+    return {
+        "config": entries[0],
+        "layers": entries[1:],
+        "by_digest": {digest: by_digest[digest] for digest in sorted(by_digest)},
+        "digests": sorted(by_digest),
+        "duplicates": [
+            digest for digest in sorted(by_digest) if len(by_digest[digest]) > 1
+        ],
+        "counts": {
+            "config": 1,
+            "layers": len(entries) - 1,
+            "entries": len(entries),
+            "unique_digests": len(by_digest),
+        },
+    }
+
+
+def _first_positions(digests: list[str]) -> dict[str, int]:
+    positions: dict[str, int] = {}
+    for index, digest in enumerate(digests):
+        positions.setdefault(digest, index)
+    return positions
+
+
+def track_manifest(previous: Any, current: Any) -> dict[str, Any]:
+    """Compare two manifests: layers added/removed/reordered, config, media type.
+
+    Layer lists are compared as multisets, so duplicates count. ``reordered``
+    reports each common digest whose first position changed. ``media_type``
+    covers the manifest media type and ``layers.media_type_changed`` covers
+    common layers whose declared media type changed. ``changed`` is true when
+    any difference was found; ``problems`` records a changed config, a changed
+    manifest media type and removed layers.
+    """
+    old = _manifest(previous)
+    new = _manifest(current)
+    old_layers = [layer["digest"] for layer in old["layers"]]
+    new_layers = [layer["digest"] for layer in new["layers"]]
+    old_counts, new_counts = Counter(old_layers), Counter(new_layers)
+    added = sorted((new_counts - old_counts).elements())
+    removed = sorted((old_counts - new_counts).elements())
+    common = old_counts & new_counts
+    common_digests = set(common)
+    old_positions = _first_positions(old_layers)
+    new_positions = _first_positions(new_layers)
+    reordered = [
+        {
+            "digest": digest,
+            "previous_position": old_positions[digest],
+            "current_position": new_positions[digest],
+        }
+        for digest in sorted(common_digests)
+        if old_positions[digest] != new_positions[digest]
+    ]
+    old_media: dict[str, str | None] = {}
+    new_media: dict[str, str | None] = {}
+    for layer in old["layers"]:
+        old_media.setdefault(layer["digest"], layer["media_type"])
+    for layer in new["layers"]:
+        new_media.setdefault(layer["digest"], layer["media_type"])
+    media_type_changed = [
+        {
+            "digest": digest,
+            "previous": old_media.get(digest),
+            "current": new_media.get(digest),
+        }
+        for digest in sorted(common_digests)
+        if old_media.get(digest) != new_media.get(digest)
+    ]
+    config_changed = old["config"]["digest"] != new["config"]["digest"]
+    manifest_media_changed = old["media_type"] != new["media_type"]
+
+    problems = []
+    if config_changed:
+        problems.append(
+            f"config digest changed from {old['config']['digest']} to {new['config']['digest']}"
+        )
+    if manifest_media_changed:
+        problems.append(
+            f"manifest mediaType changed from {old['media_type']} to {new['media_type']}"
+        )
+    if removed:
+        problems.append(f"{len(removed)} layer digest(s) removed")
+    return {
+        "changed": bool(
+            added
+            or removed
+            or reordered
+            or media_type_changed
+            or config_changed
+            or manifest_media_changed
+        ),
+        "config": {
+            "previous": old["config"]["digest"],
+            "current": new["config"]["digest"],
+            "changed": config_changed,
+        },
+        "media_type": {
+            "previous": old["media_type"],
+            "current": new["media_type"],
+            "changed": manifest_media_changed,
+        },
+        "layers": {
+            "added": added,
+            "removed": removed,
+            "reordered": reordered,
+            "media_type_changed": media_type_changed,
+        },
+        "counts": {
+            "previous_layers": len(old_layers),
+            "current_layers": len(new_layers),
+            "added": len(added),
+            "removed": len(removed),
+            "reordered": len(reordered),
+            "common": sum(common.values()),
+        },
+        "problems": problems,
+    }
+
+
+def export_manifest(manifest: Any, *, fmt: str = "json") -> str:
+    """Export a normalised manifest as deterministic ``json`` or ``jsonl``.
+
+    ``json`` is the whole ``{schema_version, media_type, config, layers}``
+    object with sorted keys. ``jsonl`` writes one descriptor per line: the
+    config first, then the layers in manifest order, each with its role and
+    role-relative position. Any other format raises ``ValidationError``, as do
+    annotations that cannot be represented in JSON.
+    """
+    if not isinstance(fmt, str) or fmt not in EXPORT_FORMATS:
+        raise ValidationError("fmt must be 'json' or 'jsonl'")
+    parsed = _manifest(manifest)
+    payload = {
+        "schema_version": parsed["schema_version"],
+        "media_type": parsed["media_type"],
+        "config": dict(parsed["config"]),
+        "layers": [dict(layer) for layer in parsed["layers"]],
+    }
+    try:
+        if fmt == "json":
+            return json.dumps(payload, sort_keys=True, ensure_ascii=True)
+        entries = [{"role": "config", "position": 0, **parsed["config"]}]
+        entries += [
+            {"role": "layer", "position": index, **layer}
+            for index, layer in enumerate(parsed["layers"])
+        ]
+        return "".join(
+            json.dumps(entry, sort_keys=True, ensure_ascii=True) + "\n"
+            for entry in entries
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(
+            "manifest annotations must be JSON serialisable"
+        ) from exc
