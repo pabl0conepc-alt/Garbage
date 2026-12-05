@@ -1144,7 +1144,7 @@
    ],
    "proposal_count": 81,
    "evidence": "`garbage_intel/cloud_posture.py:1018` (deviations), `garbage_intel/code_iac_audit.py:733` (`compare_findings`), `garbage_intel/iac_code_audit.py:1541` (`new`, `persistent`, `resolved`); `tests/test_w3_15b.py:318`, `tests/test_w3_09a.py:284-295`",
-   "notes": "Detects drift/new/resolved per specific formats; no OpenSCAP baseline snapshot diff and no scheduling (see #14)"
+   "notes": "`detect_change` helpers exist per format; `detect_baseline_changes` (secure_config) already diffs two baseline documents by id (added/removed/changed). Remaining gap: persisted snapshot history, OpenSCAP import and scheduling (see #14)."
   },
   "Configuração segura — explicar baselines": {
    "category": "Configuração segura",
@@ -1264,7 +1264,7 @@
    ],
    "proposal_count": 81,
    "evidence": "`garbage_intel/oci_inventory.py:271-284` reports `missing`/`extra` layer digests and config `status` via `compare_digests`",
-   "notes": "Detects divergence against an exported inventory, but no explicit before/after comparison of two manifests or a `changed` verdict. `cloud_native_audit.compare_compose` (`garbage_intel/cloud_native_audit.py:1109`) is Compose-only."
+   "notes": "`track_manifest` (oci_inventory) now compares two manifests: added/removed/reordered layers, config change and media-type change. Remaining gap: persisted history across runs. `cloud_native_audit.compare_compose` (`garbage_intel/cloud_native_audit.py:1109`) is Compose-only."
   },
   "Containers OCI — explicar manifestos e camadas": {
    "category": "Containers OCI",
