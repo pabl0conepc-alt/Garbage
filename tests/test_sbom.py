@@ -15,6 +15,7 @@ from xml.etree import ElementTree as ET
 
 from garbage_intel.errors import ValidationError
 from garbage_intel.sbom import (
+    explain_document,
     import_cyclonedx_json,
     import_cyclonedx_xml,
     import_spdx_json,
@@ -503,6 +504,49 @@ ExternalRef: PACKAGE-MANAGER purl pkg:generic/lib@1.2.3
             core(import_spdx_rdf(spdx_rdf).components[0]),
         ]
         self.assertTrue(all(item == normalized[0] for item in normalized), normalized)
+
+
+class ExplainDocumentTests(unittest.TestCase):
+    def test_explains_cyclonedx_components(self):
+        document = import_cyclonedx_json({
+            "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+            "components": [
+                {"name": "a", "version": "1", "purl": "pkg:generic/a@1",
+                 "licenses": [{"license": {"id": "MIT"}}]},
+                {"name": "b", "purl": "pkg:generic/a@1"},
+            ],
+        })
+        result = explain_document(document)
+        self.assertEqual(result["facts"]["components"], 2)
+        self.assertEqual(result["facts"]["unique_purls"], 1)
+        self.assertEqual(result["facts"]["duplicate_purls"], 1)
+        self.assertEqual(result["facts"]["missing_version"], 1)
+        self.assertEqual(result["facts"]["missing_supplier"], 2)
+        self.assertEqual(result["facts"]["missing_license"], 1)
+        self.assertEqual(result["facts"]["licenses"], {"MIT": 1})
+        self.assertIn("duplicate_purls", result["reason_codes"])
+        self.assertIn("no_relationships", result["reason_codes"])
+        self.assertEqual(result, explain_document(document))
+
+    def test_explains_spdx_relationships(self):
+        document = import_spdx_json(SPDX_JSON)
+        result = explain_document(document)
+        self.assertEqual(result["facts"]["relationship_types"], {"DESCRIBES": 1})
+        self.assertEqual(result["facts"]["relationships"], 1)
+        self.assertIn("relationships_present", result["reason_codes"])
+        tag_text = SPDX_TAG.replace(
+            "##### Package: lib",
+            "Relationship: SPDXRef-lib DEPENDS_ON SPDXRef-doc\n"
+            "Relationship: SPDXRef-lib CONTAINS SPDXRef-doc\n\n"
+            "##### Package: lib",
+        )
+        tag = import_spdx_tag_value(tag_text)
+        self.assertEqual(explain_document(tag)["facts"]["relationship_types"],
+                         {"CONTAINS": 1, "DEPENDS_ON": 1})
+
+    def test_rejects_non_document(self):
+        with self.assertRaises(ValidationError):
+            explain_document({"format": "SPDX"})
 
 
 if __name__ == "__main__":

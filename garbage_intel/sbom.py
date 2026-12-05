@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, Mapping
 from xml.etree import ElementTree as ET
@@ -45,6 +46,7 @@ __all__ = [
     "import_spdx_json",
     "import_spdx_tag_value",
     "import_spdx_rdf",
+    "explain_document",
 ]
 
 SUPPORTED_CYCLONEDX_VERSIONS = ("1.4", "1.5", "1.6", "1.7")
@@ -1069,3 +1071,120 @@ def import_spdx_rdf(data: Any) -> SbomDocument:
         format="SPDX", version=version, name=name,
         components=components, extra=_sorted_extra(extra),
     )
+
+
+# ---------------------------------------------------------------------------
+# Explicação do documento normalizado
+# ---------------------------------------------------------------------------
+
+def _relationship_counts(extra: Mapping[str, Any]) -> dict[str, int]:
+    """Conta relações declaradas sem confiar na forma do campo.
+
+    Aceita as três formas que os adaptadores preservam em ``extra``: SPDX JSON
+    (``relationships``, lista de objetos com ``relationshipType``), SPDX
+    tag-value (``Relationship``, texto ``A TIPO B`` ou lista deles) e
+    CycloneDX (``dependencies``, lista de objetos com ``dependsOn``).
+    Formas desconhecidas são ignoradas, nunca levantadas.
+    """
+    counts: Counter[str] = Counter()
+    relationships = extra.get("relationships")
+    if isinstance(relationships, list):
+        for item in relationships:
+            if isinstance(item, Mapping):
+                value = item.get("relationshipType")
+                if isinstance(value, str) and value.strip():
+                    counts[value.strip()] += 1
+    tag_relationships = extra.get("Relationship")
+    if isinstance(tag_relationships, str):
+        tag_relationships = [tag_relationships]
+    if isinstance(tag_relationships, list):
+        for item in tag_relationships:
+            if isinstance(item, str):
+                parts = item.split()
+                if len(parts) >= 2:
+                    counts[parts[1]] += 1
+    dependencies = extra.get("dependencies")
+    if isinstance(dependencies, list):
+        for item in dependencies:
+            if isinstance(item, Mapping) and isinstance(item.get("dependsOn"), list):
+                counts["DEPENDS_ON"] += len(item["dependsOn"])
+    return dict(sorted(counts.items()))
+
+
+def explain_document(document: SbomDocument) -> dict[str, Any]:
+    """Explica pacotes e relações de um :class:`SbomDocument`.
+
+    Só metadados: nada é resolvido, baixado ou executado. Devolve ``summary``,
+    ``lines``, ``facts`` (contagens de componentes, purls duplicados, campos
+    ausentes, licenças e relações) e ``reason_codes`` ordenados. Um objeto que
+    não seja ``SbomDocument`` levanta ``ValidationError``.
+    """
+    if not isinstance(document, SbomDocument):
+        raise ValidationError("document must be an SbomDocument")
+
+    components = document.components
+    purls = [component.purl for component in components if component.purl]
+    unique_purls = len(set(purls))
+    duplicate_purls = len(purls) - unique_purls
+    missing_version = sum(1 for component in components if not component.version)
+    missing_supplier = sum(1 for component in components if not component.supplier)
+    missing_license = sum(1 for component in components if not component.licenses)
+    licenses = Counter(
+        license_id for component in components for license_id in component.licenses
+    )
+    relationship_types = _relationship_counts(document.extra)
+    relationships = sum(relationship_types.values())
+
+    reason_codes = set()
+    if not components:
+        reason_codes.add("no_components")
+    elif len(components) == 1:
+        reason_codes.add("single_component")
+    else:
+        reason_codes.add("multiple_components")
+    if duplicate_purls:
+        reason_codes.add("duplicate_purls")
+    if missing_version:
+        reason_codes.add("missing_versions")
+    if missing_supplier:
+        reason_codes.add("missing_suppliers")
+    if missing_license:
+        reason_codes.add("missing_licenses")
+    if len(licenses) > 1:
+        reason_codes.add("multiple_licenses")
+    reason_codes.add("relationships_present" if relationships else "no_relationships")
+
+    license_text = ", ".join(f"{key}={value}" for key, value in sorted(licenses.items())) or "none"
+    relationship_text = (
+        ", ".join(f"{key}={value}" for key, value in relationship_types.items()) or "none"
+    )
+    summary = (
+        f"{document.format} {document.version} document '{document.name}': "
+        f"{len(components)} component(s), {relationships} relationship(s)."
+    )
+    return {
+        "summary": summary,
+        "lines": [
+            f"components: {len(components)} "
+            f"({unique_purls} unique purl(s), {duplicate_purls} duplicate purl(s))",
+            f"missing fields: version={missing_version}, supplier={missing_supplier}, "
+            f"license={missing_license}",
+            f"licenses: {license_text}",
+            f"relationships: {relationship_text}",
+        ],
+        "facts": {
+            "format": document.format,
+            "version": document.version,
+            "name": document.name,
+            "components": len(components),
+            "unique_purls": unique_purls,
+            "duplicate_purls": duplicate_purls,
+            "missing_version": missing_version,
+            "missing_supplier": missing_supplier,
+            "missing_license": missing_license,
+            "licenses": dict(sorted(licenses.items())),
+            "relationships": relationships,
+            "relationship_types": relationship_types,
+        },
+        "reason_codes": sorted(reason_codes),
+    }
