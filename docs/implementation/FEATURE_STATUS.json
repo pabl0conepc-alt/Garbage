@@ -10,9 +10,9 @@
   "needs_research"
  ],
  "counts": {
-  "existing": 321,
-  "partial": 298,
-  "planned": 73,
+  "existing": 348,
+  "partial": 294,
+  "planned": 50,
   "needs_research": 40
  },
  "capabilities": {
@@ -638,13 +638,13 @@
   },
   "Carving — comparar blocos e assinaturas": {
    "category": "Carving",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "31267-31347"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/acquisition_ops.py:822` (`compare_image_blocks`), `tests/test_w3_01c.py:196`; `garbage_intel/api.py:537`; `garbage_intel/acquisition_workflow.py:359` (`build_block_map`)",
-   "notes": "Before/after block-map and digest comparison exists for acquisition images, not for carved blocks/signature sets. Representative for #8."
+   "evidence": "`garbage_intel/carving.py` (`compare_carved_blocks`); `tests/test_w50_docs.py`",
+   "notes": "Block- and signature-level diff between two analyst buffers, capped by MAX_CARVE_CHANGES; nothing is carved, written or executed."
   },
   "Carving — correlacionar blocos e assinaturas": {
    "category": "Carving",
@@ -698,13 +698,13 @@
   },
   "Carving — indexar blocos e assinaturas": {
    "category": "Carving",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "31834-31914"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/modules/embedded_scan.py:248-273` (`python_scan` returns sorted `(offset, kind, extra)` hits), `:276-314` (grouped items with offsets); generic FTS5 at `README.md:49`",
-   "notes": "Offsets give a primitive positional index, but there is no persistent/searchable index of blocks/signatures; FTS5 indexes case records only."
+   "evidence": "`garbage_intel/carving.py` (`index_carved_blocks`); `tests/test_w50_docs.py`",
+   "notes": "Bounded in-memory index of hits by signature and block with optional exact filters; the index is a plain dict, never persisted."
   },
   "Carving — inventariar blocos e assinaturas": {
    "category": "Carving",
@@ -978,13 +978,13 @@
   },
   "Cloud GCP — acompanhar IAM e recursos": {
    "category": "Cloud GCP",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "15391-15471"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/monitoring.py:146` (`create_monitor`), `:262` (`run_monitor`) — generic saved-query/connector monitoring only; no match for GCP snapshot scheduling after searching `garbage_intel/**`, `tools/**`, `docs/**`",
-   "notes": "No scheduled tracking of successive GCP IAM/resource exports; monitoring.py works on connector results, not cloud posture records [debug correction: generic monitoring/correlation only, consistent with OCI acompanhar=planned (debug D02)]"
+   "evidence": "`garbage_intel/cloud_posture.py` (`track_gcp_iam_resources`); `tests/test_w50_cloud.py`",
+   "notes": "Baseline/change feed across successive operator-supplied GCP exports; the state is bounded JSON and no GCP API, scheduler or socket is used."
   },
   "Cloud GCP — classificar IAM e recursos": {
    "category": "Cloud GCP",
@@ -4358,13 +4358,13 @@
   },
   "Observabilidade — comparar logs e métricas": {
    "category": "Observabilidade",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "57511-57591"
    ],
    "proposal_count": 81,
-   "evidence": "Metrics comparison exists for performance baselines `garbage_intel/reliability_assurance.py:1254` (`compare_benchmark_snapshots`); no log comparison found; proposals `proposal #57550`",
-   "notes": "Benchmark regression comparison is not general logs+metrics comparison."
+   "evidence": "`garbage_intel/observability.py` (`compare_telemetry`); `tests/test_observability.py`",
+   "notes": "Per-service:metric mean comparison with deltas and regression flags; records are analyst-supplied, nothing is collected or sent."
   },
   "Observabilidade — correlacionar logs e métricas": {
    "category": "Observabilidade",
@@ -4398,13 +4398,13 @@
   },
   "Observabilidade — exportar logs e métricas": {
    "category": "Observabilidade",
-   "status": "partial",
+   "status": "existing",
    "backlog": [
     "57916-57996"
    ],
    "proposal_count": 81,
-   "evidence": "`tools/log_viewer.py:53`; `docs/LOG_VIEWER_TOOL.md:46-75`; `docs/implementation/BACKLOG_CLUSTERS.json:53911`",
-   "notes": "Log records can be exported as text/CSV/JSON by the local viewer. No metrics export, no OTLP/Loki export and no export into a case as evidence."
+   "evidence": "`garbage_intel/observability.py` (`export_telemetry`); `tests/test_observability.py`",
+   "notes": "Deterministic JSON/JSONL/CSV/text export of normalised records; nothing leaves the process."
   },
   "Observabilidade — gerar relatório logs e métricas": {
    "category": "Observabilidade",
@@ -5538,63 +5538,63 @@
   },
   "Segurança de IA — acompanhar prompts e filtros": {
    "category": "Segurança de IA",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "21223-21303"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `README.md`, `docs/**`, `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for a prompt/filter tracker or garak/PyRIT integration; only backlog `proposal #21252` and `docs/implementation/BACKLOG_CLUSTERS.json:68019`",
-   "notes": "Backlog only. Generic `monitoring.py` schedules saved queries, not prompt/filter versions. Existing AI code is the assistant/investigator (`garbage_intel/assistant.py`, `garbage_intel/llm.py`, `garbage_intel/ai_agent.py`) — not prompt-security tooling."
+   "evidence": "`garbage_intel/ai_security.py` (`track_prompts`); `tests/test_ai_security.py`",
+   "notes": "Offline prompt/filter document analysis with bounded entries and deterministic output; prompt text is reported as chars+sha256 fingerprints, never echoed; malformed document shape raises ValidationError."
   },
   "Segurança de IA — classificar prompts e filtros": {
    "category": "Segurança de IA",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20737-20817"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths; backlog `proposal #20766`, `docs/implementation/BACKLOG_CLUSTERS.json:68142`",
-   "notes": "Backlog only. No taxonomy/classifier for prompt or filter records. `code_iac_audit.py` classifies code findings into ASVS, a different domain."
+   "evidence": "`garbage_intel/ai_security.py` (`classify_prompts`); `tests/test_ai_security.py`",
+   "notes": "Offline prompt/filter document analysis with bounded entries and deterministic output; prompt text is reported as chars+sha256 fingerprints, never echoed; malformed document shape raises ValidationError."
   },
   "Segurança de IA — comparar prompts e filtros": {
    "category": "Segurança de IA",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20575-20655"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths; backlog `proposal #20604`, `docs/implementation/BACKLOG_CLUSTERS.json:68265`",
-   "notes": "Backlog only. `garbage_intel/compare.py` compares saved account/domain lookups, not prompts/filters. Not a duplicate of #5: compare = before/after diff, correlate = cross-record linkage."
+   "evidence": "`garbage_intel/ai_security.py` (`compare_prompts`); `tests/test_ai_security.py`",
+   "notes": "Offline prompt/filter document analysis with bounded entries and deterministic output; prompt text is reported as chars+sha256 fingerprints, never echoed; malformed document shape raises ValidationError."
   },
   "Segurança de IA — correlacionar prompts e filtros": {
    "category": "Segurança de IA",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20656-20736"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths; backlog `proposal #20685`, `docs/implementation/BACKLOG_CLUSTERS.json:68388`",
-   "notes": "Backlog only. Correlation here is between prompt/filter records, not between people — no policy issue, but no implementation."
+   "evidence": "`garbage_intel/ai_security.py` (`correlate_prompts`); `tests/test_ai_security.py`",
+   "notes": "Offline prompt/filter document analysis with bounded entries and deterministic output; prompt text is reported as chars+sha256 fingerprints, never echoed; malformed document shape raises ValidationError."
   },
   "Segurança de IA — detectar alterações prompts e filtros": {
    "category": "Segurança de IA",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20818-20898"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths; backlog `proposal #20847`, `docs/implementation/BACKLOG_CLUSTERS.json:68511`",
-   "notes": "Backlog only. No before/after diff over prompt or filter definitions."
+   "evidence": "`garbage_intel/ai_security.py` (`detect_prompt_changes`); `tests/test_ai_security.py`",
+   "notes": "Offline prompt/filter document analysis with bounded entries and deterministic output; prompt text is reported as chars+sha256 fingerprints, never echoed; malformed document shape raises ValidationError."
   },
   "Segurança de IA — explicar prompts e filtros": {
    "category": "Segurança de IA",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20899-20979"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths; backlog `proposal #20928`, `docs/implementation/BACKLOG_CLUSTERS.json:68634`",
-   "notes": "Backlog only. `garbage_intel/reporting.py` explains case records, not prompt/filter content."
+   "evidence": "`garbage_intel/ai_security.py` (`explain_prompts`); `tests/test_ai_security.py`",
+   "notes": "Offline prompt/filter document analysis with bounded entries and deterministic output; prompt text is reported as chars+sha256 fingerprints, never echoed; malformed document shape raises ValidationError."
   },
   "Segurança de IA — exportar prompts e filtros": {
    "category": "Segurança de IA",
@@ -5618,43 +5618,43 @@
   },
   "Segurança de IA — indexar prompts e filtros": {
    "category": "Segurança de IA",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "21142-21222"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths; backlog `proposal #21171`, `docs/implementation/BACKLOG_CLUSTERS.json:69003`",
-   "notes": "Backlog only. FTS5 global search (`README.md:49`) indexes case entities, not prompt/filter records."
+   "evidence": "`garbage_intel/ai_security.py` (`index_prompts`); `tests/test_ai_security.py`",
+   "notes": "Offline prompt/filter document analysis with bounded entries and deterministic output; prompt text is reported as chars+sha256 fingerprints, never echoed; malformed document shape raises ValidationError."
   },
   "Segurança de IA — inventariar prompts e filtros": {
    "category": "Segurança de IA",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20413-20493"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths; backlog `proposal #20442`, `docs/implementation/BACKLOG_CLUSTERS.json:69126`",
-   "notes": "Backlog only. No prompt/filter inventory or stable dedup key. No third-party deps allowed, so garak/PyRIT could not simply be imported."
+   "evidence": "`garbage_intel/ai_security.py` (`inventory_prompts`); `tests/test_ai_security.py`",
+   "notes": "Offline prompt/filter document analysis with bounded entries and deterministic output; prompt text is reported as chars+sha256 fingerprints, never echoed; malformed document shape raises ValidationError."
   },
   "Segurança de IA — validar prompts e filtros": {
    "category": "Segurança de IA",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20494-20574"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths; backlog `proposal #20523`, `docs/implementation/BACKLOG_CLUSTERS.json:69249`",
-   "notes": "Backlog only. `garbage_intel/validation.py` validates generic API input/schema, not prompt or filter schemas. `docs/SECURITY.md:110` notes a prompt injected through a search result cannot delete anything — a containment property, not prompt validation."
+   "evidence": "`garbage_intel/ai_security.py` (`validate_prompts`); `tests/test_ai_security.py`",
+   "notes": "Offline prompt/filter document analysis with bounded entries and deterministic output; prompt text is reported as chars+sha256 fingerprints, never echoed; malformed document shape raises ValidationError."
   },
   "Segurança de IA — verificar integridade prompts e filtros": {
    "category": "Segurança de IA",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "21304-21384"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths; backlog `proposal #21333`, `docs/implementation/BACKLOG_CLUSTERS.json:69372`",
-   "notes": "Backlog only. `garbage_intel/llm.py:218` budgets system-prompt tokens; it does not hash or prove integrity of prompts/filters."
+   "evidence": "`garbage_intel/ai_security.py` (`verify_prompts_integrity`); `tests/test_ai_security.py`",
+   "notes": "Offline prompt/filter document analysis with bounded entries and deterministic output; prompt text is reported as chars+sha256 fingerprints, never echoed; malformed document shape raises ValidationError."
   },
   "Sigma — acompanhar regras e eventos": {
    "category": "Sigma",
@@ -6138,123 +6138,123 @@
   },
   "Threat modeling — acompanhar limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20251-20331"
    ],
    "proposal_count": 81,
-   "evidence": "No match after searching all repo files for `trust[ _-]?boundar",
-   "notes": "threat[ _-]?model"
+   "evidence": "`garbage_intel/threat_model.py` (`track_trust_boundaries`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Threat modeling — classificar limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "19765-19845"
    ],
    "proposal_count": 81,
-   "evidence": "Same no-match search as row 5. `garbage_intel/operator_workbench.py:3797` `note_boundary()` separates private notes from case facts (privacy), not trust-boundary classification. Proposal: `.orchestra/input/proposal #19804`.",
-   "notes": "Distinct operation from row 5."
+   "evidence": "`garbage_intel/threat_model.py` (`classify_trust_boundaries`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Threat modeling — comparar limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "19603-19683"
    ],
    "proposal_count": 81,
-   "evidence": "Same no-match search as row 5; no code compares trust boundaries or threat models. Proposal: `.orchestra/input/proposal #19642`.",
-   "notes": "Distinct operation."
+   "evidence": "`garbage_intel/threat_model.py` (`compare_trust_boundaries`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Threat modeling — correlacionar limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "19684-19764"
    ],
    "proposal_count": 81,
-   "evidence": "Same no-match search as row 5. Proposal: `.orchestra/input/proposal #19723`.",
-   "notes": "\"Correlate\" applies to **trust boundaries** (system artifacts), not people; the security policy's person-correlation prohibition is not triggered. Distinct operation."
+   "evidence": "`garbage_intel/threat_model.py` (`correlate_trust_boundaries`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Threat modeling — detectar alterações limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "19846-19926"
    ],
    "proposal_count": 81,
-   "evidence": "Same no-match search as row 5; no diff/drift detection for trust boundaries. Proposal: `.orchestra/input/proposal #19885`.",
-   "notes": "Distinct operation."
+   "evidence": "`garbage_intel/threat_model.py` (`detect_trust_boundary_changes`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Threat modeling — explicar limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "19927-20007"
    ],
    "proposal_count": 81,
-   "evidence": "Same no-match search as row 5; no explanation engine for trust boundaries. Proposal: `.orchestra/input/proposal #19966`.",
-   "notes": "Distinct operation."
+   "evidence": "`garbage_intel/threat_model.py` (`explain_trust_boundaries`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Threat modeling — exportar limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20008-20088"
    ],
    "proposal_count": 81,
-   "evidence": "Same no-match search as row 5; the export code that exists is STIX/MISP/IOC (`garbage_intel/cti_export.py`) and reports, not threat models/trust boundaries. Proposal: `.orchestra/input/proposal #20047`.",
-   "notes": "Distinct operation."
+   "evidence": "`garbage_intel/threat_model.py` (`export_trust_boundaries`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Threat modeling — gerar relatório limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20089-20169"
    ],
    "proposal_count": 81,
-   "evidence": "Same no-match search as row 5; `garbage_intel/reporting.py` and `garbage_intel/report_sections.py` render case reports, not trust-boundary reports. Proposal: `.orchestra/input/proposal #20128`.",
-   "notes": "Distinct operation."
+   "evidence": "`garbage_intel/threat_model.py` (`trust_boundary_report`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Threat modeling — indexar limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20170-20250"
    ],
    "proposal_count": 81,
-   "evidence": "Same no-match search as row 5; FTS5 global search (`README.md` \"System\") indexes case records, not trust boundaries. Proposal: `.orchestra/input/proposal #20209`.",
-   "notes": "Distinct operation."
+   "evidence": "`garbage_intel/threat_model.py` (`index_trust_boundaries`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Threat modeling — inventariar limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "19441-19521"
    ],
    "proposal_count": 81,
-   "evidence": "Same no-match search as row 5. Proposal: `.orchestra/input/proposal #19480`.",
-   "notes": "Distinct operation."
+   "evidence": "`garbage_intel/threat_model.py` (`inventory_trust_boundaries`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Threat modeling — validar limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "19522-19602"
    ],
    "proposal_count": 81,
-   "evidence": "Same no-match search as row 5; no schema/consistency validation for trust-boundary models. Proposal: `.orchestra/input/proposal #19561`.",
-   "notes": "Distinct operation."
+   "evidence": "`garbage_intel/threat_model.py` (`validate_trust_boundaries`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Threat modeling — verificar integridade limites de confiança": {
    "category": "Threat modeling",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "20332-20412"
    ],
    "proposal_count": 81,
-   "evidence": "Same no-match search as row 5; no integrity verification for trust-boundary models. Proposal: `.orchestra/input/proposal #20371`.",
-   "notes": "Distinct operation."
+   "evidence": "`garbage_intel/threat_model.py` (`verify_trust_boundaries_integrity`); `tests/test_threat_model.py`",
+   "notes": "Offline trust-boundary document analysis with bounded boundaries, flows and assets and deterministic sorted output; malformed document shape raises ValidationError while record-level problems are returned."
   },
   "Timeline forense — acompanhar eventos temporais": {
    "category": "Timeline forense",

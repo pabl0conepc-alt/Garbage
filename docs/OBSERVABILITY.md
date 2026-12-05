@@ -26,6 +26,8 @@ Limites: `MAX_TELEMETRY_RECORDS` (100.000 registros), `MAX_TEXT_CHARS` (4.096 po
 | `correlate_telemetry(logs, metrics, *, window_seconds=60.0)` | pares métrica↔log do mesmo serviço na janela, mais não pareados |
 | `detect_telemetry_changes(before, after)` | `added`, `removed`, `changed` (campos alterados) e `counts` |
 | `telemetry_report(records)` | `summary`, `lines`, `facts` e `reason_codes` |
+| `compare_telemetry(left, right)` | médias por `service:metric`, `delta`, `regression`/`improvement` e contagem de logs por serviço |
+| `export_telemetry(records, *, fmt="json")` | exportação determinística em `json`, `jsonl`, `csv` ou `text` |
 
 Códigos de `telemetry_report`: `logs_present`, `metrics_present`, `traces_present`, `duplicate_records`, `out_of_order`, `invalid_records`.
 

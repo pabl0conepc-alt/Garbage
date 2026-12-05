@@ -119,6 +119,48 @@ Relatório por assinatura e por bloco, com totais e problemas:
 hits truncada. Só blocos com hits entram em `blocks`, então a saída continua
 limitada mesmo com `block_size=1`.
 
+### `compare_carved_blocks(data, other, *, block_size=4096, signatures=None) -> dict`
+
+Compara dois buffers por bloco e por assinatura:
+
+```python
+{
+  "block_size": 4096,
+  "left": {"data_size": int, "block_count": int, "hits": int},
+  "right": {...},
+  "blocks": {"added": [...], "removed": [...], "changed": [...]},
+  "signatures": {"added": [str], "removed": [str],
+                 "changed": [{"signature", "before", "after", "delta"}]},
+  "counts": {"left_hits", "right_hits", "added_blocks",
+             "removed_blocks", "changed_blocks"},
+  "identical": bool,
+  "truncated": bool
+}
+```
+
+Um bloco entra em `added` só quando aparece em `other`, em `removed` só quando
+aparece em `data`, e em `changed` quando ambos têm hits mas o conjunto de
+assinaturas difere. `identical` só é `True` sem nenhuma diferença;
+`truncated` cobre `MAX_CARVE_CHANGES` e varreduras limitadas.
+
+### `index_carved_blocks(data, *, block_size=4096, signatures=None, signature=None, block=None) -> dict`
+
+Índice em memória, limitado por hit, assinatura e bloco:
+
+```python
+{
+  "data_size": int, "block_size": int, "block_count": int,
+  "signatures": [...],
+  "by_signature": {"gzip": {"count", "offsets", "blocks", "truncated"}, ...},
+  "by_block": {0: ["gzip", "pdf"], ...},
+  "query": {"signature": str | None, "block": int | None},
+  "matches": [...], "count": int, "truncated": bool
+}
+```
+
+`signature` e `block` filtram `matches`; assinatura desconhecida ou bloco
+negativo levanta `ValidationError`. Nada é persistido ou gravado.
+
 ## Uso
 
 ```python

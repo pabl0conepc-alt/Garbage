@@ -29,6 +29,8 @@ Módulo: `garbage_intel/threat_model.py`. Biblioteca padrão apenas; o documento
 | `detect_trust_boundary_changes` | diff por id (campos alterados) |
 | `explain_trust_boundaries` | `summary`, `lines`, `facts` e `reason_codes` |
 | `export_trust_boundaries` | JSON determinístico (`json`) ou uma boundary por linha ordenada por id (`jsonl`) |
+| `track_trust_boundaries` | `new`, `resolved`, `changed` entre snapshots sucessivos (documento ou `{label, document}`) |
+| `trust_boundary_report` | `summary`, `sections` (`inventory`, `classification`, `correlation`, `integrity`) e `reason_codes` |
 
 `reason_codes` da explicação: `cross_boundary_flows`, `shared_components`, `unreferenced_assets`, `no_flows`, `assets_present`, `external_boundary_present`, `integrity_issues`.
 
