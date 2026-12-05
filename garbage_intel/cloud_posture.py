@@ -66,7 +66,9 @@ w50-d additions (offline, bounded, deterministic):
 
 * :func:`track_gcp_iam_resources` - change feed between successive GCP IAM
   binding/resource exports, returning a bounded state snapshot for the next
-  run; nothing is scheduled and no GCP API is contacted."""
+  run; nothing is scheduled and no GCP API is contacted;
+* :func:`verify_cloud_config_integrity` - per-record SHA-256 manifest and
+  tamper check of exported account configuration against a prior manifest."""
 
 from __future__ import annotations
 
@@ -5658,4 +5660,128 @@ def track_gcp_iam_resources(
             f"{counts['removed']} removed, {counts['changed']} changed, "
             f"{counts['unchanged']} unchanged."
         ),
+    }
+
+
+
+# ---------------------------------------------------------------------------
+# w50-d - integrity of exported cloud configuration
+# ---------------------------------------------------------------------------
+
+MAX_INTEGRITY_RECORDS = 10_000
+"""Maximum configuration records hashed in one integrity check."""
+
+MAX_INTEGRITY_EXPECTED = 10_000
+"""Maximum expected manifest entries accepted."""
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _config_digest(record: Mapping[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps(record, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def _expected_digests(expected: Any) -> dict[str, str]:
+    if isinstance(expected, Mapping):
+        items = list(expected.items())
+    elif isinstance(expected, (list, tuple)):
+        items = []
+        for index, item in enumerate(expected):
+            if not isinstance(item, Mapping):
+                raise ValidationError(f"expected[{index}] must be an object with key and sha256")
+            items.append((item.get("key"), item.get("sha256")))
+    else:
+        raise ValidationError("expected must be a mapping or a list of {key, sha256}")
+    if len(items) > MAX_INTEGRITY_EXPECTED:
+        raise ValidationError(f"expected exceeds {MAX_INTEGRITY_EXPECTED} entries")
+    result: dict[str, str] = {}
+    for key, value in items:
+        if not isinstance(key, str) or not key:
+            raise ValidationError("each expected key must be non-empty text")
+        if isinstance(value, Mapping):
+            value = value.get("sha256")
+        if not isinstance(value, str) or not _SHA256_RE.match(value.lower()):
+            raise ValidationError(f"expected digest for {key} must be a SHA-256 hex string")
+        result[key] = value.lower()
+    return result
+
+
+def verify_cloud_config_integrity(records: Any, *, expected: Any = None) -> dict[str, Any]:
+    """Hash exported cloud configuration and detect tampering against a manifest.
+
+    ``records`` is an operator-supplied export (mapping/list, JSON text/bytes or
+    a local JSON/gzip path).  Each record is keyed by its declared identity and
+    hashed canonically.  ``expected`` is a prior ``manifest`` (mapping
+    ``identity -> sha256`` or ``{key, sha256}`` records) from an earlier call;
+    without it the function only builds the manifest (``verified`` is false).
+
+    With a manifest, every identity is classified as ``match``, ``changed``,
+    ``missing`` (expected but absent) or ``unexpected`` (present but not
+    expected).  ``valid`` is true only when all four conditions are clean.
+    Duplicate identities and non-object records raise :class:`ValidationError`
+    instead of being silently skipped.
+    """
+    data, origin = _coerce_source(records)
+    items = _record_items(data, ("resources", "items", "assets", "records", "results", "data"))
+    if len(items) > MAX_INTEGRITY_RECORDS:
+        raise ValidationError(f"too many configuration records (limit {MAX_INTEGRITY_RECORDS})")
+    manifest: dict[str, dict[str, Any]] = {}
+    problems: list[str] = []
+    for position, item in enumerate(items):
+        if not isinstance(item, Mapping):
+            raise ValidationError(f"record {position} is not an object")
+        key, basis = _identity(item)
+        if key in manifest:
+            raise ValidationError(f"duplicate record identity at item {position}: {key}")
+        if basis == "content":
+            problems.append(f"record {position} has no identifier; compared by content digest")
+        manifest[key] = {**_descriptor(item), "sha256": _config_digest(item), "basis": basis}
+
+    expected_map = _expected_digests(expected) if expected is not None else None
+    entries: list[dict[str, Any]] = []
+    counts = {"records": len(manifest), "expected": len(expected_map or {}),
+              "match": 0, "changed": 0, "missing": 0, "unexpected": 0}
+    if expected_map is not None:
+        for key in sorted(set(expected_map) | set(manifest)):
+            want = expected_map.get(key)
+            have = manifest.get(key, {}).get("sha256")
+            if want is None:
+                status = "unexpected"
+            elif have is None:
+                status = "missing"
+            elif want == have:
+                status = "match"
+            else:
+                status = "changed"
+            counts[status] += 1
+            entry: dict[str, Any] = {"key": key, "status": status,
+                                     "expected": want, "actual": have}
+            if status != "match":
+                entry["record"] = manifest.get(key) or {}
+                entries.append(entry)
+                if status == "changed":
+                    problems.append(f"changed: {key}")
+                elif status == "missing":
+                    problems.append(f"missing: {key}")
+                else:
+                    problems.append(f"unexpected: {key}")
+
+    valid = not problems
+    summary = (
+        f"{counts['records']} record(s) hashed"
+        + (f" against {counts['expected']} expected: {counts['match']} match, "
+           f"{counts['changed']} changed, {counts['missing']} missing, "
+           f"{counts['unexpected']} unexpected." if expected_map is not None else ".")
+    )
+    return {
+        "source": origin,
+        "verified": expected_map is not None,
+        "valid": valid,
+        "manifest": manifest,
+        "items": entries,
+        "counts": counts,
+        "problems": problems,
+        "summary": summary,
     }
