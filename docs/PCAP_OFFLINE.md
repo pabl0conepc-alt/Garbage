@@ -139,6 +139,36 @@ o relatório inteiro de ambos:
   o texto para no primeiro byte fora do ASCII imprimível e vira minúsculo, e a
   lista sai ordenada por `kind`, `value` e `qtype`.
 
+## Explicação de capturas
+
+`explain_capture(data, *, max_flows=10, udp_window=60.0) -> dict` descreve uma
+captura já validada, sem abrir socket nem executar payload:
+
+```python
+{
+  "summary": str,
+  "lines": [str, ...],
+  "facts": {"format", "bytes", "sections", "interfaces", "linktypes",
+            "frames", "ip_packets", "non_ip_frames",
+            "first_timestamp", "last_timestamp", "duration_seconds",
+            "ip_versions": {"4": n, "6": n},
+            "transport": {"tcp": n, "udp": n, "other": n},
+            "tcp_flows", "udp_sessions"},
+  "top_tcp_flows": [{"flow", "packets", "bytes", "total_bytes"}, ...],
+  "top_udp_sessions": [{"flow", "endpoint_a", "endpoint_b", "start", "end",
+                        "duration", "packets", "bytes", "total_bytes"}, ...],
+  "reason_codes": [str, ...],
+}
+```
+
+`top_tcp_flows` ordena por pacotes, depois bytes totais, depois fluxo;
+`top_udp_sessions` ordena por bytes, fluxo e início. `max_flows` limita as duas
+listas e `udp_window` é a janela de inatividade de `udp_sessions`. Códigos:
+`empty_capture`, `no_ip_packets`, `ipv4_present`, `ipv6_present`,
+`tcp_present`, `udp_present`, `other_transport_present`, `multiple_linktypes`.
+A captura é lida em várias passagens de streaming, sem bufferizar todos os
+pacotes; memória e tempo continuam limitados pelos `MAX_*` do módulo.
+
 ## Testes
 
 `tests/test_pcap_offline.py` usa apenas capturas sintéticas montadas com

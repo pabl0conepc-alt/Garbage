@@ -662,3 +662,158 @@ def udp_sessions(packets: Iterable[tuple], window_seconds: float) -> list[dict]:
             sessions.append(session)
     sessions.sort(key=lambda item: (item["start"], item["flow"]))
     return sessions
+
+
+def explain_capture(
+    data: bytes, *, max_flows: int = 10, udp_window: float = 60.0
+) -> dict:
+    """Explain a pcap/pcapng capture as deterministic facts and lines.
+
+    The capture is parsed in several streaming passes (metadata, frames,
+    packets) and no packet list is buffered: memory stays bounded by the
+    existing ``MAX_*`` limits. Nothing opens a socket or executes payload.
+    ``max_flows`` caps the TCP/UDP summaries and ``udp_window`` is the
+    inactivity window used by :func:`udp_sessions`. Invalid input raises
+    ``ValidationError``.
+    """
+    if (
+        isinstance(max_flows, bool)
+        or not isinstance(max_flows, int)
+        or not 0 < max_flows <= MAX_PACKETS
+    ):
+        raise ValidationError(f"max_flows must be an integer between 1 and {MAX_PACKETS}")
+    if isinstance(udp_window, bool) or not isinstance(udp_window, (int, float)):
+        raise ValidationError("udp_window must be a positive number")
+    window = float(udp_window)
+    if not math.isfinite(window) or not 0 < window <= MAX_WINDOW_SECONDS:
+        raise ValidationError(f"udp_window must be between 0 and {MAX_WINDOW_SECONDS:g}")
+
+    raw = _as_bytes(data)
+    report = validate_pcap(raw)
+
+    frames = 0
+    first: float | None = None
+    last: float | None = None
+    linktypes: set[int] = set()
+    non_ip = 0
+    ip_versions = {4: 0, 6: 0}
+    transport = {"tcp": 0, "udp": 0, "other": 0}
+    for timestamp, linktype, frame in iter_frames(raw):
+        frames += 1
+        first = timestamp if first is None else min(first, timestamp)
+        last = timestamp if last is None else max(last, timestamp)
+        linktypes.add(linktype)
+        packet = _ip_packet(frame, linktype)
+        if packet is None:
+            non_ip += 1
+            continue
+        ip_versions[packet[0] >> 4] += 1
+        parsed = _layer4(packet)
+        protocol = parsed[0] if parsed is not None else None
+        if protocol == 6:
+            transport["tcp"] += 1
+        elif protocol == 17:
+            transport["udp"] += 1
+        else:
+            transport["other"] += 1
+
+    tcp_flows = tcp_flow_summary(iter_packets(raw))
+    ranked_flows = sorted(
+        tcp_flows.items(),
+        key=lambda item: (-item[1]["packets"], -item[1]["total_bytes"], item[0]),
+    )
+    top_tcp_flows = [
+        {
+            "flow": key,
+            "packets": flow["packets"],
+            "bytes": flow["bytes"],
+            "total_bytes": flow["total_bytes"],
+        }
+        for key, flow in ranked_flows[:max_flows]
+    ]
+
+    sessions = udp_sessions(iter_packets(raw), window)
+    ranked_sessions = sorted(
+        sessions, key=lambda item: (-item["bytes"], item["flow"], item["start"])
+    )
+    top_udp_sessions = [dict(session) for session in ranked_sessions[:max_flows]]
+
+    ip_packets = ip_versions[4] + ip_versions[6]
+    duration = last - first if first is not None and last is not None else None
+
+    reason_codes = set()
+    if frames == 0:
+        reason_codes.add("empty_capture")
+    if ip_packets == 0:
+        reason_codes.add("no_ip_packets")
+    if ip_versions[4]:
+        reason_codes.add("ipv4_present")
+    if ip_versions[6]:
+        reason_codes.add("ipv6_present")
+    if transport["tcp"]:
+        reason_codes.add("tcp_present")
+    if transport["udp"]:
+        reason_codes.add("udp_present")
+    if transport["other"]:
+        reason_codes.add("other_transport_present")
+    if len(linktypes) > 1:
+        reason_codes.add("multiple_linktypes")
+
+    summary = (
+        f"{report['format']} capture: {frames} frame(s), {ip_packets} IP packet(s), "
+        f"{transport['tcp']} TCP, {transport['udp']} UDP."
+    )
+    if duration is not None:
+        summary += f" Duration: {duration:.3f}s."
+
+    linktype_text = ", ".join(
+        f"{item} ({SUPPORTED_LINKTYPES.get(item, 'unknown')})" for item in sorted(linktypes)
+    ) or "none"
+    lines = [
+        f"format: {report['format']}; bytes={report['bytes']}; "
+        f"sections={report['sections']}; interfaces={len(report['interfaces'])}",
+        f"frames: {frames}; ip={ip_packets}; non-ip={non_ip}",
+        (
+            f"time: first={first}; last={last}; duration={duration}"
+            if duration is not None
+            else "time: empty capture"
+        ),
+        f"linktypes: {linktype_text}",
+        f"ip versions: IPv4={ip_versions[4]}, IPv6={ip_versions[6]}",
+        f"transport: TCP={transport['tcp']}, UDP={transport['udp']}, other={transport['other']}",
+    ]
+    lines.extend(
+        f"top TCP flow {item['flow']}: packets={item['packets']}, "
+        f"bytes={item['bytes']}, total_bytes={item['total_bytes']}"
+        for item in top_tcp_flows
+    )
+    lines.extend(
+        f"top UDP session {item['flow']}: packets={item['packets']}, "
+        f"bytes={item['bytes']}, total_bytes={item['total_bytes']}"
+        for item in top_udp_sessions
+    )
+
+    return {
+        "summary": summary,
+        "lines": lines,
+        "facts": {
+            "format": report["format"],
+            "bytes": report["bytes"],
+            "sections": report["sections"],
+            "interfaces": len(report["interfaces"]),
+            "linktypes": sorted(linktypes),
+            "frames": frames,
+            "ip_packets": ip_packets,
+            "non_ip_frames": non_ip,
+            "first_timestamp": first,
+            "last_timestamp": last,
+            "duration_seconds": duration,
+            "ip_versions": {"4": ip_versions[4], "6": ip_versions[6]},
+            "transport": transport,
+            "tcp_flows": len(tcp_flows),
+            "udp_sessions": len(sessions),
+        },
+        "top_tcp_flows": top_tcp_flows,
+        "top_udp_sessions": top_udp_sessions,
+        "reason_codes": sorted(reason_codes),
+    }
