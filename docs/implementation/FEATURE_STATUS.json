@@ -10,9 +10,9 @@
   "needs_research"
  ],
  "counts": {
-  "existing": 291,
+  "existing": 321,
   "partial": 298,
-  "planned": 103,
+  "planned": 73,
   "needs_research": 40
  },
  "capabilities": {
@@ -378,13 +378,13 @@
   },
   "CI/CD — acompanhar workflows e pipelines": {
    "category": "CI/CD",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "19279-19359"
    ],
    "proposal_count": 81,
-   "evidence": "no match: `garbage_intel/supply_chain.py:2076-2350` and `garbage_intel/iac_code_audit.py:1678-1730` are one-shot offline analyzers; `garbage_intel/monitoring.py` tracks intel queries (README:32)",
-   "notes": "No tracking of workflow/pipeline state across runs; actionlint/zizmor are never executed (inspiration only, `.orchestra/input/proposal #18508`)."
+   "evidence": "`garbage_intel/cicd_audit.py` (`track_ci_pipelines`, `correlate_ci_pipelines`); `tests/test_cicd_audit.py`",
+   "notes": "Offline tracking/correlation over workflow documents reusing `analyze_ci_workflow`; no pipeline runs, no action resolution, no network."
   },
   "CI/CD — classificar workflows e pipelines": {
    "category": "CI/CD",
@@ -408,13 +408,13 @@
   },
   "CI/CD — correlacionar workflows e pipelines": {
    "category": "CI/CD",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "18712-18792"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for workflow/pipeline correlation; only generic `garbage_intel/modules/correlation.py:20` (`correlate_indicators`, indicators not workflows) and backlog `proposal #18670+`",
-   "notes": "No cross-workflow/pipeline correlation (shared actions, triggers, permissions) exists. Generic indicator correlation is not applied to CI data."
+   "evidence": "`garbage_intel/cicd_audit.py` (`track_ci_pipelines`, `correlate_ci_pipelines`); `tests/test_cicd_audit.py`",
+   "notes": "Offline tracking/correlation over workflow documents reusing `analyze_ci_workflow`; no pipeline runs, no action resolution, no network."
   },
   "CI/CD — detectar alterações workflows e pipelines": {
    "category": "CI/CD",
@@ -618,13 +618,13 @@
   },
   "Carving — acompanhar blocos e assinaturas": {
    "category": "Carving",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "31915-31995"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/monitoring.py:146,262`, `garbage_intel/modules/embedded_scan.py`, `garbage_intel/acquisition_ops.py` for a watcher over blocks/signatures; `README.md:32` (monitoring = saved queries only)",
-   "notes": "No continuous tracking of blocks/signatures; bulk_extractor/foremost are never invoked and nothing is carved."
+   "evidence": "`garbage_intel/carving.py` (`track_carved_blocks`, `correlate_carved_blocks`, `explain_carving`, `export_carving`, `carving_report`); `tests/test_carving.py`",
+   "notes": "Offline signature scan over analyst-supplied bytes reusing `embedded_scan.python_scan`; bounded bytes/blocks/hits, nothing executed or written."
   },
   "Carving — classificar blocos e assinaturas": {
    "category": "Carving",
@@ -648,13 +648,13 @@
   },
   "Carving — correlacionar blocos e assinaturas": {
    "category": "Carving",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "31348-31428"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/modules/embedded_scan.py`, `garbage_intel/acquisition_ops.py`, `garbage_intel/graph_io.py` for block/signature correlation",
-   "notes": "No function correlates embedded signatures across blocks or files; the generic entity graph is unrelated to carving output."
+   "evidence": "`garbage_intel/carving.py` (`track_carved_blocks`, `correlate_carved_blocks`, `explain_carving`, `export_carving`, `carving_report`); `tests/test_carving.py`",
+   "notes": "Offline signature scan over analyst-supplied bytes reusing `embedded_scan.python_scan`; bounded bytes/blocks/hits, nothing executed or written."
   },
   "Carving — detectar alterações blocos e assinaturas": {
    "category": "Carving",
@@ -668,33 +668,33 @@
   },
   "Carving — explicar blocos e assinaturas": {
    "category": "Carving",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "31591-31671"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/modules/embedded_scan.py`, `garbage_intel/static_triage.py` for an explain operation over blocks/signatures; `garbage_intel/static_triage.py:4497` (`static_coverage_report`) covers malware samples, not carving",
-   "notes": "Only bare kind labels/detail strings exist in `scan_signatures`; no explanation layer with reason codes for carving."
+   "evidence": "`garbage_intel/carving.py` (`track_carved_blocks`, `correlate_carved_blocks`, `explain_carving`, `export_carving`, `carving_report`); `tests/test_carving.py`",
+   "notes": "Offline signature scan over analyst-supplied bytes reusing `embedded_scan.python_scan`; bounded bytes/blocks/hits, nothing executed or written."
   },
   "Carving — exportar blocos e assinaturas": {
    "category": "Carving",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "31672-31752"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/modules/embedded_scan.py:276-314` returns a JSON-able dict embedded in `garbage_intel/modules/file_intel.py:1641`; no export function/file write found after searching `garbage_intel/reporting.py`, `garbage_intel/modules/file_intel.py`",
-   "notes": "The nine proposal formats are not produced for carving data; no carved blocks exist to export (`garbage_intel/modules/embedded_scan.py:3-4`)."
+   "evidence": "`garbage_intel/carving.py` (`track_carved_blocks`, `correlate_carved_blocks`, `explain_carving`, `export_carving`, `carving_report`); `tests/test_carving.py`",
+   "notes": "Offline signature scan over analyst-supplied bytes reusing `embedded_scan.python_scan`; bounded bytes/blocks/hits, nothing executed or written."
   },
   "Carving — gerar relatório blocos e assinaturas": {
    "category": "Carving",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "31753-31833"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/reporting.py`, `garbage_intel/report_sections.py` for a carving report builder; only limitation text at `garbage_intel/modules/file_intel.py:1653-1662`",
-   "notes": "The file-intelligence report mentions embedded signatures but no report generator consumes carving/block-signature results."
+   "evidence": "`garbage_intel/carving.py` (`track_carved_blocks`, `correlate_carved_blocks`, `explain_carving`, `export_carving`, `carving_report`); `tests/test_carving.py`",
+   "notes": "Offline signature scan over analyst-supplied bytes reusing `embedded_scan.python_scan`; bounded bytes/blocks/hits, nothing executed or written."
   },
   "Carving — indexar blocos e assinaturas": {
    "category": "Carving",
@@ -1098,13 +1098,13 @@
   },
   "Configuração segura — acompanhar baselines": {
    "category": "Configuração segura",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "55243-55323"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/monitoring.py:146,262` (generic schedules/diffs); no match for baseline scheduling after searching `garbage_intel/**`, `tools/**`, `docs/**` (no OpenSCAP/XCCDF/OVAL match anywhere except the backlog)",
-   "notes": "Would need a baseline snapshot store + scheduled comparison; monitoring.py tracks connector queries only [debug correction: generic monitoring/correlation only, consistent with OCI acompanhar=planned (debug D02)]"
+   "evidence": "`garbage_intel/secure_config.py` (`inventory_baselines`, `validate_baselines`, `verify_baselines_integrity`, `index_baselines`, `correlate_baselines`, `detect_baseline_changes`, `export_baselines`, `baseline_report`); `tests/test_secure_config.py`",
+   "notes": "Offline baseline document analysis with bounded entries and deterministic output; document shape errors raise, record errors are reported."
   },
   "Configuração segura — classificar baselines": {
    "category": "Configuração segura",
@@ -1128,13 +1128,13 @@
   },
   "Configuração segura — correlacionar baselines": {
    "category": "Configuração segura",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "54676-54756"
    ],
    "proposal_count": 81,
-   "evidence": "No baseline-correlation implementation found after searching `garbage_intel/**`, `tools/**`, `tests/**`; only generic correlation in `README.md:60` (Analysis row) and generic comparison/explanation in `garbage_intel/cloud_posture.py:4403`",
-   "notes": "No adapter that joins an OpenSCAP/config baseline to hosts, findings or other baselines [debug correction: generic monitoring/correlation only, consistent with OCI acompanhar=planned (debug D02)]"
+   "evidence": "`garbage_intel/secure_config.py` (`inventory_baselines`, `validate_baselines`, `verify_baselines_integrity`, `index_baselines`, `correlate_baselines`, `detect_baseline_changes`, `export_baselines`, `baseline_report`); `tests/test_secure_config.py`",
+   "notes": "Offline baseline document analysis with bounded entries and deterministic output; document shape errors raise, record errors are reported."
   },
   "Configuração segura — detectar alterações baselines": {
    "category": "Configuração segura",
@@ -1158,83 +1158,83 @@
   },
   "Configuração segura — exportar baselines": {
    "category": "Configuração segura",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "55000-55080"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**`, `docs/**`, `tests/**` for OpenSCAP/XCCDF/OVAL/SCAP baseline parsing or export (only backlog hits: `.orchestra/input/proposal #55000+`, `docs/implementation/BACKLOG_CLUSTERS.json:14058`)",
-   "notes": "No baseline exporter. Adjacent but out of domain: `code_iac_audit.create_baseline` (`garbage_intel/code_iac_audit.py:799`) is a code-findings baseline; `privacy_governance.export_egress_log` is a privacy log."
+   "evidence": "`garbage_intel/secure_config.py` (`inventory_baselines`, `validate_baselines`, `verify_baselines_integrity`, `index_baselines`, `correlate_baselines`, `detect_baseline_changes`, `export_baselines`, `baseline_report`); `tests/test_secure_config.py`",
+   "notes": "Offline baseline document analysis with bounded entries and deterministic output; document shape errors raise, record errors are reported."
   },
   "Configuração segura — gerar relatório baselines": {
    "category": "Configuração segura",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "55081-55161"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `docs/**`, `web/**`, `tests/**` for an OpenSCAP/baseline report builder",
-   "notes": "Generic `reporting.py`/`report_sections.py` render case reports only; no security-configuration baseline report."
+   "evidence": "`garbage_intel/secure_config.py` (`inventory_baselines`, `validate_baselines`, `verify_baselines_integrity`, `index_baselines`, `correlate_baselines`, `detect_baseline_changes`, `export_baselines`, `baseline_report`); `tests/test_secure_config.py`",
+   "notes": "Offline baseline document analysis with bounded entries and deterministic output; document shape errors raise, record errors are reported."
   },
   "Configuração segura — indexar baselines": {
    "category": "Configuração segura",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "55162-55242"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `docs/**` for baseline indexing",
-   "notes": "Generic FTS5 index in `db.py` and `hunt_workbench.index_from_templates`, neither indexes OpenSCAP baselines."
+   "evidence": "`garbage_intel/secure_config.py` (`inventory_baselines`, `validate_baselines`, `verify_baselines_integrity`, `index_baselines`, `correlate_baselines`, `detect_baseline_changes`, `export_baselines`, `baseline_report`); `tests/test_secure_config.py`",
+   "notes": "Offline baseline document analysis with bounded entries and deterministic output; document shape errors raise, record errors are reported."
   },
   "Configuração segura — inventariar baselines": {
    "category": "Configuração segura",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "54433-54513"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `docs/**` for OpenSCAP baseline inventory/parsing",
-   "notes": "Adjacent but different: `cloud_posture.load_config_report` (`garbage_intel/cloud_posture.py`, registered `garbage_intel/api.py:567`, doc `docs/W3_09A.md:19`) loads AWS Config reports; not XCCDF/SCAP."
+   "evidence": "`garbage_intel/secure_config.py` (`inventory_baselines`, `validate_baselines`, `verify_baselines_integrity`, `index_baselines`, `correlate_baselines`, `detect_baseline_changes`, `export_baselines`, `baseline_report`); `tests/test_secure_config.py`",
+   "notes": "Offline baseline document analysis with bounded entries and deterministic output; document shape errors raise, record errors are reported."
   },
   "Configuração segura — validar baselines": {
    "category": "Configuração segura",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "54514-54594"
    ],
    "proposal_count": 81,
-   "evidence": "no match for OpenSCAP baseline validation after searching `garbage_intel/**`, `tools/**`, `docs/**`, `tests/**`",
-   "notes": "`code_iac_audit.validate_baseline` (`garbage_intel/code_iac_audit.py:871`, doc `docs/W3_15A.md:48`) validates an accepted-code-findings baseline (dates/reviews), not a security-configuration baseline; `tools/config_validator.py:1` validates the GARBAGE workspace config."
+   "evidence": "`garbage_intel/secure_config.py` (`inventory_baselines`, `validate_baselines`, `verify_baselines_integrity`, `index_baselines`, `correlate_baselines`, `detect_baseline_changes`, `export_baselines`, `baseline_report`); `tests/test_secure_config.py`",
+   "notes": "Offline baseline document analysis with bounded entries and deterministic output; document shape errors raise, record errors are reported."
   },
   "Configuração segura — verificar integridade baselines": {
    "category": "Configuração segura",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "55324-55404"
    ],
    "proposal_count": 81,
-   "evidence": "no match for baseline digest/hash verification after searching `garbage_intel/**`, `tools/**`, `docs/**`",
-   "notes": "Generic integrity helpers `bagit.verify_bag` (`garbage_intel/bagit.py:438`), `evidence.verify_evidence` (`garbage_intel/evidence.py:300`), `preservation.verify_all` (`garbage_intel/preservation.py:199`) cover case evidence, not OpenSCAP baselines."
+   "evidence": "`garbage_intel/secure_config.py` (`inventory_baselines`, `validate_baselines`, `verify_baselines_integrity`, `index_baselines`, `correlate_baselines`, `detect_baseline_changes`, `export_baselines`, `baseline_report`); `tests/test_secure_config.py`",
+   "notes": "Offline baseline document analysis with bounded entries and deterministic output; document shape errors raise, record errors are reported."
   },
   "Containers OCI — acompanhar manifestos e camadas": {
    "category": "Containers OCI",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "11503-11583"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**` for an OCI manifest/layer tracker or monitor",
-   "notes": "Generic `monitoring.py` baseline/diff and `data_workbench.Monitor.baseline` (`garbage_intel/data_workbench.py:2649`) watch arbitrary configured sources, not OCI manifests/layers."
+   "evidence": "`garbage_intel/oci_inventory.py` (`classify_manifest`, `index_manifest`, `track_manifest`, `export_manifest`); `tests/test_oci_inventory.py`",
+   "notes": "Offline classification/index/tracking/export of already-exported OCI manifests; no registry access, no execution."
   },
   "Containers OCI — classificar manifestos e camadas": {
    "category": "Containers OCI",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "11017-11097"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**` for manifest/layer classification",
-   "notes": "Classifiers present for other objects only: `cloud_native_audit.detect_root_user` (`garbage_intel/cloud_native_audit.py:699`), `mutable_tag_findings` (:928), `supply_chain.classify_provenance` (`garbage_intel/supply_chain.py:1547`)."
+   "evidence": "`garbage_intel/oci_inventory.py` (`classify_manifest`, `index_manifest`, `track_manifest`, `export_manifest`); `tests/test_oci_inventory.py`",
+   "notes": "Offline classification/index/tracking/export of already-exported OCI manifests; no registry access, no execution."
   },
   "Containers OCI — comparar manifestos e camadas": {
    "category": "Containers OCI",
@@ -1278,13 +1278,13 @@
   },
   "Containers OCI — exportar manifestos e camadas": {
    "category": "Containers OCI",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "11260-11340"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**`, `tools/**`, `web/**` for an OCI manifest/layer exporter",
-   "notes": "`preservation.export_package` (`garbage_intel/preservation.py:132`) exports cases; `oci_inventory.sha256_digest` (:47) hashes bytes but does not export."
+   "evidence": "`garbage_intel/oci_inventory.py` (`classify_manifest`, `index_manifest`, `track_manifest`, `export_manifest`); `tests/test_oci_inventory.py`",
+   "notes": "Offline classification/index/tracking/export of already-exported OCI manifests; no registry access, no execution."
   },
   "Containers OCI — gerar relatório manifestos e camadas": {
    "category": "Containers OCI",
@@ -1298,13 +1298,13 @@
   },
   "Containers OCI — indexar manifestos e camadas": {
    "category": "Containers OCI",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "11422-11502"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/**`, `web/**` for a manifest/layer index function",
-   "notes": "Only incidental indexes: per-layer `index` field in `layer_report` (:389) and `by_tag` in `cloud_native_audit.image_inventory` (`garbage_intel/cloud_native_audit.py:847`); no searchable manifest/layer index."
+   "evidence": "`garbage_intel/oci_inventory.py` (`classify_manifest`, `index_manifest`, `track_manifest`, `export_manifest`); `tests/test_oci_inventory.py`",
+   "notes": "Offline classification/index/tracking/export of already-exported OCI manifests; no registry access, no execution."
   },
   "Containers OCI — inventariar manifestos e camadas": {
    "category": "Containers OCI",
@@ -1488,13 +1488,13 @@
   },
   "DNS — correlacionar consultas e respostas": {
    "category": "DNS",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "41068-41148"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/network_packets.py` (DNS helpers at `:1061-1245`), `garbage_intel/modules/correlation.py:20`, `garbage_intel/analytics.py`, `tests/**` for DNS-specific correlation; backlog only at `docs/implementation/BACKLOG_CLUSTERS.json:18118`",
-   "notes": "Generic `correlate_indicators` joins typed indicator values; no cross-capture DNS query/response correlation or stable-key dedup. `garbage_intel/compare.py:79` is person-correlation and excluded."
+   "evidence": "`garbage_intel/network_packets.py` (`correlate_dns`); `tests/test_w3_11a.py`",
+   "notes": "Pairs DNS queries with responses by transaction id and question with stable-key dedup; malformed payloads are skipped, never raised."
   },
   "DNS — detectar alterações consultas e respostas": {
    "category": "DNS",
@@ -1608,13 +1608,13 @@
   },
   "Dependências — correlacionar lockfiles e manifests": {
    "category": "Dependências",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "2188-2268"
    ],
    "proposal_count": 81,
-   "evidence": "no function correlating manifest declarations with lockfile resolutions after searching `garbage_intel/supply_chain.py`, `garbage_intel/sbom.py`, `docs/W3_14B.md`, `docs/SBOM.md`; adjacent but different-object helpers: `associate_vex` (`:1141`), `compare_attestation_materials` (`:1634`), `garbage_intel/modules/correlation.py:20` (indicators)",
-   "notes": "Documented only by backlog ids 2188-2268; missing declared↔resolved dependency correlation with provenance."
+   "evidence": "`garbage_intel/supply_chain.py` (`correlate_dependencies`, `explain_dependencies`); `tests/test_dependencies.py`",
+   "notes": "Compares declared manifest constraints with lockfile resolutions offline; never resolves the network or installs anything."
   },
   "Dependências — detectar alterações lockfiles e manifests": {
    "category": "Dependências",
@@ -1628,13 +1628,13 @@
   },
   "Dependências — explicar lockfiles e manifests": {
    "category": "Dependências",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "2431-2511"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `garbage_intel/supply_chain.py`, `garbage_intel/sbom.py`, `garbage_intel/reporting.py`, `docs/W3_14B.md`, `docs/SBOM.md`; `explain_query` (`garbage_intel/data_workbench.py:1105`) and `_explain_change` (`garbage_intel/cloud_posture.py:4011`) belong to other domains",
-   "notes": "Documented only by backlog ids 2431-2511; no explanation/narrative generator for dependency data."
+   "evidence": "`garbage_intel/supply_chain.py` (`correlate_dependencies`, `explain_dependencies`); `tests/test_dependencies.py`",
+   "notes": "Compares declared manifest constraints with lockfile resolutions offline; never resolves the network or installs anything."
   },
   "Dependências — exportar lockfiles e manifests": {
    "category": "Dependências",
@@ -3528,13 +3528,13 @@
   },
   "Licenças — correlacionar declarações e textos": {
    "category": "Licenças",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "5104-5184"
    ],
    "proposal_count": 81,
-   "evidence": "No match after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for a function joining licence declarations to licence texts. Nearest: `garbage_intel/supply_chain.py:2957` `recognize_license_notices` (extracts SPDX IDs from texts) and `:3093` `annotate_component_origins` (declares origin on components) — neither links the two.",
-   "notes": "Only backlog `docs/implementation/BACKLOG_CLUSTERS.json` and proposal IDs 5104-5184. Lawful (licence texts, not people), simply unimplemented."
+   "evidence": "`garbage_intel/supply_chain.py` (`correlate_license_declarations`); `tests/test_supply_chain_licenses.py`",
+   "notes": "Offline correlation of declared license IDs with analyst-supplied texts against `KNOWN_LICENSE_IDS`; nothing is downloaded or executed."
   },
   "Licenças — detectar alterações declarações e textos": {
    "category": "Licenças",
@@ -4368,23 +4368,23 @@
   },
   "Observabilidade — correlacionar logs e métricas": {
    "category": "Observabilidade",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "57592-57672"
    ],
    "proposal_count": 81,
-   "evidence": "No log↔metric correlation after searching `garbage_intel/**`, `tools/**`, `web/**`, `tests/**`; local telemetry deliberately ignores content fields and is count-only (`garbage_intel/privacy_governance.py:751-788`); OpenTelemetry/Loki not present in repo; proposals `proposal #57631`",
-   "notes": "Correlation is between system signals, not people, so no policy issue; would need local design (external OTel/Loki are not integrated and conflict with the stdlib-only/no-telemetry design — see `README.md:8-10`)."
+   "evidence": "`garbage_intel/observability.py` (`inventory_telemetry`, `validate_telemetry`, `verify_telemetry_integrity`, `index_telemetry`, `correlate_telemetry`, `detect_telemetry_changes`, `telemetry_report`); `tests/test_observability.py`",
+   "notes": "Offline processing of analyst-supplied log/metric records with bounded inputs and deterministic output; no collector, socket or execution."
   },
   "Observabilidade — detectar alterações logs e métricas": {
    "category": "Observabilidade",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "57754-57834"
    ],
    "proposal_count": 81,
-   "evidence": "No log/metric change-detection flow; `garbage_intel/monitoring.py` diffs saved multi-source queries (`README.md:32`), not logs/metrics; no match for log/metric alerting after searching `garbage_intel/**`, `tools/**`, `web/**`; proposals `proposal #57793`",
-   "notes": "Webhook/in-app notifications exist for monitor changes (`README.md:32`) but are not fed by logs/metrics."
+   "evidence": "`garbage_intel/observability.py` (`inventory_telemetry`, `validate_telemetry`, `verify_telemetry_integrity`, `index_telemetry`, `correlate_telemetry`, `detect_telemetry_changes`, `telemetry_report`); `tests/test_observability.py`",
+   "notes": "Offline processing of analyst-supplied log/metric records with bounded inputs and deterministic output; no collector, socket or execution."
   },
   "Observabilidade — explicar logs e métricas": {
    "category": "Observabilidade",
@@ -4408,53 +4408,53 @@
   },
   "Observabilidade — gerar relatório logs e métricas": {
    "category": "Observabilidade",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "57997-58077"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching `README.md`, `docs/`, `garbage_intel/**`, `tools/**`, `web/**`, `tests/**` for a log/metrics report generator; proposal only at `docs/implementation/BACKLOG_CLUSTERS.json:54034`",
-   "notes": "`reporting.py` generates case reports (README:46) and the viewer emits JSON `stats`, but neither produces a logs-and-metrics observability report."
+   "evidence": "`garbage_intel/observability.py` (`inventory_telemetry`, `validate_telemetry`, `verify_telemetry_integrity`, `index_telemetry`, `correlate_telemetry`, `detect_telemetry_changes`, `telemetry_report`); `tests/test_observability.py`",
+   "notes": "Offline processing of analyst-supplied log/metric records with bounded inputs and deterministic output; no collector, socket or execution."
   },
   "Observabilidade — indexar logs e métricas": {
    "category": "Observabilidade",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "58078-58158"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths for a log/metrics index; proposal only at `docs/implementation/BACKLOG_CLUSTERS.json:54157`",
-   "notes": "FTS5 global search indexes workspace records (`README.md:49`), not OpenTelemetry/Loki streams; the viewer is read-only and keeps no index."
+   "evidence": "`garbage_intel/observability.py` (`inventory_telemetry`, `validate_telemetry`, `verify_telemetry_integrity`, `index_telemetry`, `correlate_telemetry`, `detect_telemetry_changes`, `telemetry_report`); `tests/test_observability.py`",
+   "notes": "Offline processing of analyst-supplied log/metric records with bounded inputs and deterministic output; no collector, socket or execution."
   },
   "Observabilidade — inventariar logs e métricas": {
    "category": "Observabilidade",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "57349-57429"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths for a log/metrics inventory; proposal only at `docs/implementation/BACKLOG_CLUSTERS.json:54280`",
-   "notes": "Adjacent forensic parsers (`garbage_intel/macos_artifacts.py:302`, `garbage_intel/unix_artifacts.py:255`, `garbage_intel/industrial_net.py:1395`) parse supplied artifacts, not an observability inventory."
+   "evidence": "`garbage_intel/observability.py` (`inventory_telemetry`, `validate_telemetry`, `verify_telemetry_integrity`, `index_telemetry`, `correlate_telemetry`, `detect_telemetry_changes`, `telemetry_report`); `tests/test_observability.py`",
+   "notes": "Offline processing of analyst-supplied log/metric records with bounded inputs and deterministic output; no collector, socket or execution."
   },
   "Observabilidade — validar logs e métricas": {
    "category": "Observabilidade",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "57430-57510"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths for log/metric schema validation; proposal only at `docs/implementation/BACKLOG_CLUSTERS.json:54403`",
-   "notes": "The viewer rejects invalid filter timestamps (`docs/LOG_VIEWER_TOOL.md:30`) and `validation.py` validates general inputs, but neither validates OpenTelemetry/Loki records or metric schemas."
+   "evidence": "`garbage_intel/observability.py` (`inventory_telemetry`, `validate_telemetry`, `verify_telemetry_integrity`, `index_telemetry`, `correlate_telemetry`, `detect_telemetry_changes`, `telemetry_report`); `tests/test_observability.py`",
+   "notes": "Offline processing of analyst-supplied log/metric records with bounded inputs and deterministic output; no collector, socket or execution."
   },
   "Observabilidade — verificar integridade logs e métricas": {
    "category": "Observabilidade",
-   "status": "planned",
+   "status": "existing",
    "backlog": [
     "58240-58320"
    ],
    "proposal_count": 81,
-   "evidence": "no match after searching the same paths for log/metric integrity verification; proposal only at `docs/implementation/BACKLOG_CLUSTERS.json:54526`",
-   "notes": "The hash-chained custody log covers evidence files (`README.md:21`, `README.md:364-365`), not telemetry streams."
+   "evidence": "`garbage_intel/observability.py` (`inventory_telemetry`, `validate_telemetry`, `verify_telemetry_integrity`, `index_telemetry`, `correlate_telemetry`, `detect_telemetry_changes`, `telemetry_report`); `tests/test_observability.py`",
+   "notes": "Offline processing of analyst-supplied log/metric records with bounded inputs and deterministic output; no collector, socket or execution."
   },
   "OpenCTI — acompanhar objetos STIX": {
    "category": "OpenCTI",
