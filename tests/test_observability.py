@@ -208,5 +208,20 @@ class ExportTelemetryTests(unittest.TestCase):
             export_telemetry(RECORDS, fmt="xml")
 
 
+class SurrogateTests(unittest.TestCase):
+    """Lone surrogates must be rejected instead of breaking the digest."""
+
+    def test_surrogate_field_raises_validation_error(self):
+        records = json.loads(json.dumps(RECORDS))
+        records[0]["message"] = "started\ud800"
+        for function in (verify_telemetry_integrity, export_telemetry):
+            with self.subTest(function=function.__name__):
+                with self.assertRaises(ValidationError):
+                    function(records)
+        # The report deliberately keeps going: the record is listed as invalid.
+        report = telemetry_report(records)
+        self.assertIn("invalid_records", report["reason_codes"])
+
+
 if __name__ == "__main__":
     unittest.main()

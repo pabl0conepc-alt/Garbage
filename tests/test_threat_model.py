@@ -252,5 +252,36 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result, trust_boundary_report(DOCUMENT))
 
 
+class SurrogateTests(unittest.TestCase):
+    """Lone surrogates cannot be UTF-8 encoded; digest paths must not leak."""
+
+    def test_surrogates_in_digest_paths_raise_validation_error(self):
+        document = copy.deepcopy(DOCUMENT)
+        document["system"] = "payments\ud800"
+        for function in (
+            verify_trust_boundaries_integrity,
+            explain_trust_boundaries,
+            trust_boundary_report,
+        ):
+            with self.subTest(function=function.__name__):
+                with self.assertRaises(ValidationError):
+                    function(document)
+
+    def test_surrogate_in_extra_field_is_rejected_too(self):
+        document = copy.deepcopy(DOCUMENT)
+        document["extra"] = {"nested": ["\ud800"]}
+        with self.assertRaises(ValidationError):
+            verify_trust_boundaries_integrity(document)
+
+    def test_deeply_nested_extra_field_is_rejected_instead_of_recursing(self):
+        document = copy.deepcopy(DOCUMENT)
+        node = document
+        for _ in range(2_000):
+            node["extra"] = {}
+            node = node["extra"]
+        with self.assertRaises(ValidationError):
+            verify_trust_boundaries_integrity(document)
+
+
 if __name__ == "__main__":
     unittest.main()

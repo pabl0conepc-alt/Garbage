@@ -522,5 +522,43 @@ class OfflineTests(unittest.TestCase):
             self.assertEqual(ai.track_prompts([BASE, BASE])["counts"]["new"], 0)
 
 
+class TextSafetyTests(unittest.TestCase):
+    """Lone surrogates cannot be UTF-8 encoded; they must raise ValidationError."""
+
+    def test_raw_text_and_escaped_json_surrogates_are_rejected(self):
+        self.assertRaises(ValidationError, ai.inventory_prompts, "\ud800")
+        self.assertRaises(
+            ValidationError,
+            ai.inventory_prompts,
+            '{"prompts": [], "model": "m\\ud800"}',
+        )
+
+    def test_every_record_field_rejects_surrogates(self):
+        mutations = {
+            "id": (lambda doc: doc["prompts"][0].__setitem__("id", "p\ud800"),
+                   ai.inventory_prompts),
+            "role": (lambda doc: doc["prompts"][0].__setitem__("role", "user\ud800"),
+                     ai.inventory_prompts),
+            "text": (lambda doc: doc["prompts"][0].__setitem__("text", "x\ud800"),
+                     ai.inventory_prompts),
+            "model": (lambda doc: doc.__setitem__("model", "m\ud800"),
+                      ai.inventory_prompts),
+            "declared filter": (lambda doc: doc["filters"]["input"].append("f\ud800"),
+                                ai.verify_prompts_integrity),
+            "record filter": (lambda doc: doc["prompts"][0]["filters"]["input"].append("f\ud800"),
+                              ai.inventory_prompts),
+        }
+        for label, (mutate, function) in mutations.items():
+            with self.subTest(field=label):
+                doc = json.loads(json.dumps(BASE))
+                mutate(doc)
+                with self.assertRaises(ValidationError):
+                    function(doc)
+
+    def test_snapshot_label_rejects_surrogates(self):
+        with self.assertRaises(ValidationError):
+            ai.track_prompts([{"label": "before\ud800", "document": BASE}])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -111,6 +111,15 @@ _FLAG_ORDER = ("instruction_override", "secret_like", "very_long_text")
 # Parsing and normalisation
 # ---------------------------------------------------------------------------
 
+def _has_surrogates(text: str) -> bool:
+    """True when ``text`` contains a lone UTF-16 surrogate.
+
+    Such strings cannot be encoded as UTF-8, so they are rejected at the
+    boundary instead of leaking ``UnicodeEncodeError`` from a digest.
+    """
+    return any("\ud800" <= char <= "\udfff" for char in text)
+
+
 def _load(document: Any) -> dict[str, Any]:
     """Accept a mapping or JSON text/bytes and return the top-level object."""
     if isinstance(document, Mapping):
@@ -125,6 +134,10 @@ def _load(document: Any) -> dict[str, Any]:
             raise ValidationError("document bytes must be UTF-8 JSON") from exc
     elif isinstance(document, str):
         text = document
+        if _has_surrogates(text):
+            raise ValidationError(
+                "document text must not contain surrogate code points"
+            )
         if len(text) > MAX_DOCUMENT_BYTES or len(text.encode("utf-8")) > MAX_DOCUMENT_BYTES:
             raise ValidationError(f"document exceeds {MAX_DOCUMENT_BYTES} bytes")
     else:
@@ -162,6 +175,10 @@ def _model(raw: Mapping[str, Any]) -> str | None:
     text = value.strip()
     if not text:
         raise ValidationError("document.model must not be empty")
+    if _has_surrogates(text):
+        raise ValidationError(
+            "document.model must not contain surrogate code points"
+        )
     if len(value) > MAX_TEXT_CHARS:
         raise ValidationError(f"document.model exceeds {MAX_TEXT_CHARS} characters")
     return text
@@ -182,6 +199,11 @@ def _filter_names(value: Any, label: str) -> tuple[list[str], list[str]]:
         name = item.strip()
         if not name:
             problems.append(f"{label}[{index}] must not be empty")
+            continue
+        if _has_surrogates(name):
+            problems.append(
+                f"{label}[{index}] must not contain surrogate code points"
+            )
             continue
         if len(item) > MAX_TEXT_CHARS:
             problems.append(f"{label}[{index}] exceeds {MAX_TEXT_CHARS} characters")
@@ -226,6 +248,8 @@ def _record_problems(entry: Any, index: int) -> list[str]:
     else:
         if not identifier.strip():
             problems.append(f"{label}.id must not be empty")
+        if _has_surrogates(identifier):
+            problems.append(f"{label}.id must not contain surrogate code points")
         if len(identifier) > MAX_TEXT_CHARS:
             problems.append(f"{label}.id exceeds {MAX_TEXT_CHARS} characters")
 
@@ -234,12 +258,16 @@ def _record_problems(entry: Any, index: int) -> list[str]:
         problems.append(f"{label}.role must be a string")
     elif role.strip().lower() not in ROLES:
         problems.append(f"{label}.role must be one of: {', '.join(ROLES)}")
+    elif _has_surrogates(role):
+        problems.append(f"{label}.role must not contain surrogate code points")
 
     text = entry.get("text")
     if not isinstance(text, str):
         problems.append(f"{label}.text must be a string")
     elif len(text) > MAX_TEXT_CHARS:
         problems.append(f"{label}.text exceeds {MAX_TEXT_CHARS} characters")
+    elif _has_surrogates(text):
+        problems.append(f"{label}.text must not contain surrogate code points")
 
     _, found = _filters_problems(entry.get("filters"), f"{label}.filters")
     problems.extend(found)
@@ -971,6 +999,10 @@ def _snapshots(value: Any) -> list[tuple[str, Any]]:
                 if len(label) > MAX_TEXT_CHARS:
                     raise ValidationError(
                         f"snapshots[{index}].label exceeds {MAX_TEXT_CHARS} characters"
+                    )
+                if _has_surrogates(label):
+                    raise ValidationError(
+                        f"snapshots[{index}].label must not contain surrogate code points"
                     )
             result.append((label, entry["document"]))
         else:

@@ -132,5 +132,20 @@ class CloudConfigIntegrityTests(unittest.TestCase):
             cp.verify_cloud_config_integrity(AWS_RECORDS, expected=42)
 
 
+class SurrogateTests(unittest.TestCase):
+    """Lone surrogates must raise ValidationError, never UnicodeEncodeError."""
+
+    def test_tracking_and_integrity_reject_surrogates(self):
+        export = json.loads(json.dumps(GCP_EXPORT))
+        export["resources"][0]["project"] = "project\ud800"
+        with self.assertRaises(ValidationError):
+            cp.track_gcp_iam_resources(None, export)
+
+        records = json.loads(json.dumps(AWS_RECORDS))
+        records[0]["content"] = {"value": "x\ud800"}
+        with self.assertRaises(ValidationError):
+            cp.verify_cloud_config_integrity(records)
+
+
 if __name__ == "__main__":
     unittest.main()

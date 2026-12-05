@@ -63,6 +63,8 @@ def _text(value: Any, label: str, *, required: bool = True) -> str:
     if not isinstance(value, str):
         raise ValidationError(f"{label} must be text")
     text = value.strip()
+    if any("\ud800" <= char <= "\udfff" for char in text):
+        raise ValidationError(f"{label} must not contain surrogate code points")
     if len(text) > MAX_TEXT_CHARS:
         raise ValidationError(f"{label} exceeds {MAX_TEXT_CHARS} characters")
     return text

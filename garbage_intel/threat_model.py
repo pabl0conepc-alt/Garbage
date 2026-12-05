@@ -118,6 +118,35 @@ def _asset(value: Any, index: int) -> dict[str, Any]:
     }
 
 
+def _reject_surrogates(value: Any, label: str) -> None:
+    """Reject lone UTF-16 surrogates anywhere in an analyst-supplied value.
+
+    ``json.dumps(..., ensure_ascii=False).encode("utf-8")`` cannot encode a
+    surrogate, so digests and reports would leak ``UnicodeEncodeError``.  The
+    walk is iterative and cycle-safe so hostile Python objects cannot recurse.
+    """
+    stack = [value]
+    seen: set[int] = set()
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if any("\ud800" <= char <= "\udfff" for char in item):
+                raise ValidationError(
+                    f"{label} must not contain surrogate code points"
+                )
+        elif isinstance(item, Mapping):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            stack.extend(item)
+
+
 def _document(value: Any) -> tuple[Mapping[str, Any], list[Any], list[Any]]:
     """Return the document plus its raw boundary/asset lists (shape checked)."""
     if isinstance(value, (bytes, bytearray)):
@@ -128,10 +157,11 @@ def _document(value: Any) -> tuple[Mapping[str, Any], list[Any], list[Any]]:
     if isinstance(value, str):
         try:
             value = json.loads(value)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ValidationError("document must be valid JSON") from exc
     if not isinstance(value, Mapping):
         raise ValidationError("document must be an object")
+    _reject_surrogates(value, "document")
     boundaries = value.get("boundaries", [])
     if not isinstance(boundaries, list):
         raise ValidationError("boundaries must be a list")
@@ -264,8 +294,13 @@ def verify_trust_boundaries_integrity(document: Any) -> dict[str, Any]:
                     issues.append(
                         f"boundary {item['id']} flow {key} references unknown component {flow[key]}"
                     )
-    canonical = json.dumps(_canonical(raw), sort_keys=True, ensure_ascii=False)
-    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    try:
+        canonical = json.dumps(_canonical(raw), sort_keys=True, ensure_ascii=False)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    except (RecursionError, ValueError, TypeError) as exc:
+        raise ValidationError(
+            "document is too deeply nested or not serialisable"
+        ) from exc
     return {"valid": not issues, "issues": issues, "digest": digest}
 
 

@@ -5463,19 +5463,51 @@ MAX_TRACK_STRING = 2_048
 """Maximum length of a tracked role, member, condition or identifier."""
 
 
+def _reject_surrogates(value: Any, label: str) -> None:
+    """Reject lone UTF-16 surrogates in exported cloud data.
+
+    Digests use ``ensure_ascii=False`` followed by UTF-8 encoding, which cannot
+    encode surrogates.  Rejecting them at the boundary keeps the failure a
+    ``ValidationError`` instead of a raw ``UnicodeEncodeError``.
+    """
+    stack = [value]
+    seen: set[int] = set()
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if any("\ud800" <= char <= "\udfff" for char in item):
+                raise ValidationError(
+                    f"{label} must not contain surrogate code points"
+                )
+        elif isinstance(item, Mapping):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            stack.extend(item)
+
+
 def _track_text(value: Any, label: str) -> str:
     text = _text__w3_09b(value)
     if text is None or not text:
         raise ValidationError(f"{label} must be non-empty text")
+    if any("\ud800" <= char <= "\udfff" for char in text):
+        raise ValidationError(f"{label} must not contain surrogate code points")
     if len(text) > MAX_TRACK_STRING:
         raise ValidationError(f"{label} exceeds {MAX_TRACK_STRING} characters")
     return text
 
 
 def _track_json(value: Any, label: str) -> str:
+    _reject_surrogates(value, label)
     try:
         text = json.dumps(_sorted_json(value), sort_keys=True, ensure_ascii=False, default=str)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         raise ValidationError(f"{label} is not serialisable") from exc
     if len(text) > MAX_TRACK_STRING:
         raise ValidationError(f"{label} exceeds {MAX_TRACK_STRING} characters")
@@ -5519,6 +5551,7 @@ def _track_resources(source: Any) -> list[dict[str, Any]]:
     for position, item in enumerate(items):
         if not isinstance(item, Mapping):
             raise ValidationError(f"resource {position} is not an object")
+        _reject_surrogates(item, f"resource {position}")
         # Tracking identity deliberately excludes region: a moved resource is
         # a change, not a removal plus an addition.
         parts = [
@@ -5538,9 +5571,15 @@ def _track_resources(source: Any) -> list[dict[str, Any]]:
                 raise ValidationError(f"resource {field} exceeds {MAX_TRACK_STRING} characters")
         digest = item.get("digest")
         if not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
-            digest = hashlib.sha256(
-                json.dumps(item, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
-            ).hexdigest()
+            try:
+                payload = json.dumps(
+                    item, sort_keys=True, ensure_ascii=False, default=str
+                )
+            except (TypeError, ValueError, RecursionError) as exc:
+                raise ValidationError(
+                    f"resource {position} is not serialisable"
+                ) from exc
+            digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
         seen[key] = {**info, "key": key, "basis": basis, "digest": digest}
     return [seen[key] for key in sorted(seen)]
 
@@ -5678,9 +5717,13 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _config_digest(record: Mapping[str, Any]) -> str:
-    return hashlib.sha256(
-        json.dumps(record, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
-    ).hexdigest()
+    try:
+        payload = json.dumps(
+            record, sort_keys=True, ensure_ascii=False, default=str
+        )
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValidationError("configuration record is not serialisable") from exc
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _expected_digests(expected: Any) -> dict[str, str]:
@@ -5732,7 +5775,13 @@ def verify_cloud_config_integrity(records: Any, *, expected: Any = None) -> dict
     for position, item in enumerate(items):
         if not isinstance(item, Mapping):
             raise ValidationError(f"record {position} is not an object")
-        key, basis = _identity(item)
+        _reject_surrogates(item, f"record {position}")
+        try:
+            key, basis = _identity(item)
+        except (RecursionError, ValueError, TypeError) as exc:
+            raise ValidationError(
+                f"record {position} is too deeply nested or not serialisable"
+            ) from exc
         if key in manifest:
             raise ValidationError(f"duplicate record identity at item {position}: {key}")
         if basis == "content":
