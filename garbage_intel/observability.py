@@ -27,7 +27,9 @@ order.
 from __future__ import annotations
 
 import bisect
+import csv
 import hashlib
+import io
 import json
 import math
 from collections import Counter, defaultdict
@@ -460,3 +462,126 @@ def telemetry_report(records: Any) -> dict[str, Any]:
         },
         "reason_codes": sorted(reason_codes),
     }
+
+
+EXPORT_FIELDS = (
+    "timestamp", "source", "service", "kind", "severity", "message", "metric", "value",
+)
+
+
+def compare_telemetry(left: Any, right: Any) -> dict[str, Any]:
+    """Compare two exports: per-metric means (regressions/improvements) and log counts.
+
+    A metric is keyed by ``service:metric``. ``delta`` is the right mean minus
+    the left mean; ``regression`` is true only when a metric got worse (a
+    higher mean), which is a lead for review, not a verdict.
+    """
+    left_items = _parsed(left)
+    right_items = _parsed(right)
+
+    def numbers(items: list[dict[str, Any]], service: str, metric: str) -> list[float]:
+        return [
+            item["value"]
+            for item in items
+            if item["kind"] == "metric"
+            and item["service"] == service
+            and item["metric"] == metric
+            and item["value"] is not None
+        ]
+
+    keys = sorted(
+        {
+            (item["service"], item["metric"])
+            for item in left_items + right_items
+            if item["kind"] == "metric" and item["metric"]
+        }
+    )
+    metrics: dict[str, Any] = {}
+    regressions = improvements = 0
+    for service, metric in keys:
+        left_values = numbers(left_items, service, metric)
+        right_values = numbers(right_items, service, metric)
+        left_mean = sum(left_values) / len(left_values) if left_values else None
+        right_mean = sum(right_values) / len(right_values) if right_values else None
+        delta = (
+            right_mean - left_mean
+            if left_mean is not None and right_mean is not None
+            else None
+        )
+        regression = delta is not None and delta > 0
+        regressions += 1 if regression else 0
+        improvements += 1 if delta is not None and delta < 0 else 0
+        metrics[f"{service}:{metric}"] = {
+            "left_count": len(left_values),
+            "right_count": len(right_values),
+            "left_mean": left_mean,
+            "right_mean": right_mean,
+            "delta": delta,
+            "regression": regression,
+        }
+    services = sorted({item["service"] for item in left_items + right_items})
+    logs = {
+        service: {
+            "left": sum(1 for item in left_items if item["service"] == service and item["kind"] == "log"),
+            "right": sum(1 for item in right_items if item["service"] == service and item["kind"] == "log"),
+        }
+        for service in services
+    }
+    reason_codes = set()
+    if regressions:
+        reason_codes.add("metric_regressions")
+    if improvements:
+        reason_codes.add("metric_improvements")
+    if not metrics:
+        reason_codes.add("no_metrics")
+    return {
+        "metrics": metrics,
+        "logs": logs,
+        "counts": {
+            "metrics": len(metrics),
+            "regressions": regressions,
+            "improvements": improvements,
+        },
+        "reason_codes": sorted(reason_codes),
+    }
+
+
+def export_telemetry(records: Any, *, fmt: str = "json") -> str:
+    """Export records as deterministic ``json``, ``jsonl``, ``csv`` or ``text``.
+
+    Only normalised fields are written; nothing is sent anywhere.
+    """
+    if fmt not in ("json", "jsonl", "csv", "text"):
+        raise ValidationError("fmt must be one of: json, jsonl, csv, text")
+    rows = [
+        {
+            "timestamp": item["stamp"],
+            "source": item["source"],
+            "service": item["service"],
+            "kind": item["kind"],
+            "severity": item["severity"] or "",
+            "message": item["message"] or "",
+            "metric": item["metric"] or "",
+            "value": "" if item["value"] is None else item["value"],
+        }
+        for item in _parsed(records)
+    ]
+    if fmt == "json":
+        return json.dumps(rows, sort_keys=True, ensure_ascii=False, indent=1)
+    if fmt == "jsonl":
+        return "\n".join(
+            json.dumps(row, sort_keys=True, ensure_ascii=False) for row in rows
+        )
+    if fmt == "csv":
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=list(EXPORT_FIELDS), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+        return buffer.getvalue().rstrip("\n")
+    kinds = Counter(row["kind"] for row in rows)
+    lines = [
+        f"records: {len(rows)}",
+        f"services: {', '.join(sorted({row['service'] for row in rows}))}",
+        "kinds: " + ", ".join(f"{key}={kinds[key]}" for key in sorted(kinds)),
+    ]
+    return "\n".join(lines)

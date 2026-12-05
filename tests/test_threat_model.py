@@ -16,6 +16,8 @@ from garbage_intel.threat_model import (
     export_trust_boundaries,
     index_trust_boundaries,
     inventory_trust_boundaries,
+    track_trust_boundaries,
+    trust_boundary_report,
     validate_trust_boundaries,
     verify_trust_boundaries_integrity,
 )
@@ -208,6 +210,46 @@ class OfflineTests(unittest.TestCase):
             explain_trust_boundaries(DOCUMENT)
             export_trust_boundaries(DOCUMENT)
             self.assertFalse(socket.socket is None)
+
+
+class TrackTests(unittest.TestCase):
+    def test_new_resolved_changed_between_snapshots(self):
+        after = document()
+        after["boundaries"][1]["trust"] = "low"
+        after["boundaries"].append({"id": "tb-new", "name": "New", "trust": "low",
+                                    "components": ["x"], "data_flows": []})
+        snapshots = [
+            {"label": "before", "document": DOCUMENT},
+            {"label": "after", "document": after},
+        ]
+        result = track_trust_boundaries(snapshots)
+        self.assertEqual(
+            result["snapshots"],
+            [{"label": "before", "boundaries": 3}, {"label": "after", "boundaries": 4}],
+        )
+        self.assertEqual(result["counts"],
+                         {"snapshots": 2, "new": 1, "resolved": 0, "changed": 1})
+        self.assertEqual(result["new"], ["tb-new"])
+        self.assertEqual(result["changed"], [{"id": "tb-app", "fields": ["trust"]}])
+        self.assertIn("changed_boundaries", result["reason_codes"])
+        self.assertEqual(result, track_trust_boundaries(snapshots))
+
+    def test_single_snapshot_and_rejects_bad_shape(self):
+        result = track_trust_boundaries([{"document": DOCUMENT}])
+        self.assertEqual(result["snapshots"][0]["label"], "snapshot-1")
+        self.assertIn("single_snapshot", result["reason_codes"])
+        with self.assertRaises(ValidationError):
+            track_trust_boundaries(None)
+
+
+class ReportTests(unittest.TestCase):
+    def test_sections_and_determinism(self):
+        result = trust_boundary_report(DOCUMENT)
+        self.assertIn("3 boundary(ies)", result["summary"])
+        self.assertEqual([section["name"] for section in result["sections"]],
+                         ["inventory", "classification", "correlation", "integrity"])
+        self.assertIn("cross_boundary_flows", result["reason_codes"])
+        self.assertEqual(result, trust_boundary_report(DOCUMENT))
 
 
 if __name__ == "__main__":

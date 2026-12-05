@@ -1,11 +1,14 @@
 """Testes do módulo de observabilidade offline (logs e métricas)."""
 
+import json
 import unittest
 
 from garbage_intel.errors import ValidationError
 from garbage_intel.observability import (
+    compare_telemetry,
     correlate_telemetry,
     detect_telemetry_changes,
+    export_telemetry,
     index_telemetry,
     inventory_telemetry,
     telemetry_report,
@@ -171,6 +174,38 @@ class RobustnessTests(unittest.TestCase):
         self.assertTrue(
             any(line.startswith("problem: ") for line in result["lines"])
         )
+
+
+class CompareTelemetryTests(unittest.TestCase):
+    def test_metric_deltas_and_regressions(self):
+        right = [dict(RECORDS[0]), dict(RECORDS[1], value=2.0),
+                 dict(RECORDS[2]), dict(RECORDS[3], value=4.0)]
+        result = compare_telemetry(RECORDS, right)
+        self.assertEqual(result["metrics"]["api:cpu"]["left_mean"], 0.5)
+        self.assertEqual(result["metrics"]["api:cpu"]["right_mean"], 2.0)
+        self.assertTrue(result["metrics"]["api:cpu"]["regression"])
+        self.assertEqual(result["metrics"]["db:latency"]["delta"], -8.0)
+        self.assertEqual(result["counts"]["regressions"], 1)
+        self.assertIn("metric_regressions", result["reason_codes"])
+        self.assertEqual(result, compare_telemetry(RECORDS, right))
+
+
+class ExportTelemetryTests(unittest.TestCase):
+    def test_formats(self):
+        text = export_telemetry(RECORDS)
+        self.assertEqual(len(json.loads(text)), 4)
+        self.assertEqual(export_telemetry(RECORDS), text)
+        lines = export_telemetry(RECORDS, fmt="jsonl").splitlines()
+        self.assertEqual(len(lines), 4)
+        csv_text = export_telemetry(RECORDS, fmt="csv")
+        self.assertEqual(
+            csv_text.splitlines()[0],
+            "timestamp,source,service,kind,severity,message,metric,value",
+        )
+        self.assertEqual(len(csv_text.splitlines()), 5)
+        self.assertIn("records: 4", export_telemetry(RECORDS, fmt="text"))
+        with self.assertRaises(ValidationError):
+            export_telemetry(RECORDS, fmt="xml")
 
 
 if __name__ == "__main__":

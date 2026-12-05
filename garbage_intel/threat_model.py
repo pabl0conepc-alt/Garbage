@@ -505,3 +505,119 @@ def export_trust_boundaries(document: Any, *, fmt: str = "json") -> str:
             for item in sorted(normalised["boundaries"], key=lambda row: row["id"])
         )
     return json.dumps(normalised, sort_keys=True, ensure_ascii=False, indent=1)
+
+
+MAX_SNAPSHOTS = 1_000
+
+
+def track_trust_boundaries(snapshots: Any) -> dict[str, Any]:
+    """Track boundaries across successive documents.
+
+    Each snapshot is the document itself or ``{"label": str, "document": doc}``.
+    Between consecutive snapshots, ids that appear are ``new``, ids that vanish
+    are ``resolved`` and common ids with changed fields are ``changed``.
+    """
+    if not isinstance(snapshots, (list, tuple)):
+        raise ValidationError("snapshots must be a list")
+    if len(snapshots) > MAX_SNAPSHOTS:
+        raise ValidationError(f"snapshots exceed {MAX_SNAPSHOTS} entries")
+    records: list[dict[str, Any]] = []
+    new_all: list[str] = []
+    resolved_all: list[str] = []
+    changed_all: list[dict[str, Any]] = []
+    previous: dict[str, dict[str, Any]] | None = None
+    for index, snapshot in enumerate(snapshots):
+        if not isinstance(snapshot, Mapping):
+            raise ValidationError(f"snapshots[{index}] must be an object")
+        label = snapshot.get("label", f"snapshot-{index + 1}")
+        if not isinstance(label, str) or not label.strip():
+            raise ValidationError(f"snapshots[{index}].label must be non-empty text")
+        boundaries, _ = _parsed(snapshot.get("document", snapshot))
+        current = {item["id"]: item for item in boundaries}
+        if previous is not None:
+            new_all.extend(sorted(set(current) - set(previous)))
+            resolved_all.extend(sorted(set(previous) - set(current)))
+            for key in sorted(set(current) & set(previous)):
+                fields = sorted(
+                    field
+                    for field in ("name", "trust", "components", "data_flows")
+                    if current[key][field] != previous[key][field]
+                )
+                if fields:
+                    changed_all.append({"id": key, "fields": fields})
+        records.append({"label": label.strip(), "boundaries": len(boundaries)})
+        previous = current
+    reason_codes = set()
+    if len(records) == 1:
+        reason_codes.add("single_snapshot")
+    if new_all:
+        reason_codes.add("new_boundaries")
+    if resolved_all:
+        reason_codes.add("resolved_boundaries")
+    if changed_all:
+        reason_codes.add("changed_boundaries")
+    return {
+        "snapshots": records,
+        "new": new_all,
+        "resolved": resolved_all,
+        "changed": changed_all,
+        "counts": {
+            "snapshots": len(records),
+            "new": len(new_all),
+            "resolved": len(resolved_all),
+            "changed": len(changed_all),
+        },
+        "reason_codes": sorted(reason_codes),
+    }
+
+
+def trust_boundary_report(document: Any) -> dict[str, Any]:
+    """Build a sectioned report: inventory, classification, correlation, integrity."""
+    inventory = inventory_trust_boundaries(document)
+    classified = classify_trust_boundaries(document)
+    correlated = correlate_trust_boundaries(document)
+    integrity = verify_trust_boundaries_integrity(document)
+    explained = explain_trust_boundaries(document)
+    sections = [
+        {
+            "name": "inventory",
+            "lines": [
+                f"boundaries: {inventory['boundaries']}",
+                f"trust: {inventory['by_trust']}",
+                f"components: {inventory['components']}",
+                f"flows: {inventory['flows']} ({inventory['by_direction']})",
+                f"assets: {inventory['assets']} ({inventory['by_sensitivity']})",
+            ],
+        },
+        {
+            "name": "classification",
+            "lines": [
+                f"{item['id']}: {item['class']} ({item['trust']}) flags={item['flags']}"
+                for item in classified["boundaries"]
+            ]
+            + [f"counts: {classified['counts']}"],
+        },
+        {
+            "name": "correlation",
+            "lines": [
+                f"crossing: {item['from_boundary']} -> {item['to_boundary']} "
+                f"({item['from']} -> {item['to']})"
+                for item in correlated["crossing_flows"]
+            ]
+            + [
+                f"shared component: {key} in {value}"
+                for key, value in correlated["shared_components"].items()
+            ]
+            + [f"unreferenced assets: {correlated['unreferenced_assets']}"],
+        },
+        {
+            "name": "integrity",
+            "lines": [f"digest: {integrity['digest']}"]
+            + [f"issue: {issue}" for issue in integrity["issues"]],
+        },
+    ]
+    return {
+        "summary": explained["summary"],
+        "sections": sections,
+        "reason_codes": explained["reason_codes"],
+    }
