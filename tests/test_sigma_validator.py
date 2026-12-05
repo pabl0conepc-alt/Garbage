@@ -233,7 +233,8 @@ class ParseConditionTests(unittest.TestCase):
 class PinRulesetTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp_dir.name)
+        # resolve(): on macOS the temp dir is /var -> /private/var.
+        self.root = Path(self.temp_dir.name).resolve()
         self.rules = self.root / "rules"
         self.rules.mkdir()
         (self.rules / "rule.yml").write_text("title: teste\n", encoding="utf-8")

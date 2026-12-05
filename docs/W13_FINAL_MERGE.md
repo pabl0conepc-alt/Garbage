@@ -55,6 +55,15 @@ Nenhum merge foi feito na principal. Stdlib-only; nenhum documento protegido foi
 
 ## Aliases de compatibilidade adicionados
 
+> **Revertido na integração com o `main` (2026-11-30):** os cinco aliases
+> `Dependency` (`supply_chain`, `ir_dossier`), `Statement` (`ir_dossier`) e
+> `HuntEvent` (`hunt_timeline`, `hunt_workbench`) foram removidos. Eles
+> reintroduziam a ambiguidade que o `w6-fix-07` eliminou (dois módulos
+> exportando `Dependency` com semânticas diferentes), contrariavam a ressalva N1
+> de `docs/W8_FIX_01.md` e quebravam `tests/test_w6_fix_07.py`. Os testes W10
+> que usavam os nomes antigos passaram a usar `SbomDependency` e
+> `WorkbenchEvent`. `DependencyNode`, `IndexEntry` e `RetentionPolicy` continuam.
+
 `Dependency = SbomDependency`, `HuntEvent = TimelineEvent`, `HuntEvent = WorkbenchEvent`,
 `Dependency = OperationalDependency`, `Statement = DossierStatement` (além dos aliases
 `DependencyNode`, `IndexEntry`, `RetentionPolicy` já existentes). Nenhuma função foi renomeada

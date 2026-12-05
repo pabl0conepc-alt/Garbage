@@ -62,7 +62,9 @@ IMPLEMENTATION = {
     "G-1177": ("rc.GuardedRead", "rc.read_preserving_state"),
     "G-1178": ("pc.ParserCache", "pc.CacheKey"),
     "G-1179": ("pc.ParserCache.invalidate",),
-    "G-1180": ("rc.isolated_parse", "rc._RUNNER_SOURCE"),
+    # W8-02 (R02-N5) removed the subprocess runner: isolated_parse validates
+    # and refuses on every path, so there is no runner source to inspect.
+    "G-1180": ("rc.isolated_parse",),
     "G-1181": (
         "rc.PARSER_TIMEOUTS",
         "rc.timeout_for",
@@ -293,9 +295,11 @@ class OfflineContractTests(unittest.TestCase):
             for patch in reversed(patches):
                 patch.stop()
 
-    def test_isolated_runner_blocks_socket_by_contract(self):
-        self.assertIn("socket.socket = _blocked", rc._RUNNER_SOURCE)
-        self.assertIn("socket.create_connection = _blocked", rc._RUNNER_SOURCE)
+    def test_isolated_runner_never_starts_a_process(self):
+        # The socket-blocking child runner is gone (W8-02); nothing is spawned.
+        source = Path(rc.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("import subprocess", source)
+        self.assertFalse(hasattr(rc, "_RUNNER_SOURCE"))
 
 
 class NonGoalTests(unittest.TestCase):

@@ -132,8 +132,9 @@ class SeriesApiTests(unittest.TestCase):
         self.assertEqual(
             api._STATIC_FILES["views-series.js"], "text/javascript; charset=utf-8"
         )
-        self.assertEqual(db.SCHEMA_VERSION, 20)
-        self.assertEqual(len(db.MIGRATIONS), 20)
+        # 21 since the OSINT Investigation migration; this surface added none.
+        self.assertEqual(db.SCHEMA_VERSION, 21)
+        self.assertEqual(len(db.MIGRATIONS), 21)
         status, body = self.request("GET", "/views-series.js")
         self.assertEqual(status, 200)
         self.assertIn(b"window.GARBAGE", body)
@@ -189,7 +190,7 @@ class SeriesApiTests(unittest.TestCase):
             status, result = self.post(path, payload)
             self.assertEqual(status, 200, result)
         self.assertEqual(api.list_activities(self.database)["total"], before)
-        self.assertEqual(db.SCHEMA_VERSION, 20)
+        self.assertEqual(db.SCHEMA_VERSION, 21)
 
     def test_watch_route_does_not_write_a_state_file(self):
         before = sorted(p.name for p in Path(self.temp.name).iterdir())
@@ -197,9 +198,24 @@ class SeriesApiTests(unittest.TestCase):
             self.post("/api/series/watch", payload)
         self.assertEqual(sorted(p.name for p in Path(self.temp.name).iterdir()), before)
 
+    def _declared_oversize(self, path: str):
+        # Declare the size instead of sending 1 MiB: the server refuses on
+        # Content-Length alone and may close the socket before reading, so a
+        # real oversized body raised BrokenPipeError/ConnectionResetError at
+        # random on CI.
+        connection = http.client.HTTPConnection("127.0.0.1", self.port)
+        connection.putrequest("POST", path)
+        connection.putheader("Origin", f"http://127.0.0.1:{self.port}")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(api.MAX_BODY_BYTES + 16))
+        connection.endheaders()
+        response = connection.getresponse()
+        status, raw = response.status, response.read()
+        connection.close()
+        return status, json.loads(raw)
+
     def test_body_cap_is_the_existing_one(self):
-        payload = {"source": events(), "padding": "x" * (api.MAX_BODY_BYTES + 16)}
-        status, result = self.post("/api/series/inventory", payload)
+        status, result = self._declared_oversize("/api/series/inventory")
         self.assertEqual(status, 413)
         self.assertEqual(result["code"], "PAYLOAD_TOO_LARGE")
 

@@ -102,6 +102,10 @@ class ConfigValidatorToolTests(unittest.TestCase):
         self.plugins = self.root / "plugins"
         self.plugins.mkdir()
         self.env = {"HOME": str(self.root), "PATH": os.environ.get("PATH", "")}
+        # Windows cannot start Python without SYSTEMROOT ("failed to get
+        # random numbers to initialize Python"); it carries no settings.
+        if os.name == "nt" and os.environ.get("SYSTEMROOT"):
+            self.env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
 
     def report(self, settings=None, *, env=None, plugin_ids=(), env_file=None):
         make_database(self.database, settings)
@@ -248,12 +252,19 @@ class ConfigValidatorToolTests(unittest.TestCase):
         make_database(self.database)
         os.chmod(self.database, 0o644)
         findings = cv.scan_database(self.database)
-        permission = next(item for item in findings if item.check == "loose_permissions")
-        self.assertEqual(permission.severity, "high")
-        self.assertIn("chmod 600", permission.fix)
+        if os.name == "posix":
+            permission = next(item for item in findings if item.check == "loose_permissions")
+            self.assertEqual(permission.severity, "high")
+            self.assertIn("chmod 600", permission.fix)
+        else:
+            # Windows has no POSIX mode bits; the tool does not guess from st_mode.
+            self.assertNotIn("loose_permissions", {item.check for item in findings})
 
         link = self.root / "linked.sqlite3"
-        link.symlink_to(self.database)
+        try:
+            link.symlink_to(self.database)
+        except OSError as exc:  # Windows needs developer mode or admin rights
+            self.skipTest(f"symlinks unavailable: {exc}")
         link_findings = cv.scan_database(link)
         self.assertIn("insecure_path", {item.check for item in link_findings})
 
@@ -290,7 +301,10 @@ class ConfigValidatorToolTests(unittest.TestCase):
 
         os.chmod(env_file, 0o644)
         checks_with_perms = {item.check for item in cv.scan_env_file(env_file)}
-        self.assertIn("loose_permissions", checks_with_perms)
+        if os.name == "posix":
+            self.assertIn("loose_permissions", checks_with_perms)
+        else:
+            self.assertNotIn("loose_permissions", checks_with_perms)
 
     def test_environment_path_variables(self):
         findings = cv.scan_environment(
@@ -365,6 +379,7 @@ class ConfigValidatorToolTests(unittest.TestCase):
         self.assertIn("manifest_missing", {item.check for item in findings})
         self.assertIn("invalid_json", {item.check for item in findings})
 
+    @unittest.skipUnless(os.name == "posix", "Windows has no POSIX mode bits to check")
     def test_plugin_folder_permissions(self):
         plugin_dir = write_plugin(self.plugins, "demo", valid_manifest())
         os.chmod(plugin_dir, 0o777)

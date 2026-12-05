@@ -2,7 +2,7 @@
 
 This document closes the 33 open capabilities of the **STIX/TAXII (11)**,
 **MISP (12)** and **OpenCTI (10)** families in
-`docs/implementation/FEATURE_STATUS.json`. It records each moved row with the
+[docs/implementation/FEATURE_STATUS.json](implementation/FEATURE_STATUS.json). It records each moved row with the
 exact offline function and test that backs it, and keeps the three CTI rows
 that were already `existing` with their original citations untouched. The CTI
 work packages are T001–T009; this document is the T010 bookkeeping package.
@@ -125,7 +125,6 @@ python3 -m unittest tests.test_cti_bundle_integrity -v
 python3 -m unittest tests.test_cti_bundle_reporting -v
 python3 -m unittest tests.test_cti_bundle_api -v
 python3 -m unittest tests.test_cti_bundle_integration -v
-python3 -m json.tool docs/implementation/FEATURE_STATUS.json >/dev/null
 git diff --check
 ```
 
@@ -140,7 +139,7 @@ connection.
 `existing` CTI rows keep their original evidence. The total stays at 732
 capabilities (59,292 proposals); counts are `existing` 240, `partial` 321,
 `planned` 131, `rejected` 0 and `needs_research` 40.
-`docs/implementation/MASTER_ROADMAP.md` records the same closure: the STIX/TAXII,
+`docs/implementation/MASTER_ROADMAP.md` (backlog tracking; kept on branch `feat/backlog-orchestration`, not in `main`) records the same closure: the STIX/TAXII,
 MISP and OpenCTI section headers now show 0 open capabilities and their
 non-`existing` bullets were removed from the open queue.
 

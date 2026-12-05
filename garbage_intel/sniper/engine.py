@@ -44,10 +44,14 @@ DEFAULTS: dict[str, Any] = {
     "scope_lock": True,
     "dedup_check": True,
     "min_relevance": 0.5,
+    # False asks every source again instead of answering from its cache.
+    "use_cache": True,
 }
 LIMITS = {"max_depth": (0, 5), "max_queries": (1, 1000), "max_indicators": (1, 500)}
 CONFIDENCE_ORDER = ("unverified", "possible", "probable", "confirmed")
 CONTRADICTION_TYPES = frozenset({"asn", "registrar", "country"})
+# Result types different sources use for the same attribute.
+RESULT_ALIASES = {"origin-asn": "asn"}
 _POLL_SECONDS = 0.3
 _BACKGROUND = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sniper")
 _CANCEL: dict[str, threading.Event] = {}
@@ -61,7 +65,7 @@ def _options(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValidationError("options must be an object")
     options = dict(DEFAULTS)
-    for key in ("cascade", "scope_lock", "dedup_check"):
+    for key in ("cascade", "scope_lock", "dedup_check", "use_cache"):
         if key in payload:
             if not isinstance(payload[key], bool):
                 raise ValidationError(f"{key} must be a boolean")
@@ -109,11 +113,17 @@ def _connectors_for(indicator_type: str, options: dict[str, Any]) -> list[str]:
 # Start
 
 
+# Roots answered offline only: the connector registry refuses any network
+# connector that accepts these types.
+LOCAL_ONLY_ROOTS = frozenset({"cpf", "phone"})
+DEFAULT_PURPOSE = "não informada"
+
+
 def start_search(
     database: str,
     *,
     value: object,
-    purpose: object,
+    purpose: object = None,
     query_type: object = None,
     legal_basis: object = "",
     requested_by: object = None,
@@ -126,18 +136,24 @@ def start_search(
         if query_type not in intel.ARTIFACT_TYPES:
             raise ValidationError(f"type must be one of: {', '.join(intel.ARTIFACT_TYPES)}")
         raise ValidationError(f"value was detected as {detected['type']}, not {query_type}")
-    # Sniper searches indicators, never people. Personal identifiers and
-    # platform accounts can be recorded when a source mentions them, but they
-    # cannot be the root of a search; only an institutional mailbox is allowed.
-    if detected["type"] in NEVER_EXPANDED and not (
+    # Sniper searches indicators, never people. A CPF or a phone number may
+    # be the root, but only the offline document check answers for it (no
+    # network connector accepts either type) and it is never expanded.
+    # Other personal identifiers and platform accounts cannot be a root;
+    # only an institutional mailbox is allowed.
+    if detected["type"] in NEVER_EXPANDED and detected["type"] not in LOCAL_ONLY_ROOTS and not (
         detected["type"] == "email" and is_role_address(detected["value"])
     ):
         raise ValidationError(
             f"Sniper does not search people: {detected['type']} cannot be a search root; "
             "use an organisation, a domain or another technical indicator"
         )
-    if not isinstance(purpose, str) or len(purpose.strip()) < 10:
-        raise ValidationError("purpose is required: state why this search is made (at least 10 characters)")
+    if purpose in (None, ""):
+        purpose = DEFAULT_PURPOSE
+    if not isinstance(purpose, str):
+        raise ValidationError("purpose must be a string")
+    if not purpose.strip():
+        purpose = DEFAULT_PURPOSE
     if not isinstance(legal_basis, str):
         raise ValidationError("legal_basis must be a string")
     who = requested_by if isinstance(requested_by, str) and requested_by.strip() else _operator()
@@ -299,7 +315,8 @@ def _run(database: str, search_id: str, root_type: str, root_value: str, case_id
                 if cancel.is_set():
                     _set_node(database, search_id, kind, value, status="cancelled")
                     continue
-                run = _query(database, search_id, kind, value, connector_ids, case_id, cancel)
+                run = _query(database, search_id, kind, value, connector_ids, case_id, cancel,
+                             use_cache=options.get("use_cache", True))
                 if run is None:
                     continue
                 for lead, source in _process(database, search_id, kind, value, run, root_value):
@@ -314,18 +331,22 @@ def _run(database: str, search_id: str, root_type: str, root_value: str, case_id
         error = f"{type(exc).__name__}: {exc}"[:500]
         _event(database, search_id, "error", f"falha inesperada: {error}")
     finally:
-        _settle_confidence(database, search_id)
+        try:
+            _settle_confidence(database, search_id)
+        except Exception as exc:  # noqa: BLE001 - the search must still be closed
+            error = error or f"confidence pass failed: {type(exc).__name__}: {exc}"[:500]
         _finish(database, search_id, case_id, cancelled=cancel.is_set(), error=error)
         with _CANCEL_LOCK:
             _CANCEL.pop(search_id, None)
 
 
 def _query(database: str, search_id: str, kind: str, value: str, connector_ids: list[str], case_id: str | None,
-           cancel: threading.Event) -> dict[str, Any] | None:
+           cancel: threading.Event, *, use_cache: bool = True) -> dict[str, Any] | None:
     _set_node(database, search_id, kind, value, status="running", connector_count=len(connector_ids))
     try:
         started = intel.run_query(database, value=intel.query_form(kind, value), query_type=kind,
                                   connector_ids=connector_ids, investigation_id=case_id, wait=False,
+                                  use_cache=use_cache,
                                   # _process deduplicates by content hash and
                                   # records every discarded answer in events.
                                   dedup=False)
@@ -342,7 +363,11 @@ def _query(database: str, search_id: str, kind: str, value: str, connector_ids: 
             break
         time.sleep(_POLL_SECONDS)
         with _connection(database) as connection:
-            status = connection.execute("SELECT status FROM intel_runs WHERE id = ?", (run_id,)).fetchone()["status"]
+            row = connection.execute("SELECT status FROM intel_runs WHERE id = ?", (run_id,)).fetchone()
+        if row is None:
+            _set_node(database, search_id, kind, value, status="error", reason="a consulta multifonte foi apagada durante a pesquisa")
+            return None
+        status = row["status"]
     run = intel.get_run(database, run_id)
     sources = run.get("sources") or []
     _bump(database, search_id, query_count=sum(1 for item in sources if item["status"] != "pending"))
@@ -371,7 +396,7 @@ def _process(database: str, search_id: str, kind: str, value: str, run: dict[str
             connector_id = result["connector_id"]
             result_type = result["result_type"]
             raw_value = str(result.get("value") or "")
-            keep, reason = classify_value(raw_value, root_value)
+            keep, reason = classify_value(raw_value, root_value, result_type)
             if not keep:
                 hint = mask_email(raw_value) if "@" in raw_value else f"{raw_value[:2]}***"
                 cursor = connection.execute(
@@ -543,7 +568,8 @@ def _settle_confidence(database: str, search_id: str) -> None:
             )
         groups: dict[tuple[str, str, str, str], list[Any]] = {}
         for row in rows:
-            groups.setdefault((row["node_type"], row["node_value"], row["result_type"], row["value"].strip().casefold()), []).append(row)
+            attribute = RESULT_ALIASES.get(row["result_type"], row["result_type"])
+            groups.setdefault((row["node_type"], row["node_value"], attribute, row["value"].strip().casefold()), []).append(row)
         for items in groups.values():
             sources = sorted({row["connector_id"] for row in items})
             if len(sources) < 2:
@@ -559,23 +585,26 @@ def _settle_confidence(database: str, search_id: str) -> None:
                 fresh[row["id"]] = upgraded
         by_attribute: dict[tuple[str, str, str], dict[str, dict[str, str]]] = {}
         for row in rows:
-            if row["result_type"] in CONTRADICTION_TYPES:
-                answers = by_attribute.setdefault((row["node_type"], row["node_value"], row["result_type"]), {})
+            attribute = RESULT_ALIASES.get(row["result_type"], row["result_type"])
+            if attribute in CONTRADICTION_TYPES:
+                answers = by_attribute.setdefault((row["node_type"], row["node_value"], attribute), {})
                 per_source = answers.setdefault(row["connector_id"], {})
-                per_source.setdefault(_answer_key(row["result_type"], row["value"]), row["value"].strip())
-        for (node_type, node_value, result_type), answers in by_attribute.items():
+                per_source.setdefault(_answer_key(attribute, row["value"]), row["value"].strip())
+        for (node_type, node_value, attribute), answers in by_attribute.items():
             if len(answers) < 2:
                 continue
             sets = [set(values) for values in answers.values()]
             if any(sets[0] & other for other in sets[1:]):
                 continue
             summary = "; ".join(f"{source}: {', '.join(sorted(values.values()))}" for source, values in sorted(answers.items()))
+            result_types = [attribute, *(alias for alias, target in RESULT_ALIASES.items() if target == attribute)]
+            marks = ", ".join("?" for _ in result_types)
             connection.execute(
-                """UPDATE sniper_findings SET confidence = 'contradictory', verified = 0,
-                       confidence_reason = ? WHERE search_id = ? AND node_type = ? AND node_value = ? AND result_type = ?""",
-                (f"fontes divergem — {summary}", search_id, node_type, node_value, result_type),
+                f"""UPDATE sniper_findings SET confidence = 'contradictory', verified = 0,
+                       confidence_reason = ? WHERE search_id = ? AND node_type = ? AND node_value = ? AND result_type IN ({marks})""",
+                (f"fontes divergem — {summary}", search_id, node_type, node_value, *result_types),
             )
-            warnings.append(f"contradição em {result_type} de {node_value}: {summary}")
+            warnings.append(f"contradição em {attribute} de {node_value}: {summary}")
     for message in warnings:
         if message not in already_warned:
             _event(database, search_id, "warning", message)
@@ -610,6 +639,11 @@ def _finish(database: str, search_id: str, case_id: str | None, *, cancelled: bo
 def get_search(database: str, search_id: str, *, include_raw: bool = False) -> dict[str, Any]:
     with _connection(database) as connection:
         row = connection.execute("SELECT * FROM sniper_searches WHERE id = ?", (search_id,)).fetchone()
+        expired = row is not None and row["status"] != "running" and row["retention_until"] < utc_now()
+    if expired:
+        delete_search(database, search_id, reason="retention period ended")
+        row = None
+    with _connection(database) as connection:
         if row is None:
             raise NotFoundError(f"sniper search not found: {search_id}")
         search = dict(row)
@@ -717,10 +751,19 @@ def delete_search(database: str, search_id: str, *, reason: str = "deleted on re
         runs = _run_ids(connection, search_id)
         for run_id in runs:
             connection.execute("DELETE FROM intel_runs WHERE id = ?", (run_id,))
+        # The source answers cached for these indicators hold the same data.
+        cached = 0
+        for node in connection.execute(
+            "SELECT indicator_type, value FROM sniper_nodes WHERE search_id = ? AND run_id <> ''", (search_id,)
+        ).fetchall():
+            cached += connection.execute(
+                "DELETE FROM intel_cache WHERE query_type = ? AND query_value = ?", (node["indicator_type"], node["value"])
+            ).rowcount
         connection.execute("DELETE FROM sniper_searches WHERE id = ?", (search_id,))
         record_activity(connection, action="delete", target_type="sniper_search", target_id=search_id,
-                        investigation_id=row["investigation_id"], summary=f"Sniper search deleted ({reason[:120]}); {len(runs)} runs removed")
-    return {"id": search_id, "deleted": True, "runs_deleted": len(runs)}
+                        investigation_id=row["investigation_id"],
+                        summary=f"Sniper search deleted ({reason[:120]}); {len(runs)} runs and {cached} cached answers removed")
+    return {"id": search_id, "deleted": True, "runs_deleted": len(runs), "cache_deleted": cached}
 
 
 def purge_expired(database: str) -> int:
@@ -730,6 +773,9 @@ def purge_expired(database: str) -> int:
             "SELECT id FROM sniper_searches WHERE retention_until < ? AND status <> 'running'", (utc_now(),))]
     for search_id in expired:
         delete_search(database, search_id, reason="retention period ended")
+    with _connection(database) as connection:
+        # Expired source answers are never read again; do not keep them.
+        connection.execute("DELETE FROM intel_cache WHERE expires_at <= ?", (utc_now(),))
     return len(expired)
 
 
@@ -807,6 +853,9 @@ def promote_to_case(database: str, search_id: str, investigation_id: object) -> 
 
     if not isinstance(investigation_id, str) or not investigation_id:
         raise ValidationError("investigation_id is required")
+    with _connection(database) as connection:
+        if connection.execute("SELECT 1 FROM investigations WHERE id = ?", (investigation_id,)).fetchone() is None:
+            raise NotFoundError(f"investigation not found: {investigation_id}")
     search = get_search(database, search_id)
     ids: dict[tuple[str, str], str] = {}
     created = links = 0

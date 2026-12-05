@@ -1,6 +1,7 @@
 """BagIt evidence packaging and manifest validation (G-0021/G-0022)."""
 
 import hashlib
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -195,6 +196,9 @@ class BagItTests(unittest.TestCase):
         }
         self.assertEqual(after, self.original)
 
+    @unittest.skipIf(
+        os.name == "nt", "NTFS cannot store a newline in a filename"
+    )
     def test_create_refuses_filenames_that_break_manifest_lines(self):
         # A newline in a filename would be written raw into manifest-*.txt,
         # producing a bag that create_bag called valid but verify_bag rejects.

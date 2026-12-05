@@ -40,6 +40,7 @@ RULES: dict[str, tuple[str, str, float]] = {
     "pdns-name": ("domain", "co-hosted", 0.35),
     "cohosted-domain": ("domain", "co-hosted", 0.3),
     "asn": ("asn", "announced-by", 0.6),
+    "origin-asn": ("asn", "announced-by", 0.6),  # RIPEstat prefix-overview
     "cve": ("cve", "exposes", 0.5),
     "kev-entry": ("cve", "exposes", 0.6),
     "announced-prefix": ("cidr", "announces", 0.3),

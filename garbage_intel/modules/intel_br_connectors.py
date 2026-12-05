@@ -62,13 +62,25 @@ def cpf_valid(digits: str) -> bool:
     return True
 
 
+_CNPJ_CHARS = re.compile(r"[0-9A-Z]{12}\d{2}")
+
+
+def _cnpj_value(char: str) -> int:
+    # Receita Federal rule for the alphanumeric CNPJ (IN RFB 2.229/2024): each
+    # character weighs its ASCII code minus 48, so "0".."9" keep 0..9 and
+    # "A".."Z" become 17..42. Numeric CNPJs compute exactly as before.
+    return ord(char) - 48
+
+
 def cnpj_valid(digits: str) -> bool:
-    if len(digits) != 14 or len(set(digits)) == 1:
+    """Check digits of a CNPJ: 14 numeric characters or, since the 2026
+    format, 12 letters/digits followed by two numeric check digits."""
+    if not isinstance(digits, str) or not _CNPJ_CHARS.fullmatch(digits) or len(set(digits)) == 1:
         return False
     weights = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
     for size in (12, 13):
         factors = weights if size == 12 else [6, *weights]
-        total = sum(int(digits[index]) * factors[index] for index in range(size))
+        total = sum(_cnpj_value(digits[index]) * factors[index] for index in range(size))
         remainder = total % 11
         check = 0 if remainder < 2 else 11 - remainder
         if check != int(digits[size]):
@@ -76,8 +88,28 @@ def cnpj_valid(digits: str) -> bool:
     return True
 
 
+def normalize_cnpj(value: str) -> str:
+    """Upper-case CNPJ without the dots, slash and hyphen ('' when invalid)."""
+    text = re.sub(r"[.\-/\s]", "", str(value or "")).upper()
+    return text if cnpj_valid(text) else ""
+
+
+def cnpj_is_alphanumeric(value: str) -> bool:
+    return bool(value) and not value.isdigit()
+
+
+def looks_like_alphanumeric_cnpj(value: str) -> bool:
+    """A written alphanumeric CNPJ with valid check digits ("12.ABC.345/01DE-35")."""
+    text = str(value or "").strip()
+    return bool(_CNPJ_ALNUM_FORMAT.fullmatch(text)) and any(char.isalpha() for char in text) and bool(normalize_cnpj(text))
+
+
 _CPF_FORMAT = re.compile(r"\d{3}\.\d{3}\.\d{3}-\d{2}")
 _CNPJ_FORMAT = re.compile(r"\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}")
+# Alphanumeric CNPJ as written: the punctuation is optional, letters may be
+# lower-case in the input and must include at least one letter (all-digit
+# values keep the numeric pattern above).
+_CNPJ_ALNUM_FORMAT = re.compile(r"[0-9A-Za-z]{2}\.?[0-9A-Za-z]{3}\.?[0-9A-Za-z]{3}/?[0-9A-Za-z]{4}-?\d{2}")
 _PHONE_CHARS = re.compile(r"\+?[\d\s().-]{8,24}")
 _COORDINATES = re.compile(r"(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)")
 PREFIX = re.compile(r"^(cpf|cnpj|tel|telefone|phone|local|lugar|endere[cç]o|place)\s*:\s*", re.IGNORECASE)
@@ -98,6 +130,13 @@ def detect(raw: str) -> dict[str, str] | None:
     if forced == "cnpj" or (not forced and _CNPJ_FORMAT.fullmatch(value) and cnpj_valid(digits)):
         if len(digits) == 14:
             return {"type": "cnpj", "value": digits, "label": "CNPJ"}
+    if (forced in ("", "cnpj") and _CNPJ_ALNUM_FORMAT.fullmatch(value)
+            and any(char.isalpha() for char in value)):
+        alphanumeric = normalize_cnpj(value)
+        if alphanumeric:
+            return {"type": "cnpj", "value": alphanumeric, "label": "CNPJ alfanumérico"}
+    if forced == "cnpj":
+        return None
     if forced in ("tel", "telefone", "phone") or (not forced and _PHONE_CHARS.fullmatch(value) and _looks_like_phone(value)):
         phone = parse_phone(value)
         if phone:
@@ -324,6 +363,11 @@ def _documents_connector(context: ConnectorContext) -> list[Finding]:
             order = value[8:12]
             findings.append(Finding("establishment", "matriz" if order == "0001" else f"filial {order}", {"root": value[:8]}))
             findings.append(Finding("formatted", f"{value[:2]}.{value[2:5]}.{value[5:8]}/{value[8:12]}-{value[12:]}", {}))
+            findings.append(Finding(
+                "cnpj-format", "alfanumérico" if cnpj_is_alphanumeric(value) else "numérico",
+                {"meaning": "Formato alfanumérico da Receita Federal (IN RFB 2.229/2024): 12 letras ou dígitos e 2 dígitos verificadores."
+                 if cnpj_is_alphanumeric(value) else "CNPJ só com dígitos."},
+            ))
         return findings
     if context.query_type == "phone":
         phone = parse_phone(value)

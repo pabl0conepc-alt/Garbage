@@ -102,6 +102,28 @@ def _parse_ip(value: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     return ipaddress.ip_address(value)
 
 
+_IPV_FUTURE = re.compile(r"\Av[a-fA-F0-9]+\..+\Z")
+
+
+def check_bracketed_host(netloc: str) -> None:
+    """Raise ``ValueError`` for a bracketed host that is not IPv6 or IPvFuture.
+
+    CPython 3.11.4 / 3.10.12 and later reject ``https://[8.8.8.8]evil.com/``
+    inside ``urlsplit`` (gh-103848); older patch releases still in use (the
+    Windows runners ship 3.10.11) accept it. Running the same check here keeps
+    URL validation identical on every supported interpreter.
+    """
+    if "[" in netloc and "]" in netloc:
+        host = netloc.partition("[")[2].partition("]")[0]
+        if host.startswith("v"):
+            if not _IPV_FUTURE.match(host):
+                raise ValueError("IPvFuture address is invalid")
+        elif isinstance(ipaddress.ip_address(host), ipaddress.IPv4Address):
+            raise ValueError("An IPv4 address cannot be in brackets")
+    elif "[" in netloc or "]" in netloc:
+        raise ValueError("Invalid IPv6 URL")
+
+
 def _system_resolver(host: str, port: int) -> list[str]:
     """Resolve through the operating system; answers are validated by the caller.
 
@@ -143,6 +165,10 @@ def _is_public_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
     embedded = _embedded_ipv4(address)
     if embedded is not None and not _is_public_ip(embedded):
         return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        # The mapped IPv4 address was checked above. IPv6's own flags for
+        # ::ffff:0:0/96 differ by Python release (3.12 reports it as reserved).
+        return True
     return bool(
         address.is_global
         and not address.is_multicast
@@ -264,6 +290,7 @@ def validate_url(
         raise NetworkPolicyError("url contains whitespace or control characters")
     try:
         parts = urlsplit(url)
+        check_bracketed_host(parts.netloc)
     except ValueError as exc:
         raise NetworkPolicyError("malformed url") from exc
     scheme = parts.scheme.lower()
@@ -497,8 +524,8 @@ def fetch(
                     raise NetworkError("too many redirects")
                 if len(locations) != 1:
                     raise NetworkPolicyError("ambiguous or missing redirect target")
-                next_url = urljoin(current, locations[0])
                 try:
+                    next_url = urljoin(current, locations[0])
                     next_scheme = urlsplit(next_url).scheme.lower()
                 except ValueError as exc:
                     raise NetworkPolicyError("malformed redirect target") from exc

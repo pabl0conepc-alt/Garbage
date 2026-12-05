@@ -539,6 +539,10 @@ class LimitAndNegativeTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertNotIn("HOOK-RAN", json.dumps(result.as_dict()))
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "Windows has no POSIX symlink swap semantics to reproduce here",
+    )
     def test_symlink_swap_during_read_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
             outside = os.path.join(folder, "outside.json")

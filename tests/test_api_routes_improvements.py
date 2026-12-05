@@ -60,11 +60,15 @@ class ApiRoutesImprovementTests(unittest.TestCase):
             parsed = raw
         return status, parsed, response_headers
 
-    def test_route_catalogue_stays_at_336_routes(self):
+    def test_route_catalogue_stays_at_398_routes(self):
         routes = api.ROUTES
         # 190 rotas anteriores + 107 rotas canônicas W3 (W4_WIRE_07 §3)
-        # + 9 rotas Git (ETAPA 002) + 9 rotas de séries (ETAPA 003) + 9 rotas CTI (ETAPA 004) + 12 rotas Nmap (ETAPA 005).
-        self.assertEqual(len(routes), 336)
+        # + 9 rotas Git (ETAPA 002) + 9 rotas de séries (ETAPA 003) + 9 rotas CTI (ETAPA 004) + 12 rotas Nmap (ETAPA 005)
+        # + 12 rotas endpoint osquery/Fleet (etapa 006) + 12 rotas de auditoria de banco (etapa 007)
+        # + 12 rotas de firmware (etapa 008)
+        # + 1 rota de leitura do registro de saídas de rede (/api/system/egress).
+        # + 13 rotas OSINT Investigation e 12 rotas do cadastro autorizado = 398.
+        self.assertEqual(len(routes), 398)
         signatures = [(method, pattern.pattern) for method, pattern, _, _ in routes]
         self.assertEqual(len(signatures), len(set(signatures)))
         w3 = [route for route in routes if route[1].pattern.startswith("^/api/w3/")]
@@ -81,10 +85,32 @@ class ApiRoutesImprovementTests(unittest.TestCase):
             self.assertTrue(hasattr(api.RequestHandler, handler_name), handler_name)
             self.assertIsInstance(limit, int)
             self.assertGreater(limit, 0)
-            # No route in this wave may expose a people directory.
+            # No route may expose a people directory. The only exception is
+            # the authorized registry under /api/registry/, which holds what
+            # people supplied, never searches anything, and answers only with
+            # a session token (tests/test_person_registry.py checks the 401s).
+            if pattern.pattern.startswith("^/api/registry/"):
+                continue
             self.assertIsNone(
                 re.search(r"pessoa|people|person", pattern.pattern)
             )
+
+    def test_egress_report_is_read_only_and_settings_guarded(self):
+        from garbage_intel import offline_guard
+
+        offline_guard.get_guard().reset()
+        self.addCleanup(offline_guard.get_guard().reset)
+        offline_guard.egress_log("net.fetch", "https://user:pw@api.example/path?q=1", "HTTP GET")
+        with patch.object(api.RequestHandler, "_module") as guard:
+            status, report, _ = self.request("GET", "/api/system/egress")
+        guard.assert_called_once_with("settings")
+        self.assertEqual(status, 200)
+        self.assertFalse(report["offline_mode"])
+        self.assertEqual([entry["host"] for entry in report["entries"]], ["api.example"])
+        self.assertEqual(report["by_label"], {"net.fetch": 1})
+        # Read only: there is no route that writes to the egress log.
+        status, _, _ = self.request("POST", "/api/system/egress", {})
+        self.assertEqual(status, 404)
 
     def test_w3_routes_require_the_settings_guard(self):
         with patch.object(api.RequestHandler, "_module") as guard:
@@ -247,7 +273,10 @@ class ApiRoutesImprovementTests(unittest.TestCase):
             (
                 "POST",
                 "/api/investigations",
-                b"x" * (api.MAX_BODY_BYTES + 1),
+                # Declared, not sent: the server refuses on Content-Length
+                # alone, and sending 1 MiB to a socket it already closed
+                # raised BrokenPipeError at random.
+                (b"", {"Content-Type": "application/json", "Content-Length": str(api.MAX_BODY_BYTES + 1)}),
                 413,
                 "PAYLOAD_TOO_LARGE",
             ),

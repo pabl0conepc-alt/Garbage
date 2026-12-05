@@ -52,7 +52,6 @@ G.NAV = [
     icon: "radar",
     items: [
       { view: "multisearch", label: "Pesquisa multifonte", tab: "Pesquisa", icon: "radar", module: "intel-orchestrator" },
-      { view: "sniper", label: "Sniper — pesquisa em cascata", tab: "Sniper", icon: "radar", module: "sniper" },
       { view: "graph", label: "Grafo de relacionamentos", tab: "Grafo", icon: "graph", module: "relationship-graph" },
       { view: "monitors", label: "Monitoramento", tab: "Monitoramento", icon: "pulse", module: "monitoring" },
       { view: "ai", label: "Investigador IA", tab: "Investigador IA", icon: "radar", module: "intel-orchestrator" },
@@ -67,8 +66,12 @@ G.NAV = [
       { view: "entities", label: "Inteligência de entidades", tab: "Entidades", icon: "entities", module: "entities" },
       { view: "evidence", label: "Gerenciador de evidências", tab: "Evidências", icon: "evidence", module: "evidence" },
       { view: "sources", label: "Gerenciador de fontes", tab: "Fontes", icon: "sources", module: "source-manager" },
+      { view: "registry", label: "Cadastro autorizado", tab: "Cadastro", icon: "entities", module: "person-registry" },
       { view: "files", label: "Análise de arquivos", tab: "Arquivos", icon: "files", module: "file-intelligence" },
       { view: "git", label: "Git e histórico", tab: "Git", icon: "files", module: "file-intelligence" },
+      { view: "endpoint", label: "Inventário de endpoints", tab: "Endpoints", icon: "files", module: "file-intelligence" },
+      { view: "dbAudit", label: "Auditoria de banco", tab: "Banco", icon: "files", module: "file-intelligence" },
+      { view: "firmware", label: "Firmware", tab: "Firmware", icon: "files", module: "file-intelligence" },
     ],
   },
   {
@@ -152,6 +155,10 @@ G.EXTRA_VIEWS = [
   { view: "deletionAudit", label: "Auditoria de exclusão", tab: "Exclusão", icon: "trash", module: "settings", group: "Configurações", home: "ops" },
   { view: "parserCache", label: "Cache de parser", tab: "Cache", icon: "list", module: "settings", group: "Configurações", home: "ops" },
   { view: "compare", label: "Comparar consultas", icon: "radar", module: "intel-orchestrator", group: "Pesquisa", home: "multisearch" },
+  // Sniper and OSINT run from the Pesquisa screen (depth > 0); their own
+  // screens stay reachable for results and history.
+  { view: "osint", label: "Investigação em cascata", tab: "Cascata", icon: "radar", module: "osint-investigation", group: "Pesquisa", home: "multisearch" },
+  { view: "sniper", label: "Sniper — pesquisa em cascata", tab: "Sniper", icon: "radar", module: "sniper", group: "Pesquisa", home: "multisearch" },
   { view: "w3Part", label: "Partições", icon: "list", group: "Análises W3", home: "w3Acq" },
   { view: "w3Win", label: "Artefatos Windows", icon: "files", group: "Análises W3", home: "w3Acq" },
   { view: "w3Unix", label: "Artefatos Unix", icon: "files", group: "Análises W3", home: "w3Acq" },

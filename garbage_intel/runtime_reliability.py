@@ -1098,19 +1098,27 @@ class FdSample:
 
 
 def _count_descriptors() -> FdSample:
-    """Count open descriptors with /proc when available, else with ``gc``."""
+    """Count open descriptors with /proc (Linux) or /dev/fd (macOS, BSD),
+    else with ``gc``."""
 
-    proc = Path("/proc/self/fd")
-    if proc.is_dir():
-        try:
-            return FdSample(len(os.listdir(proc)), "proc")
-        except OSError:
-            pass
+    for directory, method in ((Path("/proc/self/fd"), "proc"), (Path("/dev/fd"), "dev-fd")):
+        if directory.is_dir():
+            try:
+                return FdSample(len(os.listdir(directory)), method)
+            except OSError:
+                pass
     gc.collect()
-    count = sum(
-        1 for item in gc.get_objects() if isinstance(item, io.IOBase) and not item.closed
-    )
-    return FdSample(count, "gc")
+    # One open file is several IOBase objects (FileIO under a buffer under a
+    # text wrapper): count distinct descriptors, not wrapper objects.
+    descriptors: set[int] = set()
+    unnumbered = 0
+    for item in gc.get_objects():
+        if isinstance(item, io.IOBase) and not item.closed:
+            try:
+                descriptors.add(item.fileno())
+            except (OSError, ValueError, io.UnsupportedOperation):
+                unnumbered += 1
+    return FdSample(len(descriptors) + unnumbered, "gc")
 
 
 class FdLeakDetector:

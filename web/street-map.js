@@ -26,15 +26,18 @@
     return `https://tile.openstreetmap.org/${zoom}/${x}/${y}.png`;
   }
 
-  function streetMap({ lat, lon, zoom = 15, label = "" }) {
+  /* radiusKm (optional) draws the uncertainty circle around the point. */
+  function streetMap({ lat, lon, zoom = 15, label = "", radiusKm = 0 }) {
     const state = { zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(zoom))), center: null };
     state.center = project(lat, lon, state.zoom);
     const tiles = el("div", { class: "smap-tiles" });
     const marker = el("div", { class: "smap-marker", "aria-hidden": "true" });
+    const area = radiusKm > 0 ? el("div", { class: "smap-area", "aria-hidden": "true" }) : null;
     const viewport = el(
       "div",
       { class: "smap-viewport", tabindex: "0", role: "application", "aria-label": `Mapa de ruas em ${label || `${lat}, ${lon}`}. Arraste para mover; mais e menos para aproximar.` },
       tiles,
+      area,
       marker,
     );
     const zoomIn = el("button", { class: "smap-zoom", type: "button", "aria-label": "Aproximar" }, "+");
@@ -87,6 +90,14 @@
       }
       const point = project(lat, lon, state.zoom);
       marker.style.transform = `translate(${point.x - left}px, ${point.y - top}px)`;
+      if (area) {
+        // Web Mercator: metres per pixel at this latitude and zoom.
+        const metresPerPixel = (156543.03392 * Math.cos((lat * Math.PI) / 180)) / 2 ** state.zoom;
+        const size = Math.min(8000, (2 * radiusKm * 1000) / metresPerPixel);
+        area.style.width = `${size}px`;
+        area.style.height = `${size}px`;
+        area.style.transform = `translate(${point.x - left - size / 2}px, ${point.y - top - size / 2}px)`;
+      }
       zoomIn.disabled = state.zoom >= MAX_ZOOM;
       zoomOut.disabled = state.zoom <= MIN_ZOOM;
     }

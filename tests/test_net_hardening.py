@@ -280,6 +280,14 @@ class RedirectTests(NetTestCase):
         report = get_guard().egress_report()
         self.assertEqual([entry["host"] for entry in report["entries"]], ["api.example", "cdn.example"])
 
+    def test_malformed_redirect_target_is_a_policy_error(self):
+        # urllib raises a bare ValueError for these; callers must see the net error types.
+        log: list[dict] = []
+        for location in ("https://[#::15]/", "https://[fe820::1%25x@]//"):
+            with self.subTest(location=location):
+                with self.assertRaises(NetworkPolicyError):
+                    self._fetch_with_redirect(location, log)
+
     def test_ambiguous_or_overlong_location_is_refused(self):
         log: list[dict] = []
         with self.assertRaises(NetworkPolicyError):

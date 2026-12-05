@@ -175,8 +175,18 @@ class OpenConnectorTests(unittest.TestCase):
             {"objetoContrato": "Consultoria", "numeroControlePNCP": "x", "tipoPessoa": "PF", "nomeRazaoSocialFornecedor": "Fulano de Tal", "niFornecedor": "52998224725"},
         ]}})
         self.assertEqual(findings[0].data["supplier"], "Limpa Tudo Ltda")
-        self.assertEqual((findings[1].data["supplier"], findings[1].data["supplier_cnpj"]), ("pessoa física (omitido)", ""))
+        self.assertEqual((findings[1].data["supplier"], findings[1].data["supplier_cnpj"]), ("pessoa física ou não identificada (omitido)", ""))
         self.assertEqual(calls[0][1]["timeout"], 55.0)
+
+    def test_pncp_fails_closed_when_supplier_kind_is_unclear(self):
+        _, findings, _, _ = run("pncp-orgao", "cnpj", "00394460000141", {"pncp.gov.br": {"data": [
+            {"objetoContrato": "A", "numeroControlePNCP": "a", "nomeRazaoSocialFornecedor": "Fulano", "niFornecedor": "52998224725"},
+            {"objetoContrato": "B", "numeroControlePNCP": "b", "tipoPessoa": "PE", "nomeRazaoSocialFornecedor": "John Doe", "niFornecedor": "X1"},
+            {"objetoContrato": "C", "numeroControlePNCP": "c", "nomeRazaoSocialFornecedor": "Limpa Tudo Ltda", "niFornecedor": "11.222.333/0001-81"},
+        ]}})
+        self.assertEqual([item.data["supplier_cnpj"] for item in findings], ["", "", "11.222.333/0001-81"])
+        self.assertNotIn("Fulano", json.dumps([item.data for item in findings]))
+        self.assertNotIn("John Doe", json.dumps([item.data for item in findings]))
 
     def test_pncp_empty_explains(self):
         _, findings, _, _ = run("pncp-orgao", "cnpj", "33000167000101", {"pncp.gov.br": {"data": []}})
@@ -273,6 +283,12 @@ class KeyedConnectorTests(unittest.TestCase):
         with patch.object(shared, "FETCH", leaky):
             _, _, error, _ = _run_one(BY_ID["hunter"], ConnectorContext("", "domain", "example.com", None, self.KEY))
         self.assertNotIn(self.KEY, error)
+        # A key with reserved characters travels URL-encoded in the query string.
+        key = "ab+c/d=e f"
+        with patch.object(shared, "FETCH", leaky):
+            _, _, error, _ = _run_one(BY_ID["hunter"], ConnectorContext("", "domain", "example.com", None, key))
+        self.assertNotIn("ab%2Bc%2Fd%3De", error)
+        self.assertNotIn("ab+c", error)
 
 
 class EnvironmentKeyTests(unittest.TestCase):

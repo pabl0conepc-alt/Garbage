@@ -1,7 +1,7 @@
 # Offline Git repository analysis — domain closure (ETAPA 002 / P11)
 
 This document closes the 24 Git capabilities in
-`docs/implementation/FEATURE_STATUS.json`: the 12 verbs of **Git e histórico**
+[docs/implementation/FEATURE_STATUS.json](implementation/FEATURE_STATUS.json): the 12 verbs of **Git e histórico**
 (over commits, branches, tags and diffs) and the same 12 verbs of
 **Integridade Git** (over objects, refs and packs). Each row below names a real
 function and a real test that can be checked in this repository.
@@ -120,5 +120,5 @@ no test starts a Git process or opens a network connection.
 `existing`, with one cited function and one cited test per row, and keeps the
 total at 732 capabilities (59,292 proposals). Its counts are
 `existing` 198, `partial` 356, `planned` 135, `rejected` 0 and
-`needs_research` 43. `docs/implementation/MASTER_ROADMAP.md` records the same
+`needs_research` 43. `docs/implementation/MASTER_ROADMAP.md` (backlog tracking; kept on branch `feat/backlog-orchestration`, not in `main`) records the same
 closure and removes the two Git families from the open-capability queue.

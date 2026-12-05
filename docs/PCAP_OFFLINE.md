@@ -54,6 +54,12 @@ LinkTypes suportados: `0` NULL, `1` Ethernet (com VLANs), `101` RAW, `108`
 LOOP, `113` LINUX_SLL e `276` LINUX_SLL2. Quadros que não são IP e fragmentos
 IP não iniciais são descartados — não há réplica de fragmentos.
 
+`iter_frames(data)` devolve `(timestamp_em_segundos, linktype, quadro)` para
+**todo** quadro capturado, IP ou não, e `ip_packet(quadro, linktype)` extrai o
+datagrama IP de um quadro com as mesmas regras de `iter_packets`. A triagem de
+arquivos usa os dois para que o primeiro e o último timestamp cubram também
+quadros ARP e outros não-IP.
+
 ### `tcp_flow_summary(packets) -> dict`
 
 Agrupa pacotes TCP pela tupla bidirecional canônica (`endereço:porta <->
@@ -91,6 +97,44 @@ ignorados.
 Esses limites impedem loops e alocações sem cota superior. O módulo não
 persiste nada, não registra horário local e não faz inferência sobre
 identidades: apenas contagens derivadas dos bytes fornecidos.
+
+## File Intelligence
+
+O envio de um `.pcap`, `.pcapng` ou `.cap` em File Intelligence valida a
+captura com `validate_pcap` e acrescenta `structure.capture`: formato,
+LinkType, contagem de pacotes, IPv4/IPv6, TCP/UDP/ICMP, primeiro/último
+timestamp e até 192 nomes de perguntas DNS, TLS SNI e HTTP Host. O parser C
+opcional (`native/c/pcap.c`) devolve a mesma forma; sem ele, o caminho Python
+usa `iter_packets`. Nenhum pacote é reproduzido ou transmitido.
+
+### Conversas (`flows`)
+
+`structure.capture.flows` traz até 256 conversas **direcionais**, na ordem da
+mais pesada para a mais leve: `source`, `destination`, `source_port`,
+`destination_port`, `protocol` (`tcp`, `udp`, `icmp`, `icmpv6` ou `ip-<n>`),
+`packets` e `bytes` (soma do tamanho dos datagramas IP, sem cabeçalho de
+enlace). A primeira aparição define a ordem de coleta e o limite: quando uma
+nova conversa não cabe, `flows_truncated` fica verdadeiro em vez de expulsar
+uma entrada já contabilizada, de modo que C e Python descrevem o mesmo
+conjunto. `flows_engine` indica qual caminho respondeu (`c-native` ou
+`python-fallback`).
+
+O agregador nativo é `gi_pcap_conversations` em `native/c/pcap.c`; ele reusa o
+mesmo leitor bounded de PCAP/PCAPNG e não abre sockets. A referência Python
+está em `garbage_intel/modules/pcap_triage.py` (`_Flows`), e ambos partem da
+mesma entrada: C quando a biblioteca está construída, Python caso contrário.
+
+Os dois motores seguem as mesmas regras, e `tests/test_pcap_parity.py` compara
+o relatório inteiro de ambos:
+
+- enquadramento igual ao de `iter_packets`: fragmentos não iniciais e
+  datagramas cortados pelo `snaplen` são ignorados, e o tamanho de um
+  datagrama é o declarado no cabeçalho IP (sem preenchimento Ethernet);
+- `link_type` é o da primeira interface da captura; o primeiro e o último
+  timestamp consideram todos os quadros;
+- `names` (DNS, TLS SNI, HTTP Host): um nome de 192 bytes ou mais é descartado,
+  o texto para no primeiro byte fora do ASCII imprimível e vira minúsculo, e a
+  lista sai ordenada por `kind`, `value` e `qtype`.
 
 ## Testes
 

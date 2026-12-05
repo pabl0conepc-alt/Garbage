@@ -12575,3 +12575,47 @@ body { background: transparent; }
   scroll-behavior: auto !important;
   transition-duration: 0.01ms !important;
 }
+
+/* OSINT Investigation and authorized registry */
+.osint { display: grid; gap: 16px; min-width: 0; }
+.osint-form { display: grid; gap: 12px; }
+.osint-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: end; }
+.osint-inline { grid-template-columns: auto 1fr; align-items: center; }
+.osint-detected { display: grid; gap: 6px; min-height: 1.5em; }
+.osint-detected .button { margin-left: 4px; }
+.osint-warning { margin: 0; padding: 6px 10px; border-left: 3px solid var(--warning, #b7791f); background: var(--surface-2, #f4f4f5); font-size: 13px; }
+.osint-normal { word-break: break-all; }
+.osint-modules { display: grid; gap: 6px; }
+.osint-module summary { cursor: pointer; font-weight: 600; }
+.osint-source-list { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.osint-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.osint-table td { vertical-align: top; }
+.osint-value { word-break: break-word; max-width: 46ch; }
+.osint-flagged { background: color-mix(in srgb, var(--warning, #b7791f) 10%, transparent); }
+.osint-status { white-space: nowrap; }
+.osint-counts { display: flex; flex-wrap: wrap; gap: 6px; }
+.osint-actions, .osint-decide { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.osint-progress { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.osint-progress progress { width: min(320px, 100%); }
+.osint-graph-wrap { display: grid; gap: 8px; }
+.osint-graph-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.osint-graph { width: 100%; height: auto; max-height: 70vh; border: 1px solid var(--border, #ddd); border-radius: 12px; background: var(--surface, #fff); touch-action: none; }
+.osint-edge { stroke: var(--text-muted, #666); stroke-width: 1.2; cursor: pointer; }
+.osint-edge-inf { stroke-dasharray: 5 4; }
+.osint-edge:focus-visible { stroke: var(--state-focus, #111); stroke-width: 3; outline: none; }
+.osint-node { cursor: pointer; }
+.osint-node circle { fill: var(--text, #111); stroke: var(--surface, #fff); stroke-width: 2; }
+.osint-node.is-root circle { fill: var(--accent, #2563eb); }
+.osint-node text { font-size: 11px; fill: var(--text, #111); paint-order: stroke; stroke: var(--surface, #fff); stroke-width: 3px; }
+.osint-node:focus-visible circle { stroke: var(--state-focus, #111); stroke-width: 4; outline: none; }
+.osint-graph-detail { padding: 8px 12px; border-radius: 10px; background: var(--surface-2, #f4f4f5); }
+.osint-map-point { display: grid; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--border, #ddd); }
+.osint-pre { max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+.osint-events { display: grid; gap: 6px; padding-left: 18px; }
+.osint-limits summary { cursor: pointer; }
+.smap-area { position: absolute; top: 0; left: 0; border-radius: 50%; border: 2px dashed rgba(17, 17, 17, 0.55); background: rgba(17, 17, 17, 0.08); pointer-events: none; }
+[data-theme="contrast"] .smap-area { border-color: #fff; background: rgba(255, 255, 255, 0.12); }
+@media (max-width: 720px) {
+  .osint-inline { grid-template-columns: 1fr; }
+  .osint-value { max-width: none; }
+}

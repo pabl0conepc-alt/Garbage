@@ -326,7 +326,7 @@ class IncrementalReaderTests(unittest.TestCase):
         with self.state_path.open(encoding="utf-8") as handle:
             saved = json.load(handle)
         self.assertEqual(saved["version"], 1)
-        self.assertEqual(saved["files"][str(self.path.resolve())]["uuid"], snapshot["uuid"])
+        self.assertEqual(saved["files"][os.path.abspath(str(self.path))]["uuid"], snapshot["uuid"])
 
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write('{"id": 3}\n')

@@ -1347,6 +1347,7 @@ def index_from_templates() -> HuntIndex:
     return index
 
 
+
 __all__ = [
     "VERSION", "WEEKDAYS", "HOURS", "DEFAULT_HIDDEN_FIELDS", "WorkbenchError",
     "WorkbenchEvent", "HeatCell", "Heatmap", "build_heatmap",

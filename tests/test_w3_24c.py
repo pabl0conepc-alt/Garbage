@@ -370,7 +370,11 @@ class GapClosureTests(unittest.TestCase):
         self.assertEqual(by_string, by_path)
         routes_by_path = ra.extract_routes(self.API_SOURCE)
         routes_by_string = ra.extract_routes(str(self.API_SOURCE))
-        self.assertEqual(len(routes_by_path), 336)
+        # Every route the server registers is found (no fixed number: the
+        # surface grows; W13 took it from 190 to 297).
+        from garbage_intel import api
+
+        self.assertEqual(len(routes_by_path), len(api.ROUTES))
         self.assertEqual(routes_by_string, routes_by_path)
 
     def test_string_paths_do_not_hide_api_signature_changes(self):

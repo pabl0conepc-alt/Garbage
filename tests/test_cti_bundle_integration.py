@@ -28,6 +28,7 @@ import copy
 import json
 import re
 import socket
+import os
 import tempfile
 import unittest
 import urllib.request
@@ -44,6 +45,10 @@ from garbage_intel import (
 )
 from garbage_intel.cti_bundle_model import CtiLimitError, ValidationError
 from garbage_intel.errors import ModuleDisabledError
+
+# macOS: the temp dir is /var/..., a symlink to /private/var/...; the
+# modules return resolved paths, so create temp dirs under the resolved base.
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
 
 
 _MODULES = (

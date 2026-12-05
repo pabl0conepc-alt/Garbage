@@ -19,7 +19,7 @@ from .errors import ModuleDisabledError
 # Diagnostic value reported by /api/system. Migration application is driven by
 # MIGRATIONS and the schema_migrations table, never by this constant; keep it in
 # sync with len(MIGRATIONS) (guarded by tests/test_db_version.py).
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 COLLECTION_BASES = ("public", "authorized", "user-provided")
 INVESTIGATION_STATUSES = ("open", "closed", "cancelled")
@@ -321,6 +321,22 @@ DEFAULT_MODULES: tuple[tuple[str, str, str, str, str, str], ...] = (
         "Sniper",
         "Cascade OSINT search: one indicator and a stated purpose, related indicators discovered and queried within scope and budget, with provenance, confidence, graph and reports.",
         "Intelligence",
+        "1.0.0",
+        "enabled",
+    ),
+    (
+        "osint-investigation",
+        "OSINT Investigation",
+        "Structured passive investigation of a domain, URL, IP, block, ASN, e-mail, phone, CNPJ, organisation, username or name, with one result format, source states, relationship review, run comparison, notes, tags, exports and complete deletion.",
+        "Intelligence",
+        "1.0.0",
+        "enabled",
+    ),
+    (
+        "person-registry",
+        "Authorized people registry",
+        "Data supplied by the person or by someone authorized to process it, with source, purpose and authorization; passphrase-protected, never searched or correlated.",
+        "Governance",
         "1.0.0",
         "enabled",
     ),
@@ -1529,6 +1545,116 @@ def _migrate_sniper(connection: sqlite3.Connection) -> None:
     _ensure_column(connection, "intel_source_status", "total_latency_ms", "INTEGER NOT NULL DEFAULT 0")
 
 
+def _migrate_osint(connection: sqlite3.Connection) -> None:
+    """Version 21: OSINT Investigation (runs over Sniper, notes, tags, relation
+    reviews) and the authorized people registry, kept apart from both."""
+    connection.executescript(
+        """CREATE TABLE IF NOT EXISTS osint_investigations (
+               id TEXT PRIMARY KEY,
+               title TEXT NOT NULL,
+               target_type TEXT NOT NULL,
+               target_value TEXT NOT NULL,
+               scope TEXT NOT NULL,
+               purpose TEXT NOT NULL,
+               legal_basis TEXT NOT NULL DEFAULT '',
+               requested_by TEXT NOT NULL,
+               investigation_id TEXT REFERENCES investigations(id) ON DELETE SET NULL,
+               options_json TEXT NOT NULL DEFAULT '{}',
+               tags_json TEXT NOT NULL DEFAULT '[]',
+               created_at TEXT NOT NULL,
+               updated_at TEXT NOT NULL
+           );
+           CREATE INDEX IF NOT EXISTS osint_investigations_updated ON osint_investigations(updated_at DESC);
+           CREATE TABLE IF NOT EXISTS osint_runs (
+               id TEXT PRIMARY KEY,
+               osint_id TEXT NOT NULL REFERENCES osint_investigations(id) ON DELETE CASCADE,
+               run_number INTEGER NOT NULL,
+               sniper_search_id TEXT NOT NULL DEFAULT '',
+               intel_runs_json TEXT NOT NULL DEFAULT '[]',
+               local_json TEXT NOT NULL DEFAULT '[]',
+               snapshot_json TEXT NOT NULL DEFAULT '',
+               status TEXT NOT NULL,
+               started_at TEXT NOT NULL,
+               finished_at TEXT NOT NULL DEFAULT '',
+               UNIQUE (osint_id, run_number)
+           );
+           CREATE TABLE IF NOT EXISTS osint_files (
+               id TEXT PRIMARY KEY,
+               osint_id TEXT NOT NULL REFERENCES osint_investigations(id) ON DELETE CASCADE,
+               filename TEXT NOT NULL,
+               size INTEGER NOT NULL,
+               md5 TEXT NOT NULL,
+               sha1 TEXT NOT NULL,
+               sha256 TEXT NOT NULL,
+               format TEXT NOT NULL DEFAULT '',
+               metadata_json TEXT NOT NULL DEFAULT '{}',
+               created_at TEXT NOT NULL
+           );
+           CREATE TABLE IF NOT EXISTS osint_notes (
+               id TEXT PRIMARY KEY,
+               osint_id TEXT NOT NULL REFERENCES osint_investigations(id) ON DELETE CASCADE,
+               body TEXT NOT NULL,
+               author TEXT NOT NULL,
+               created_at TEXT NOT NULL
+           );
+           CREATE TABLE IF NOT EXISTS osint_relation_reviews (
+               osint_id TEXT NOT NULL REFERENCES osint_investigations(id) ON DELETE CASCADE,
+               relation_key TEXT NOT NULL,
+               decision TEXT NOT NULL,
+               note TEXT NOT NULL DEFAULT '',
+               actor TEXT NOT NULL,
+               decided_at TEXT NOT NULL,
+               PRIMARY KEY (osint_id, relation_key)
+           );
+           CREATE TABLE IF NOT EXISTS osint_relation_history (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               osint_id TEXT NOT NULL REFERENCES osint_investigations(id) ON DELETE CASCADE,
+               relation_key TEXT NOT NULL,
+               from_decision TEXT NOT NULL,
+               to_decision TEXT NOT NULL,
+               note TEXT NOT NULL DEFAULT '',
+               actor TEXT NOT NULL,
+               at TEXT NOT NULL
+           );
+           CREATE TABLE IF NOT EXISTS registry_auth (
+               id INTEGER PRIMARY KEY CHECK (id = 1),
+               secret_hash TEXT NOT NULL,
+               failed_attempts INTEGER NOT NULL DEFAULT 0,
+               locked_until TEXT NOT NULL DEFAULT '',
+               created_at TEXT NOT NULL,
+               updated_at TEXT NOT NULL
+           );
+           CREATE TABLE IF NOT EXISTS registry_people (
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL DEFAULT '',
+               email TEXT NOT NULL DEFAULT '',
+               phone TEXT NOT NULL DEFAULT '',
+               organization TEXT NOT NULL DEFAULT '',
+               notes TEXT NOT NULL DEFAULT '',
+               field_status_json TEXT NOT NULL DEFAULT '{}',
+               source TEXT NOT NULL,
+               obtained_at TEXT NOT NULL,
+               purpose TEXT NOT NULL,
+               authorization_ref TEXT NOT NULL DEFAULT '',
+               authorized INTEGER NOT NULL CHECK (authorized = 1),
+               retention_until TEXT NOT NULL DEFAULT '',
+               revoked_at TEXT NOT NULL DEFAULT '',
+               revocation_note TEXT NOT NULL DEFAULT '',
+               created_at TEXT NOT NULL,
+               updated_at TEXT NOT NULL
+           );
+           CREATE TABLE IF NOT EXISTS registry_history (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               person_id TEXT NOT NULL,
+               action TEXT NOT NULL,
+               changes_json TEXT NOT NULL DEFAULT '{}',
+               actor TEXT NOT NULL,
+               at TEXT NOT NULL
+           );
+           CREATE INDEX IF NOT EXISTS registry_history_person ON registry_history(person_id, id);"""
+    )
+
+
 MIGRATIONS = (
     (1, "Baseline evidence ledger schema", _migrate_ledger),
     (2, "Investigation workspace tables and columns", _migrate_workspace),
@@ -1550,10 +1676,57 @@ MIGRATIONS = (
     (18, "Analyst map points", _migrate_geo_points),
     (19, "AI investigator sessions", _migrate_ai_sessions),
     (20, "Sniper cascade searches", _migrate_sniper),
+    (21, "OSINT Investigation and authorized people registry", _migrate_osint),
 )
 
 
+def pending_migrations(database: str | Path) -> list[str]:
+    """Descriptions of migrations an existing database has not applied yet
+    ([] for a new or empty file)."""
+    path = Path(database)
+    if str(database) == ":memory:" or not path.is_file() or path.stat().st_size == 0:
+        return []
+    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        has_table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if has_table is None:
+            tables = connection.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()[0]
+            return [description for _, description, _ in MIGRATIONS] if tables else []
+        applied = {row[0] for row in connection.execute("SELECT description FROM schema_migrations")}
+    finally:
+        connection.close()
+    return [description for _, description, _ in MIGRATIONS if description not in applied]
+
+
+def backup_before_migration(database: str | Path) -> Path | None:
+    """Create-only SQLite backup of an existing database that has pending
+    migrations, next to it, before any of them is applied. None when there
+    is nothing to migrate."""
+    if not pending_migrations(database):
+        return None
+    path = Path(database)
+    stamp = utc_now().replace(":", "").replace("-", "").replace(".", "")[:15]
+    target = path.with_name(f"{path.name}.pre-migration-{stamp}.sqlite3")
+    counter = 1
+    while target.exists():
+        counter += 1
+        target = path.with_name(f"{path.name}.pre-migration-{stamp}-{counter}.sqlite3")
+    source = sqlite3.connect(path)
+    destination = sqlite3.connect(target)
+    try:
+        source.backup(destination)
+    finally:
+        destination.close()
+        source.close()
+    return target
+
+
 def initialize(database: str | Path) -> None:
+    # An existing workspace is copied before its schema changes, so a failed
+    # or unwanted migration never loses data.
+    backup_before_migration(database)
     with _connection(database) as connection:
         connection.executescript(BASE_SCHEMA)
         # Two development lines once numbered different migrations 10-12, so a

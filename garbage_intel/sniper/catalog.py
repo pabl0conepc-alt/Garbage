@@ -41,7 +41,8 @@ CONNECTOR_CATEGORY: dict[str, str] = {
     "dns-doh": "email-domain", "email-posture": "email-domain", "rdap": "email-domain",
     "crtsh": "email-domain", "certspotter": "email-domain", "hibp": "email-domain",
     "hunter": "email-domain", "emailrep": "email-domain", "security-txt": "email-domain",
-    "dns-common-names": "email-domain",
+    "dns-common-names": "email-domain", "dns-hygiene": "email-domain",
+    "gravatar": "email-domain", "hibp-breaches": "email-domain",
     # phone (offline only)
     "br-documents": "phone",
     # infrastructure
@@ -51,10 +52,10 @@ CONNECTOR_CATEGORY: dict[str, str] = {
     "otx-hosts": "infrastructure", "mnemonic-pdns": "infrastructure",
     "reverse-ip": "infrastructure", "securitytrails": "infrastructure", "netlas": "infrastructure",
     "typosquat": "infrastructure", "shodan": "infrastructure", "shodan-internetdb": "infrastructure",
-    "github": "infrastructure", "theharvester": "infrastructure",
+    "github": "infrastructure", "theharvester": "infrastructure", "org-pages": "infrastructure",
     # IP and routing
     "cymru-asn": "ip-asn", "ripestat": "ip-asn", "peeringdb": "ip-asn", "ipinfo": "ip-asn",
-    "ip-lists": "ip-asn", "dnsbl": "ip-asn",
+    "ip-lists": "ip-asn", "dnsbl": "ip-asn", "rpki": "ip-asn", "reverse-dns": "ip-asn", "ip-geo": "ip-asn",
     # threat intelligence
     "virustotal": "cti", "abuseipdb": "cti", "greynoise": "cti", "otx": "cti", "urlhaus": "cti",
     "threatfox": "cti", "malwarebazaar": "cti", "misp": "cti", "opencti": "cti",
@@ -115,7 +116,7 @@ PRIMARY_SOURCES = frozenset({
     "minhareceita-cnpj", "registrobr-cnpj", "contratos-cgu", "sancoes-cgu", "pncp-orgao",
     "gleif", "sec-edgar", "companieshouse", "nvd", "cisa-kev-local", "circl-vulnerability",
     "osv", "first-epss", "mempool-space", "blockscout-eth", "etherscan", "blockchair",
-    "local-structure", "wayback", "security-txt",
+    "local-structure", "wayback", "security-txt", "dns-hygiene", "rpki", "org-pages", "reverse-dns",
 })
 
 # Sources whose answers are leads: name matches, heuristics, search engines,
@@ -132,7 +133,7 @@ OFFLINE_SOURCES = frozenset({
     "local-structure", "local-workspace", "cisa-kev-local", "br-documents",
     "username-variations", "discord-snowflake",
 })
-SCRAPING_SOURCES = frozenset({"username-sites", "web-surface", "web-fingerprint", "telegram", "security-txt"})
+SCRAPING_SOURCES = frozenset({"username-sites", "web-surface", "web-fingerprint", "telegram", "security-txt", "org-pages"})
 
 # --- Gates and validation status -------------------------------------------
 # The Sniper sources below read a key from the environment or need a local

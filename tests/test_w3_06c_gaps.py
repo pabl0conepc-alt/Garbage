@@ -168,8 +168,9 @@ class GapRegressionTests(unittest.TestCase):
         report = laa.relevant_apps_report(fake_home)
         payload = json.dumps(report, ensure_ascii=False)
         self.assertNotIn("analyst", payload)
-        self.assertIn("/home/~", report["root"])
-        self.assertIn("/home/~", report["apps"][0]["path"])
+        # The mask keeps the host separator; compare with "/" on every OS.
+        self.assertIn("/home/~", report["root"].replace("\\", "/"))
+        self.assertIn("/home/~", report["apps"][0]["path"].replace("\\", "/"))
         self.assertNotIn("analyst", report["read"]["query"])
 
     def test_g0299_aggregate_masks_path_metadata(self):

@@ -20,10 +20,27 @@ from garbage_intel.modules import fuzzy_hash, hardening, typosquat
 from garbage_intel.modules.file_intel import _entropy
 from garbage_intel.modules.lookalikes import find_domain_lookalikes
 
+# Every module-level engine handle and capability flag the loader sets; a
+# missing name leaks a test's fake load into the rest of the suite.
 _GLOBALS = (
     "_C", "_CPP", "_RUST", "_CPP_ANALYTICS", "_C_FUZZY",
-    "_RUST_SIGNATURES", "_RUST_TYPOSQUAT",
+    "_RUST_SIGNATURES", "_RUST_TYPOSQUAT", "_C_PCAP", "_C_PCAP_FLOWS",
 )
+
+
+class GlobalsListTests(unittest.TestCase):
+    def test_saved_globals_cover_every_loader_global(self):
+        import ast
+        import inspect
+
+        tree = ast.parse(inspect.getsource(native))
+        assigned = {
+            name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Global)
+            for name in node.names
+        }
+        self.assertEqual(set(_GLOBALS), assigned & set(dir(native)) - {"_DIAGNOSTICS"})
 
 
 class FakeSymbol:
@@ -285,6 +302,11 @@ class LoaderFallbackTests(unittest.TestCase):
             machine = patch.object(native.platform, "machine", return_value="aarch64")
             machine.start()
             self.addCleanup(machine.stop)
+            # An ELF build on a Mac is the wrong platform before it is the
+            # wrong architecture: pin the host to Linux for this case.
+            system = patch.object(native.sys, "platform", "linux")
+            system.start()
+            self.addCleanup(system.stop)
             native.reload_native()
 
         record = {item["engine"]: item for item in native.native_diagnostics()}["c_file_intelligence"]
@@ -302,6 +324,11 @@ class LoaderFallbackTests(unittest.TestCase):
             )
             blocker.start()
             self.addCleanup(blocker.stop)
+            # The candidate is named for Linux so the platform check, not the
+            # file name, is what the loader rejects on every host.
+            system = patch.object(native.sys, "platform", "linux")
+            system.start()
+            self.addCleanup(system.stop)
             native.reload_native()
 
         record = {item["engine"]: item for item in native.native_diagnostics()}["c_file_intelligence"]

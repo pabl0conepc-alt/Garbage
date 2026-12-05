@@ -236,8 +236,10 @@ class CtiBundleApiTests(unittest.TestCase):
                         any(r[0] == other and r[1].pattern == pattern.pattern
                             for r in api.ROUTES)
                     )
-        # 190 pre-existing + 107 W3 + 9 Git + 9 series + these 9 = 324.
-        self.assertEqual(len(api.ROUTES), 324)
+        # The CTI surface is exactly these 9 routes; the global total grows
+        # with other domains, so it is not pinned here.
+        cti = [route for route in api.ROUTES if route[1].pattern.startswith("^/api/cti-bundle/")]
+        self.assertEqual(len(cti), 9)
 
     def test_static_asset_and_schema_version_are_registered(self):
         self.assertIn("views-cti-bundle.js", api._STATIC_FILES)
@@ -245,8 +247,9 @@ class CtiBundleApiTests(unittest.TestCase):
             api._STATIC_FILES["views-cti-bundle.js"],
             "text/javascript; charset=utf-8",
         )
-        self.assertEqual(db.SCHEMA_VERSION, 20)
-        self.assertEqual(len(db.MIGRATIONS), 20)
+        # 21 since the OSINT Investigation migration; this surface added none.
+        self.assertEqual(db.SCHEMA_VERSION, 21)
+        self.assertEqual(len(db.MIGRATIONS), 21)
 
     def test_all_routes_reject_unknown_fields(self):
         for path, payload in self.payloads().items():
@@ -304,12 +307,24 @@ class CtiBundleApiTests(unittest.TestCase):
                 self.assertEqual(status, 200, result)
         self.assertEqual(api.list_activities(self.database)["total"], before)
 
+    def _declared_oversize(self, path: str):
+        # Declare the size instead of sending 1 MiB: the server refuses on
+        # Content-Length alone and may close the socket before reading, so a
+        # real oversized body raised BrokenPipeError/ConnectionResetError at
+        # random on CI.
+        connection = http.client.HTTPConnection("127.0.0.1", self.port)
+        connection.putrequest("POST", path)
+        connection.putheader("Origin", f"http://127.0.0.1:{self.port}")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(api.MAX_BODY_BYTES + 16))
+        connection.endheaders()
+        response = connection.getresponse()
+        status, raw = response.status, response.read()
+        connection.close()
+        return status, json.loads(raw)
+
     def test_body_cap_is_the_existing_one(self):
-        payload = {
-            "bundle": sample_bundle(),
-            "padding": "x" * (api.MAX_BODY_BYTES + 16),
-        }
-        status, result = self.post("/api/cti-bundle/inventory", payload)
+        status, result = self._declared_oversize("/api/cti-bundle/inventory")
         self.assertEqual(status, 413)
         self.assertEqual(result["code"], "PAYLOAD_TOO_LARGE")
 
