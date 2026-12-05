@@ -60,7 +60,13 @@ What is here:
 * :func:`query_audit_trail` - in-memory period/operation queries;
 * :func:`demo_exports` / :func:`run_demo` - synthetic, credential-free demo;
 * :func:`describe_required_apis` - documentation of APIs a live integration
-  would need.  No such integration is implemented here."""
+  would need.  No such integration is implemented here.
+
+w50-d additions (offline, bounded, deterministic):
+
+* :func:`track_gcp_iam_resources` - change feed between successive GCP IAM
+  binding/resource exports, returning a bounded state snapshot for the next
+  run; nothing is scheduled and no GCP API is contacted."""
 
 from __future__ import annotations
 
@@ -5437,4 +5443,219 @@ def describe_required_apis() -> dict[str, Any]:
             "Evidence and findings must remain attributable to an export; live results "
             "would need a documented provenance field before being trusted.",
         ],
+    }
+
+
+
+# ---------------------------------------------------------------------------
+# w50-d - GCP IAM/resource tracking across successive exports
+# ---------------------------------------------------------------------------
+
+MAX_TRACK_ITEMS = 10_000
+"""Maximum bindings/resources kept in a tracking state snapshot."""
+
+MAX_TRACK_CHANGES = 2_000
+"""Hard cap on changes returned in one tracking run."""
+
+MAX_TRACK_STRING = 2_048
+"""Maximum length of a tracked role, member, condition or identifier."""
+
+
+def _track_text(value: Any, label: str) -> str:
+    text = _text__w3_09b(value)
+    if text is None or not text:
+        raise ValidationError(f"{label} must be non-empty text")
+    if len(text) > MAX_TRACK_STRING:
+        raise ValidationError(f"{label} exceeds {MAX_TRACK_STRING} characters")
+    return text
+
+
+def _track_json(value: Any, label: str) -> str:
+    try:
+        text = json.dumps(_sorted_json(value), sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(f"{label} is not serialisable") from exc
+    if len(text) > MAX_TRACK_STRING:
+        raise ValidationError(f"{label} exceeds {MAX_TRACK_STRING} characters")
+    return text
+
+
+def _track_bindings(source: Any) -> list[dict[str, Any]]:
+    """Stable, de-duplicated GCP IAM bindings for one export/state."""
+    report = analyze_gcp_iam_bindings(source)
+    merged: dict[str, dict[str, Any]] = {}
+    members_total = 0
+    for binding in report["bindings"]:
+        role = _track_text(binding.get("role"), "binding role")
+        condition = binding.get("condition")
+        condition_key = _track_json(condition, "binding condition") if condition is not None else ""
+        key = f"{role}|{condition_key}"
+        entry = merged.setdefault(
+            key,
+            {"key": key, "role": role, "members": set(), "condition": deepcopy(condition)},
+        )
+        for member in binding.get("members") or []:
+            entry["members"].add(_track_text(member, "binding member"))
+            members_total += 1
+            if members_total > MAX_TRACK_ITEMS:
+                raise ValidationError(f"too many binding members (limit {MAX_TRACK_ITEMS})")
+    if len(merged) > MAX_TRACK_ITEMS:
+        raise ValidationError(f"too many bindings (limit {MAX_TRACK_ITEMS})")
+    return [
+        {**entry, "members": sorted(entry["members"])}
+        for entry in (merged[key] for key in sorted(merged))
+    ]
+
+
+def _track_resources(source: Any) -> list[dict[str, Any]]:
+    """Stable GCP resource identities plus a content digest for change detection."""
+    data, _origin = _coerce_source(source)
+    items = _record_items(data, ("resources", "items", "assets", "records", "results", "data"))
+    if len(items) > MAX_TRACK_ITEMS:
+        raise ValidationError(f"too many resources (limit {MAX_TRACK_ITEMS})")
+    seen: dict[str, dict[str, Any]] = {}
+    for position, item in enumerate(items):
+        if not isinstance(item, Mapping):
+            raise ValidationError(f"resource {position} is not an object")
+        # Tracking identity deliberately excludes region: a moved resource is
+        # a change, not a removal plus an addition.
+        parts = [
+            _provider_name(_first__w3_09c(item, ("provider", "cloudProvider", "cloud"))),
+            _label(_first__w3_09c(item, _ACCOUNT_KEYS)),
+            _label(_first__w3_09c(item, _PROJECT_KEYS)),
+            _label(_first__w3_09c(item, ("compartmentId", "compartmentName"))),
+            _label(_first__w3_09c(item, _ID_KEYS)),
+        ]
+        basis = "id" if parts[-1] != _UNKNOWN else "content"
+        key = json.dumps(parts, ensure_ascii=False)
+        if key in seen:
+            raise ValidationError(f"duplicate resource identity at item {position}: {key}")
+        info = _descriptor(item)
+        for field in ("id", "type", "provider", "account", "project", "region"):
+            if len(info[field]) > MAX_TRACK_STRING:
+                raise ValidationError(f"resource {field} exceeds {MAX_TRACK_STRING} characters")
+        digest = item.get("digest")
+        if not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+            digest = hashlib.sha256(
+                json.dumps(item, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+            ).hexdigest()
+        seen[key] = {**info, "key": key, "basis": basis, "digest": digest}
+    return [seen[key] for key in sorted(seen)]
+
+
+def _track_state(source: Any) -> dict[str, list[dict[str, Any]]]:
+    return {"bindings": _track_bindings(source), "resources": _track_resources(source)}
+
+
+def track_gcp_iam_resources(
+    previous: Any,
+    current: Any,
+    *,
+    max_changes: int = MAX_TRACK_CHANGES,
+) -> dict[str, Any]:
+    """Track GCP IAM bindings and resources across successive exports.
+
+    ``current`` is the newest operator-supplied GCP export; ``previous`` may be
+    ``None`` (first run, a baseline) or the ``state`` returned by an earlier
+    call.  Bindings are keyed by role plus canonical condition and compared by
+    member set; resources are keyed by the declared identity and compared by a
+    content digest.  The returned ``state`` is a bounded, JSON-ready snapshot
+    to pass as ``previous`` next time.
+
+    Everything is offline and deterministic: no GCP API, scheduler or socket
+    is used, and ``max_changes`` only truncates the reported change feed (the
+    real count stays in ``counts``).  Malformed or over-limit input raises
+    :class:`ValidationError`.
+    """
+    if isinstance(max_changes, bool) or not isinstance(max_changes, int) or max_changes < 0:
+        raise ValidationError("max_changes must be a non-negative integer")
+    new_state = _track_state(current)
+    if previous is None:
+        return {
+            "baseline": True,
+            "changes": [],
+            "state": new_state,
+            "counts": {
+                "bindings": len(new_state["bindings"]),
+                "resources": len(new_state["resources"]),
+                "changes": 0,
+                "added": 0,
+                "removed": 0,
+                "changed": 0,
+                "unchanged": 0,
+            },
+            "truncated": False,
+            "summary": (
+                f"baseline: {len(new_state['bindings'])} binding(s), "
+                f"{len(new_state['resources'])} resource(s)."
+            ),
+        }
+
+    old_state = _track_state(previous)
+    changes: list[dict[str, Any]] = []
+    unchanged = 0
+    old_bindings = {item["key"]: item for item in old_state["bindings"]}
+    new_bindings = {item["key"]: item for item in new_state["bindings"]}
+    for key in sorted(set(new_bindings) - set(old_bindings)):
+        changes.append({"kind": "binding", "status": "added", "key": key,
+                        "after": new_bindings[key]})
+    for key in sorted(set(old_bindings) - set(new_bindings)):
+        changes.append({"kind": "binding", "status": "removed", "key": key,
+                        "before": old_bindings[key]})
+    for key in sorted(set(old_bindings) & set(new_bindings)):
+        old, new = old_bindings[key], new_bindings[key]
+        if old["members"] == new["members"]:
+            unchanged += 1
+            continue
+        changes.append({
+            "kind": "binding", "status": "changed", "key": key,
+            "before": old, "after": new,
+            "added_members": sorted(set(new["members"]) - set(old["members"])),
+            "removed_members": sorted(set(old["members"]) - set(new["members"])),
+        })
+    old_resources = {item["key"]: item for item in old_state["resources"]}
+    new_resources = {item["key"]: item for item in new_state["resources"]}
+    for key in sorted(set(new_resources) - set(old_resources)):
+        changes.append({"kind": "resource", "status": "added", "key": key,
+                        "after": new_resources[key]})
+    for key in sorted(set(old_resources) - set(new_resources)):
+        changes.append({"kind": "resource", "status": "removed", "key": key,
+                        "before": old_resources[key]})
+    for key in sorted(set(old_resources) & set(new_resources)):
+        old, new = old_resources[key], new_resources[key]
+        if old["digest"] == new["digest"]:
+            unchanged += 1
+            continue
+        fields = sorted(
+            field for field in ("id", "type", "provider", "account", "project", "region")
+            if old[field] != new[field]
+        ) or ["content"]
+        changes.append({
+            "kind": "resource", "status": "changed", "key": key,
+            "before": old, "after": new, "changed_fields": fields,
+        })
+
+    changes.sort(key=lambda item: (item["kind"], item["status"], item["key"]))
+    effective = min(max_changes, MAX_TRACK_CHANGES)
+    counts = {
+        "bindings": len(new_state["bindings"]),
+        "resources": len(new_state["resources"]),
+        "changes": len(changes),
+        "added": sum(item["status"] == "added" for item in changes),
+        "removed": sum(item["status"] == "removed" for item in changes),
+        "changed": sum(item["status"] == "changed" for item in changes),
+        "unchanged": unchanged,
+    }
+    truncated = len(changes) > effective
+    return {
+        "baseline": False,
+        "changes": changes[:effective],
+        "state": new_state,
+        "counts": counts,
+        "truncated": truncated,
+        "summary": (
+            f"{counts['changes']} change(s): {counts['added']} added, "
+            f"{counts['removed']} removed, {counts['changed']} changed, "
+            f"{counts['unchanged']} unchanged."
+        ),
     }
