@@ -106,7 +106,7 @@
               ),
               button("Atualizar", refresh),
             )
-          : null,
+          : "",
       );
     }
 

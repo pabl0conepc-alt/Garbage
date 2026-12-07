@@ -2183,6 +2183,62 @@
       );
     }
 
+    /* The search page keeps only the bar and the cards; its history
+       (multi-source runs and cascades) lives here. */
+    const searchHost = el("div");
+    async function loadSearches() {
+      const [runs, cascades] = await Promise.all([
+        api("/api/intel/runs?limit=20").catch(() => ({ items: [] })),
+        G.moduleEnabled?.("osint-investigation") === false
+          ? { items: [] }
+          : api("/api/osint/investigations?limit=20").catch(() => ({ items: [] })),
+      ]);
+      const rows = [
+        ...runs.items.map((row) => ({
+          kind: "Multifonte",
+          value: row.query_value,
+          type: G.typeLabel ? G.typeLabel(row.query_type) : row.query_type,
+          results: row.result_count,
+          when: row.started_at,
+          href: `#/multisearch/${row.id}`,
+        })),
+        ...cascades.items.map((row) => ({
+          kind: "Cascata",
+          value: row.target_value,
+          type: G.typeLabel ? G.typeLabel(row.target_type) : row.target_type,
+          results: null,
+          when: row.updated_at || row.created_at,
+          href: `#/multisearch/c/${row.id}`,
+        })),
+      ].sort((a, b) => String(b.when).localeCompare(String(a.when))).slice(0, 25);
+      searchHost.replaceChildren(
+        panel(
+          { eyebrow: "PESQUISA", title: "Pesquisas recentes", caption: rows.length ? `${rows.length}` : "" },
+          G.table({
+            columns: [
+              { label: "PESQUISA", render: (row) => el("code", {}, row.value) },
+              { label: "TIPO", render: (row) => G.badge(row.type, "neutral") },
+              { label: "MODO", render: (row) => row.kind },
+              { label: "RESULTADOS", cellClass: "numeric-col", render: (row) => (row.results === null ? "—" : G.formatNumber(row.results)) },
+              { label: "QUANDO", render: (row) => G.relativeTime(row.when) },
+            ],
+            rows,
+            emptyMessage: "Nenhuma pesquisa ainda.",
+            onRowClick: (row) => {
+              location.hash = row.href;
+            },
+          }),
+          el(
+            "p",
+            { class: "field-hint" },
+            el("a", { class: "table-link", href: "#/compare" }, "Comparar duas consultas"),
+            " · ",
+            el("a", { class: "table-link", href: "#/sniper/history" }, "Histórico do Sniper"),
+          ),
+        ),
+      );
+    }
+
     root.append(
       pageHeader({
         eyebrow: "REGISTRO CRONOLÓGICO",
@@ -2191,10 +2247,11 @@
           "Registro somente de acréscimo das alterações do workspace. As linhas do tempo das investigações acrescentam a proveniência das observações.",
         actions: [filter],
       }),
+      searchHost,
       host,
     );
     filter.addEventListener("change", () => load(true));
-    await load(true);
+    await Promise.all([load(true), loadSearches()]);
   }
 
   G.views.overview = renderOverview;
