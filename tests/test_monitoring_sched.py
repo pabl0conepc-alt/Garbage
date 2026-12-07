@@ -39,8 +39,9 @@ class MonitoringSchedTests(unittest.TestCase):
         def blocked(url, **options):
             raise AssertionError("no network allowed in scheduling tests")
 
-        self.addCleanup(patch.object(monitoring.net, "fetch", blocked).stop)
-        patch.object(monitoring.net, "fetch", blocked).start()
+        patcher = patch.object(monitoring.net, "fetch", blocked)
+        self.addCleanup(patcher.stop)
+        patcher.start()
 
     def monitor(self, name="Observado", interval=60):
         return monitoring.create_monitor(
