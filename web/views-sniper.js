@@ -351,11 +351,149 @@
 
   /* ------------------------------------------------------------ a search */
 
+  /* ------------------------------------------------------------ chain */
+  /* Each indicator the Sniper finds is a new ball on a snake path
+     (→, ↓, ←), in the order it was found. The ring spins only while the
+     search runs. Balls already on screen never animate again. */
+
+  const CHAIN_LIMIT = 15;
+  const CHAIN_NOISE = new Set(["out-of-scope", "low-relevance", "limit"]);
+  const CHAIN_ICON = {
+    domain: "globe", url: "link", ipv4: "server", ipv6: "server", cidr: "server", asn: "server",
+    email: "mail", phone: "phone", organization: "bank", cnpj: "bank", location: "pin", address: "pin",
+    username: "entities", md5: "hash", sha1: "hash", sha256: "hash", cve: "shield",
+  };
+  const CHAIN_TYPE = {
+    domain: "domínio", url: "URL", ipv4: "IP", ipv6: "IPv6", cidr: "faixa", asn: "ASN", email: "e-mail",
+    phone: "telefone", organization: "organização", cnpj: "CNPJ", location: "local", address: "endereço",
+    username: "username", md5: "MD5", sha1: "SHA-1", sha256: "SHA-256", cve: "CVE",
+  };
+  const chainSeen = new Map();
+
+  function chainNodes(search) {
+    const ordered = [...search.nodes].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.depth - b.depth);
+    const useful = ordered.filter((node) => node.depth === 0 || !CHAIN_NOISE.has(node.status));
+    return { shown: useful.slice(0, CHAIN_LIMIT), extra: ordered.length - Math.min(useful.length, CHAIN_LIMIT) };
+  }
+
+  function chainView(search, onPick) {
+    const running = search.status === "running";
+    const seen = chainSeen.get(search.id) || new Set();
+    chainSeen.set(search.id, seen);
+    const { shown, extra } = chainNodes(search);
+    const host = el("div", { class: `sn-chain${running ? " is-running" : ""}`, role: "list", "aria-label": "Indicadores encontrados, em ordem" });
+    // Redraws replace the live ball every poll; a phase taken from the clock
+    // keeps its spinning arc and pulse continuous instead of restarting.
+    const now = performance.now();
+    host.style.setProperty("--sn-spin-phase", `${-Math.round(now % 1100)}ms`);
+    host.style.setProperty("--sn-pulse-phase", `${-Math.round(now % 1400)}ms`);
+    const perRow = Math.max(2, Math.min(5, Math.floor((host.clientWidth || window.innerWidth - 260) / 270) || 4));
+    const items = shown.map((node, index) => ({ node, index }));
+    if (extra > 0) items.push({ more: extra, index: items.length });
+    let delay = 0;
+    const rows = [];
+    for (let start = 0; start < items.length; start += perRow) rows.push(items.slice(start, start + perRow));
+    const columns = perRow * 2 - 1;
+    const template = Array.from({ length: columns }, (_, i) => (i % 2 ? "minmax(28px, 1fr)" : "var(--sn-cell)")).join(" ");
+    // Column of the k-th ball (and of the arrow before it) on a row that
+    // runs left to right, or right to left on odd rows.
+    const colOf = (k, reverse) => (reverse ? columns - 2 * k : 2 * k + 1);
+    rows.forEach((row, rowIndex) => {
+      const reverse = rowIndex % 2 === 1;
+      const line = el("div", { class: "sn-row", role: "presentation" });
+      line.style.gridTemplateColumns = template;
+      row.forEach((item, i) => {
+        if (i) {
+          const arrow = el("span", { class: `sn-arrow${reverse ? " is-left" : ""}`, "aria-hidden": "true" });
+          arrow.style.gridColumn = String(reverse ? colOf(i, true) + 1 : colOf(i, false) - 1);
+          line.append(arrow);
+        }
+        const key = item.more ? "more" : `${item.node.indicator_type}:${item.node.value}`;
+        const fresh = !seen.has(key);
+        seen.add(key);
+        const ball = item.more
+          ? el("button", { type: "button", class: "sn-ball is-more", onClick: () => onPick(null), "aria-label": `Ver todos os indicadores (${item.more} a mais)` }, `+${item.more}`)
+          : el("button", {
+              type: "button",
+              class: `sn-ball${item.node.depth === 0 ? " is-root" : ""}${running && item.index === shown.length - 1 ? " is-live" : ""}${["queued", "running"].includes(item.node.status) ? " is-pending" : ""}`,
+              "aria-label": `${CHAIN_TYPE[item.node.indicator_type] || item.node.indicator_type}: ${item.node.value}`,
+              onClick: () => onPick(item.node),
+            }, G.icon(item.node.depth === 0 ? "star" : CHAIN_ICON[item.node.indicator_type] || "diamond", { size: 26 }));
+        const cell = el("div", { class: `sn-node${fresh ? " is-new" : ""}`, role: "listitem" },
+          el("span", { class: "sn-type" }, item.more ? "mais" : CHAIN_TYPE[item.node.indicator_type] || item.node.indicator_type),
+          ball,
+          el("span", { class: "sn-label", title: item.more ? "" : item.node.value }, item.more ? "ver todos" : item.node.value));
+        cell.style.gridColumn = String(colOf(i, reverse));
+        if (fresh) {
+          cell.style.setProperty("--enter-delay", `${Math.min(delay, 10) * 70}ms`);
+          delay += 1;
+        }
+        line.append(cell);
+      });
+      host.append(line);
+      if (rowIndex < rows.length - 1) {
+        const turn = el("div", { class: "sn-row sn-turn", "aria-hidden": "true" });
+        turn.style.gridTemplateColumns = template;
+        const down = el("span", { class: "sn-arrow is-down" });
+        down.style.gridColumn = String(reverse ? 1 : columns);
+        turn.append(down);
+        host.append(turn);
+      }
+    });
+    return host;
+  }
+
+  function chainDetail(node, search) {
+    if (!node) return el("p", { class: "sn-hint" }, "Clique numa bola para ver de onde ela veio.");
+    return el("div", { class: "sn-detail" },
+      el("p", { class: "sn-detail-value" }, el("span", { class: "sn-type" }, CHAIN_TYPE[node.indicator_type] || node.indicator_type), " ", node.value),
+      G.kvList([
+        ["Veio de", node.parent_value || "pesquisa inicial"],
+        ["Ligação", node.relation || "—"],
+        ["Motivo", node.reason || "—"],
+        ["Situação", NODE_STATUS[node.status] || node.status],
+        ["Nível", String(node.depth)],
+        ["Encontrado em", formatDate(node.created_at)],
+      ]),
+      el("div", { class: "sn-detail-actions" },
+        el("button", { type: "button", class: "button button-secondary button-small", onClick: () => G.multiSearch(node.value) }, "Pesquisar na Pesquisa"),
+        search.status !== "running" ? null : el("span", { class: "sn-hint" }, "O Sniper ainda está procurando.")));
+  }
+
+  function chainPanel(search, state) {
+    const running = search.status === "running";
+    const found = Math.max(0, search.nodes.length - 1);
+    const lead = running
+      ? `${found} ${found === 1 ? "nova info encontrada" : "novas infos encontradas"} até agora a partir de ${search.root_value}`
+      : `${found} ${found === 1 ? "nova info foi encontrada" : "novas infos foram encontradas"} a partir de ${search.root_value}`;
+    const about = el("details", { class: "sn-about", open: Boolean(state.aboutOpen), onToggle: (event) => { state.aboutOpen = event.currentTarget.open; } },
+      el("summary", {}, G.icon("info", { size: 18 }), el("span", {}, "Sobre o Sniper")),
+      el("p", {}, "O Sniper parte do indicador que você deu e segue os que as fontes devolvem (domínios, IPs, URLs, organizações, hashes), nível por nível, até acabar o orçamento de consultas. Dados pessoais não são expandidos."));
+    const detailHost = el("div", { class: "sn-detail-host", "aria-live": "polite" }, chainDetail(state.picked, search));
+    const pick = (node) => {
+      if (!node) {
+        state.openIndicators();
+        return;
+      }
+      state.picked = node;
+      detailHost.replaceChildren(chainDetail(node, search));
+    };
+    return el("section", { class: "sn-panel", "aria-label": "Sniper" },
+      el("header", { class: "sn-head" },
+        el("span", { class: "sn-head-icon", "aria-hidden": "true" }, G.icon("crosshair", { size: 34 })),
+        el("div", {}, el("h2", { class: "sn-title" }, "SNIPER"), el("p", { class: "sn-lead", "aria-live": "polite" }, lead)),
+        about),
+      chainView(search, pick),
+      detailHost);
+  }
+
   async function renderSearch(root, id) {
     let search = await api(`/api/sniper/searches/${id}`);
     let tab = "results";
     const body = el("div");
     const head = el("div");
+    const chainHost = el("div");
+    const chainState = { picked: null, openIndicators: () => { tab = "indicators"; draw(); body.scrollIntoView({ behavior: "smooth", block: "start" }); } };
     let timer = null;
     G.cleanupFns.push(() => clearTimeout(timer));
 
@@ -411,6 +549,8 @@
         : [...exportLinks(), el("button", { class: "button button-secondary button-small", type: "button", onClick: () => promote().catch((err) => toast(err.message, "danger")) }, "Adicionar ao caso"),
            el("button", { class: "button button-secondary button-small", type: "button", onClick: () => remove().catch((err) => toast(err.message, "danger")) }, "Excluir")];
       const counts = search.confidence_counts;
+      chainHost.replaceChildren(chainPanel(search, chainState));
+      G.hydrateIcons(chainHost);
       head.replaceChildren(
         panel({ title: `${search.root_type} · ${search.root_value}`, caption: SEARCH_STATUS[search.status] || search.status, actions },
           G.kvList([["Finalidade", search.purpose], ["Base legal", search.legal_basis || "não informada"], ["Solicitado por", search.requested_by],
@@ -460,7 +600,7 @@
         }, POLL_MS);
       }
     }
-    root.append(head, body);
+    root.append(chainHost, head, body);
     draw();
   }
 
@@ -526,6 +666,8 @@
     const [first] = params || [];
     const active = first === "history" || first === "connectors" ? first : "";
     root.replaceChildren(pageHeader({ title: "Sniper" }), sniperTabs(active));
+    document.body.classList.add("search-dark");
+    G.cleanupFns.push(() => document.body.classList.remove("search-dark"));
     const content = el("div", { class: "sniper" });
     root.append(content);
     content.append(loadingBlock("Carregando…"));

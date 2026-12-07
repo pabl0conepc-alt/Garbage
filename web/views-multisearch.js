@@ -5,7 +5,7 @@
 (function () {
   const G = window.GARBAGE;
   const {
-    el, api, toast, pageHeader, panel, badge, emptyState, table, loadingBlock,
+    el, api, toast, panel, badge, table, loadingBlock,
     formatDate, shortId, go, state,
   } = G;
 
@@ -361,28 +361,12 @@
 
 
   /* ---------------------------------------------------------------- */
-  /* Results: the dossier first, sources in one line, raw data last   */
+  /* Results: one card per source, sources in one line                */
   /* ---------------------------------------------------------------- */
 
-  const LIST_PREVIEW = 12;
-  const RAW_PREVIEW = 40;
   const SOURCE_ORDER = {
     pending: -1, ok: 0, empty: 1, error: 2, "rate-limited": 3, "key-missing": 4,
     "network-disabled": 5, "target-contact-disabled": 6, "module-disabled": 7, unsupported: 8,
-  };
-  const LOOKALIKE_KIND = {
-    "tld-swap": "outro TLD", omission: "letra omitida", insertion: "letra inserida", addition: "letra a mais",
-    transposition: "letras trocadas de lugar", replacement: "letra substituída", repetition: "letra repetida",
-    homoglyph: "caractere parecido", bitsquatting: "bit trocado", hyphenation: "hífen inserido", "vowel-swap": "vogal trocada",
-  };
-  /* A list that follows label/value rows gets a short caption. */
-  const LIST_CAPTION = {
-    hosting: "Endereços no DNS",
-    activity: "Atividades secundárias",
-    services: "Portas abertas",
-    host: "Endereços no DNS",
-    reputation: "Relatórios",
-    reports: "Relatórios",
   };
   const FLAG_LEVEL = {
     high: ["alert", "Importante"],
@@ -393,327 +377,6 @@
   /* "1 fonte respondeu" / "12 fontes responderam". */
   function count(n, one, many) {
     return `${G.formatNumber(n)} ${n === 1 ? one : many}`;
-  }
-
-  function copyIcon() {
-    return G.svgEl(
-      "svg",
-      {
-        class: "icon", viewBox: "0 0 24 24", width: 15, height: 15, fill: "none", stroke: "currentColor",
-        "stroke-width": "1.7", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false",
-      },
-      G.svgEl("path", { d: "M9.5 8.5h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2zM15.5 8.5V6.5a2 2 0 0 0 -2 -2h-8a2 2 0 0 0 -2 2v8a2 2 0 0 0 2 2h2" }),
-    );
-  }
-
-  async function copyText(text, done = "Copiado.") {
-    try {
-      await navigator.clipboard.writeText(text);
-      toast(done);
-    } catch {
-      const area = el("textarea", { class: "visually-hidden", "aria-hidden": "true", tabindex: "-1" });
-      area.value = text;
-      document.body.append(area);
-      area.select();
-      let copied = false;
-      try {
-        copied = document.execCommand("copy");
-      } catch {
-        copied = false;
-      }
-      area.remove();
-      toast(copied ? done : "Não foi possível copiar.", copied ? undefined : "error");
-    }
-  }
-
-  function copyButton(value, key) {
-    return el(
-      "button",
-      {
-        type: "button",
-        class: "dossier-copy",
-        "aria-label": `Copiar ${value}`,
-        "data-focus-key": key,
-        onClick: () => copyText(value, "Valor copiado."),
-      },
-      copyIcon(),
-    );
-  }
-
-  /* A value that starts a new search: link-styled, with an arrow on hover. */
-  function pivotControl(value, ctx, key, shown = value) {
-    const technique = /^T\d{4}(?:\.\d{3})?\b/.exec(value);
-    const content = [el("span", { class: "dossier-pivot-text" }, shown), G.icon("arrow", { size: 14, className: "dossier-pivot-icon" })];
-    if (ctx.attack && technique) {
-      return el(
-        "a",
-        { class: "dossier-pivot", href: `#/attack?technique=${encodeURIComponent(technique[0])}`, "aria-label": `Abrir ${shown} no ATT&CK`, "data-focus-key": key },
-        ...content,
-      );
-    }
-    return el(
-      "button",
-      { type: "button", class: "dossier-pivot", "aria-label": `Pesquisar ${shown}`, "data-focus-key": key, onClick: () => ctx.pivot(value) },
-      ...content,
-    );
-  }
-
-  /* Every finding is a small box: closed it shows what it is and its
-     value; a click opens the details (hint, sources, actions). The "+"
-     beside it puts it on the graph and opens the graph on it. */
-  function infoBox({ key, label, value, shown = value, meta, hint, sources, pivotValue, section, ctx, attack = false }) {
-    const open = ctx.ui.open.has(key);
-    const details = el(
-      "div",
-      { class: "info-box-details", hidden: !open },
-      hint ? el("p", { class: "info-box-hint" }, hint) : null,
-      meta ? el("p", { class: "info-box-hint" }, meta) : null,
-      sources?.length ? el("p", { class: "info-box-src" }, `${sources.length > 1 ? "Fontes" : "Fonte"}: ${sources.join(", ")}`) : null,
-      el(
-        "div",
-        { class: "info-box-actions" },
-        pivotValue ? pivotControl(pivotValue, { ...ctx, attack }, `${key}-pivot`, "Pesquisar") : null,
-        copyButton(value, `${key}-copy`),
-      ),
-    );
-    const head = el(
-      "button",
-      { type: "button", class: "info-box-head", "aria-expanded": String(open), "data-focus-key": key },
-      label ? el("span", { class: "info-box-label" }, label) : null,
-      el("span", { class: "info-box-value" }, shown),
-    );
-    const box = el("div", { class: `info-box${open ? " is-open" : ""}` });
-    head.addEventListener("click", () => {
-      const next = !ctx.ui.open.has(key);
-      if (next) ctx.ui.open.add(key);
-      else ctx.ui.open.delete(key);
-      box.classList.toggle("is-open", next);
-      head.setAttribute("aria-expanded", String(next));
-      details.hidden = !next;
-    });
-    const add = el(
-      "button",
-      { type: "button", class: "info-box-add", "aria-label": `Adicionar ${shown} ao grafo`, title: "Adicionar ao grafo", "data-focus-key": `${key}-add` },
-      G.icon("plus", { size: 16 }),
-    );
-    add.addEventListener("click", () => ctx.add?.({ label, value, pivot_value: pivotValue || "", hint, meta, sources, section: section.title }));
-    box.append(head, add, details);
-    return box;
-  }
-
-  function dossierRow(row, section, ctx) {
-    return infoBox({
-      key: `row-${section.id}-${row.label}`,
-      label: row.label,
-      value: row.value,
-      hint: row.hint,
-      sources: row.sources,
-      pivotValue: row.pivot ? row.value : "",
-      section,
-      ctx,
-    });
-  }
-
-  function dossierList(section, ctx) {
-    const list = section.list;
-    const items = list.items || [];
-    const pivotable = Boolean(list.pivot) || PIVOTABLE.has(section.id) || section.id === "others";
-    const attack = section.id === "techniques";
-    const long = items.length > LIST_PREVIEW;
-    const ui = ctx.ui;
-    const ul = el("ul", { class: "dossier-list", "aria-label": section.title });
-    const foot = el("div", { class: "dossier-list-foot" });
-
-    const item = (entry) => {
-      const value = pivotable ? cleanValue({ result_type: section.id, value: entry.value }) : entry.value;
-      const box = infoBox({
-        key: `item-${section.id}-${entry.value}`,
-        // Dialling formats read best with their name on the closed box.
-        label: section.id === "formats" ? entry.meta : "",
-        value: entry.value,
-        meta: entry.meta && section.id !== "formats" ? (section.id === "lookalikes" ? LOOKALIKE_KIND[entry.meta] || entry.meta : entry.meta) : "",
-        pivotValue: pivotable && value ? value : "",
-        section,
-        ctx,
-        attack,
-      });
-      return el("li", { class: "dossier-item-box" }, box);
-    };
-
-    const draw = () => {
-      const needle = (ui.filters[section.id] || "").trim().toLocaleLowerCase("pt-BR");
-      const matching = needle
-        ? items.filter((entry) => `${entry.value} ${entry.meta || ""}`.toLocaleLowerCase("pt-BR").includes(needle))
-        : items;
-      const expanded = ui.expanded.has(section.id);
-      const shown = needle || expanded ? matching : matching.slice(0, LIST_PREVIEW);
-      ul.replaceChildren(...shown.map(item));
-      if (!shown.length) ul.append(el("li", { class: "dossier-item-box is-empty" }, "Nada corresponde ao filtro."));
-      const parts = [];
-      if (needle) parts.push(el("span", { class: "dossier-muted" }, `${G.formatNumber(matching.length)} de ${G.formatNumber(items.length)}`));
-      else if (long) {
-        parts.push(
-          el(
-            "button",
-            {
-              type: "button",
-              class: "dossier-more",
-              "aria-expanded": String(expanded),
-              "data-focus-key": `more-${section.id}`,
-              onClick: () => {
-                if (ui.expanded.has(section.id)) ui.expanded.delete(section.id);
-                else ui.expanded.add(section.id);
-                draw();
-              },
-            },
-            expanded ? "Mostrar menos" : `Mostrar todos (${G.formatNumber(items.length)})`,
-          ),
-        );
-      }
-      if (list.total > items.length) {
-        parts.push(el("span", { class: "dossier-muted" }, `A lista guarda os primeiros ${G.formatNumber(items.length)} de ${G.formatNumber(list.total)}.`));
-      }
-      foot.replaceChildren(...parts);
-      foot.hidden = !parts.length;
-    };
-
-    let tools = null;
-    if (long) {
-      const filter = el("input", {
-        class: "input dossier-filter",
-        type: "search",
-        autocomplete: "off",
-        spellcheck: "false",
-        "aria-label": `Filtrar ${section.title.toLocaleLowerCase("pt-BR")}`,
-        placeholder: "Filtrar",
-        "data-focus-key": `filter-${section.id}`,
-        value: ui.filters[section.id] || "",
-      });
-      filter.addEventListener("input", () => {
-        ui.filters[section.id] = filter.value;
-        draw();
-      });
-      tools = el(
-        "div",
-        { class: "dossier-list-tools" },
-        filter,
-        el(
-          "button",
-          {
-            type: "button",
-            class: "button button-secondary button-small",
-            "data-focus-key": `copyall-${section.id}`,
-            onClick: () => copyText(items.map((entry) => entry.value).join("\n"), `${G.formatNumber(items.length)} itens copiados.`),
-          },
-          "Copiar lista",
-        ),
-      );
-    }
-    draw();
-    const caption = section.rows?.length ? LIST_CAPTION[section.id] : null;
-    return [caption ? el("p", { class: "dossier-list-caption" }, caption) : null, tools, ul, foot];
-  }
-
-  function dossierSection(section, ctx) {
-    const id = `dossier-${section.id}`;
-    const listed = section.list?.items?.length || 0;
-    return el(
-      "section",
-      { class: `dossier-block${listed > 6 ? " is-wide" : ""}`, "aria-labelledby": id },
-      el(
-        "h3",
-        { id, class: "dossier-block-title" },
-        section.title,
-        section.list && section.list.total > 1 ? el("span", { class: "dossier-count" }, G.formatNumber(section.list.total)) : null,
-      ),
-      section.rows?.length ? el("div", { class: "info-grid" }, ...section.rows.map((row) => dossierRow(row, section, ctx))) : null,
-      section.list && listed ? dossierList(section, ctx) : null,
-      section.note ? el("p", { class: "dossier-note" }, section.note) : null,
-    );
-  }
-
-  async function worldMap() {
-    if (!state.worldMap) state.worldMap = await api("/world.json");
-    return state.worldMap;
-  }
-
-  /* A small equirectangular map (the local Natural Earth outline of the
-     GEOINT screen) framed around the point. */
-  /* With network sources allowed, a street map (OpenStreetMap data, CARTO
-     tiles) replaces the outline map. It is kept between the redraws of a
-     running search so the tiles and the user's pan and zoom survive. */
-  function streetFrame(map, geocoded) {
-    const key = `${Number(map.lat).toFixed(6)},${Number(map.lon).toFixed(6)}`;
-    if (state.streetMap?.key !== key) {
-      state.streetMap = { key, element: G.streetMap({ lat: Number(map.lat), lon: Number(map.lon), zoom: geocoded ? 16 : 10, label: map.label }) };
-    }
-    return state.streetMap.element;
-  }
-
-  function dossierMap(map, streets = false) {
-    const geocoded = map.precision !== "rede (aproximada)";
-    const width = geocoded ? 36 : 64;
-    const height = width / 2;
-    const x = Math.max(-180, Math.min(180, Number(map.lon))) + 180;
-    const y = 90 - Math.max(-90, Math.min(90, Number(map.lat)));
-    const left = Math.min(360 - width, Math.max(0, x - width / 2));
-    const top = Math.min(180 - height, Math.max(0, y - height / 2));
-    const coords = `${Number(map.lat).toFixed(4)}, ${Number(map.lon).toFixed(4)}`;
-    const base = G.svgEl("g");
-    const svg = G.svgEl(
-      "svg",
-      {
-        class: "dmap",
-        viewBox: `${left} ${top} ${width} ${height}`,
-        preserveAspectRatio: "xMidYMid slice",
-        role: "img",
-        "aria-label": `Mapa com o ponto em ${map.label || coords}`,
-      },
-      base,
-      G.svgEl("circle", { class: "dmap-halo", cx: x, cy: y, r: width / (geocoded ? 30 : 14) }),
-      G.svgEl("circle", { class: "dmap-dot", cx: x, cy: y, r: width / 110 }),
-    );
-    const drawBase = (world) =>
-      base.replaceChildren(
-        G.svgEl("rect", { class: "dmap-ocean", x: 0, y: 0, width: 360, height: 180 }),
-        G.svgEl("path", { class: "dmap-land", d: world.land }),
-        G.svgEl("path", { class: "dmap-borders", d: world.borders }),
-      );
-    if (state.worldMap) drawBase(state.worldMap);
-    else worldMap().then(drawBase).catch(() => {});
-    return el(
-      "section",
-      { class: "dossier-block dossier-map", "aria-labelledby": "dossier-map-title" },
-      el("h3", { id: "dossier-map-title", class: "dossier-block-title" }, "Mapa"),
-      streets && G.streetMap ? streetFrame(map, geocoded) : el("div", { class: "dmap-frame" }, svg),
-      el(
-        "dl",
-        { class: "dossier-rows" },
-        map.label ? el("div", { class: "dossier-row" }, el("dt", {}, "Ponto"), el("dd", {}, el("span", { class: "dossier-value" }, map.label))) : null,
-        el(
-          "div",
-          { class: "dossier-row" },
-          el("dt", {}, "Precisão"),
-          el("dd", {}, el("span", { class: "dossier-value" }, map.precision || (geocoded ? "geocodificado" : "rede (aproximada)")),
-            el("span", { class: "dossier-hint" }, /cep/i.test(map.precision || "") ? "centro do CEP do endereço cadastrado, não o prédio" : geocoded ? "endereço convertido pelo OpenStreetMap" : "cidade ou região do bloco de IPs, não de uma pessoa")),
-        ),
-        el("div", { class: "dossier-row" }, el("dt", {}, "Coordenadas"), el("dd", {}, el("span", { class: "dossier-value" }, coords), copyButton(coords, "map-coords-copy"))),
-      ),
-      el(
-        "p",
-        { class: "dossier-links" },
-        ...(G.mapLinks
-          ? (() => {
-              const links = G.mapLinks(map.lat, map.lon, geocoded ? 17 : 11);
-              return [
-                el("a", { class: "dossier-link", href: links.osm, target: "_blank", rel: "noopener noreferrer" }, "Abrir no OpenStreetMap"),
-                el("a", { class: "dossier-link", href: links.google, target: "_blank", rel: "noopener noreferrer" }, "Abrir no Google Maps"),
-              ];
-            })()
-          : []),
-        el("a", { class: "dossier-link", href: "#/geoint" }, "Abrir no mapa GEOINT"),
-      ),
-    );
   }
 
   function sourceTable(run, connectorsById) {
@@ -743,79 +406,249 @@
     });
   }
 
-  function resultGroups(run, connectorsById, handlers, ui) {
-    const groups = new Map();
-    for (const item of run.results) {
-      if (!groups.has(item.connector_id)) groups.set(item.connector_id, []);
-      groups.get(item.connector_id).push(item);
+  /* ---------------------------------------------------------------- */
+  /* Source cards: one compact block per source that answered          */
+  /* ---------------------------------------------------------------- */
+
+  const SOURCE_ICON_RULES = [
+    [/^local-|^br-documents$/, "lock"],
+    [/mail|hibp|hunter|gravatar/, "mail"],
+    [/cnpj|receita|cgu|pncp|companieshouse|gleif|opencorporates|sec-edgar|icij|opensanctions|wikidata-org|org-pages/, "bank"],
+    [/geo|ipinfo|nominatim/, "pin"],
+    [/abuse|virustotal|otx|threat|urlhaus|greynoise|misp|opencti|phishing|ransomware|dnsbl|ip-lists|malwarebazaar|kev|nvd|epss|osv|circl|typosquat/, "shield"],
+    [/github/, "code"],
+    [/blockchair|blockscout|etherscan|mempool/, "diamond"],
+    [/maigret|sherlock|username|telegram|steam|minecraft|roblox|discord/, "entities"],
+    [/news|search|exa|tavily|cse|hackernews|rss|wikipedia|crossref|openalex/, "feed"],
+    [/dns|cymru|rdap|shodan|netlas|peeringdb|ripestat|rpki|crtsh|certspotter|tls|subdomain|securitytrails|hackertarget|reverse|pdns|theharvester|security-txt/, "server"],
+    [/wayback|urlscan|web-/, "globe"],
+  ];
+
+  function sourceIcon(connectorId) {
+    for (const [rule, name] of SOURCE_ICON_RULES) if (rule.test(connectorId)) return name;
+    return "sources";
+  }
+
+  function safeUrl(url) {
+    try {
+      const parsed = new URL(url);
+      return ["http:", "https:"].includes(parsed.protocol) ? parsed : null;
+    } catch {
+      return null;
     }
-    if (!groups.size) return el("p", { class: "dossier-muted" }, "Nenhuma fonte retornou dados.");
-    const wrap = el("div", { class: "result-groups" });
-    for (const [connectorId, items] of groups) {
-      const connector = connectorsById[connectorId];
-      const name = connectorName(connectorId, connector?.name);
-      const full = ui.rawExpanded.has(connectorId);
-      const rows = full ? items : items.slice(0, RAW_PREVIEW);
-      wrap.append(
-        el(
-          "section",
-          { class: "result-group", "aria-label": name },
-          el(
-            "header",
-            { class: "result-group-head" },
-            el("h3", {}, name),
-            el("span", { class: "result-group-count" }, `${items.length}`),
-            items[0]?.source_url
-              ? el(
-                  "a",
-                  { class: "result-source", href: items[0].source_url, target: "_blank", rel: "noopener noreferrer" },
-                  new URL(items[0].source_url).host,
-                )
-              : null,
-          ),
-          table({
-            columns: [
-              { label: "Tipo", render: (row) => el("span", { class: "result-type" }, RESULT_LABELS[row.result_type] || row.result_type) },
-              { label: "Valor", render: (row) => el("code", { class: "result-value" }, G.translateText(row.value)) },
-              { label: "Detalhes", render: (row) => el("span", { class: "result-data" }, dataSummary(row.data)) },
+  }
+
+  /* What a card says in one line: the result kinds it found, most first. */
+  function findingLine(items) {
+    const kinds = new Map();
+    for (const item of items) {
+      const label = item.label || RESULT_LABELS[item.result_type] || item.result_type;
+      kinds.set(label, (kinds.get(label) || 0) + 1);
+    }
+    return [...kinds.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 2)
+      .map(([label, n]) => (n > 1 ? `${G.formatNumber(n)} × ${label}` : label))
+      .join(" · ");
+  }
+
+  /* One card. `source` = { id, name, description, url, items }; each item
+     has { result_type, label?, value, pivot?, detail?, graph? }. */
+  function sourceCard(source, ctx) {
+    const open = ctx.ui.openCards.has(source.key);
+    const link = safeUrl(source.url);
+    const shown = source.items.slice(0, 3);
+    // Only a source seen for the first time animates in; redraws while
+    // other sources answer leave the cards already on screen still.
+    const fresh = !ctx.ui.seenCards.has(source.key);
+    ctx.ui.seenCards.add(source.key);
+    const card = el(
+      "article",
+      { class: `src-card${open ? " is-open" : ""}${fresh ? " is-new" : ""}`, "aria-label": source.name },
+      el(
+        "header",
+        { class: "src-card-head" },
+        el("span", { class: "src-card-chip", "aria-hidden": "true" }, G.icon(sourceIcon(source.id), { size: 22 })),
+        el("h3", { class: "src-card-name" }, source.name),
+        el("span", { class: "src-card-count", title: "Resultados desta fonte" }, G.formatNumber(source.items.length)),
+        link
+          ? el(
+              "a",
               {
-                label: "",
-                cellClass: "result-actions",
-                render: (row) => el(
-                  "div",
-                  { class: "result-row-actions" },
-                  PIVOTABLE.has(row.result_type)
-                    ? button("Pivotar", () => handlers.pivot(cleanValue(row)), { ariaLabel: `Pivotar em ${row.value}` })
-                    : null,
-                  ENTITY_FROM_RESULT[row.result_type]
-                    ? button("Entidade", () => handlers.entity(row), { ariaLabel: `Registrar ${row.value} como entidade` })
-                    : null,
-                ),
+                class: "src-card-ext",
+                href: link.href,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                "aria-label": `Abrir ${link.host} em nova aba`,
+                title: link.host,
               },
-            ],
-            rows,
-          }),
-          items.length > RAW_PREVIEW
-            ? el(
-                "button",
-                {
-                  type: "button",
-                  class: "dossier-more",
-                  "aria-expanded": String(full),
-                  onClick: (event) => {
-                    if (full) ui.rawExpanded.delete(connectorId);
-                    else ui.rawExpanded.add(connectorId);
-                    const group = event.currentTarget.closest(".result-groups");
-                    group.replaceWith(resultGroups(run, connectorsById, handlers, ui));
-                  },
-                },
-                full ? "Mostrar menos" : `Mostrar todos (${G.formatNumber(items.length)})`,
-              )
-            : null,
+              G.icon("external", { size: 18 }),
+            )
+          : null,
+      ),
+      el(
+        "div",
+        { class: "src-card-finding" },
+        el("span", { class: "src-card-finding-icon", "aria-hidden": "true" }, G.icon(sourceIcon(source.id), { size: 20 })),
+        el(
+          "div",
+          {},
+          el("p", { class: "src-card-kind" }, findingLine(source.items)),
+          source.description ? el("p", { class: "src-card-about" }, source.description) : null,
         ),
-      );
+      ),
+      el(
+        "ul",
+        { class: "src-card-values" },
+        ...shown.map((item) =>
+          el(
+            "li",
+            {},
+            item.pivot
+              ? el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "src-card-value is-pivot",
+                    title: `Pesquisar ${item.pivot}`,
+                    onClick: () => ctx.pivot(item.pivot),
+                  },
+                  G.translateText(item.value),
+                )
+              : el("span", { class: "src-card-value" }, G.translateText(item.value)),
+          ),
+        ),
+      ),
+      el(
+        "footer",
+        { class: "src-card-actions" },
+        el(
+          "button",
+          {
+            type: "button",
+            class: "src-card-button",
+            "aria-expanded": String(open),
+            "data-focus-key": `card-${source.key}`,
+            onClick: () => {
+              if (open) ctx.ui.openCards.delete(source.key);
+              else ctx.ui.openCards.add(source.key);
+              ctx.redraw();
+            },
+          },
+          G.icon("link", { size: 18 }),
+          el("span", {}, open ? "Fechar detalhes" : "Ver detalhes"),
+        ),
+        ctx.graph
+          ? el(
+              "button",
+              {
+                type: "button",
+                class: "src-card-button is-icon",
+                "aria-label": `Pôr os resultados de ${source.name} no grafo`,
+                title: "Pôr no grafo",
+                "data-focus-key": `graph-${source.key}`,
+                onClick: (event) => ctx.graph(source, event.currentTarget),
+              },
+              G.icon("graph", { size: 18 }),
+            )
+          : null,
+      ),
+      open ? sourceDetails(source, ctx) : null,
+    );
+    if (fresh) card.style.setProperty("--enter-delay", `${Math.min(ctx.ui.enterIndex++, 8) * 45}ms`);
+    return card;
+  }
+
+  function sourceDetails(source, ctx) {
+    return el(
+      "div",
+      { class: "src-card-details" },
+      el(
+        "ul",
+        { class: "src-detail-list" },
+        ...source.items.map((item) =>
+          el(
+            "li",
+            { class: "src-detail" },
+            el("span", { class: "src-detail-type" }, item.label || RESULT_LABELS[item.result_type] || item.result_type),
+            el("code", { class: "src-detail-value" }, G.translateText(item.value)),
+            item.detail ? el("span", { class: "src-detail-data" }, item.detail) : null,
+            el(
+              "span",
+              { class: "src-detail-actions" },
+              item.pivot ? button("Pesquisar", () => ctx.pivot(item.pivot), { ariaLabel: `Pesquisar ${item.pivot}` }) : null,
+              item.entity && ctx.entity ? button("Entidade", () => ctx.entity(item), { ariaLabel: `Registrar ${item.value} como entidade` }) : null,
+              ctx.graphItem ? button("Grafo", () => ctx.graphItem(item), { ariaLabel: `Pôr ${item.value} no grafo` }) : null,
+              item.url && safeUrl(item.url)
+                ? el("a", { class: "button button-ghost button-small", href: safeUrl(item.url).href, target: "_blank", rel: "noopener noreferrer" }, "Abrir")
+                : null,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /* Intel run results grouped into card sources, busiest source first. */
+  function runSources(run, connectorsById) {
+    const groups = new Map();
+    for (const row of run.results) {
+      if (row.status && row.status !== "ok") continue;
+      if (!groups.has(row.connector_id)) groups.set(row.connector_id, []);
+      groups.get(row.connector_id).push({
+        ...row,
+        value: String(row.value ?? ""),
+        pivot: PIVOTABLE.has(row.result_type) ? cleanValue(row) : "",
+        entity: Boolean(ENTITY_FROM_RESULT[row.result_type]),
+        detail: dataSummary(row.data),
+        url: row.source_url || "",
+      });
     }
-    return wrap;
+    return [...groups.entries()]
+      .map(([id, items]) => {
+        const connector = connectorsById[id];
+        return {
+          key: id,
+          id,
+          name: connectorName(id, connector?.name),
+          description: connectorDescription(id, connector?.description),
+          url: items.find((item) => item.url)?.url || connector?.source_url || "",
+          items,
+        };
+      })
+      .sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name));
+  }
+
+  /* Cascade (OSINT investigation) results grouped the same way. */
+  function cascadeSources(report) {
+    const groups = new Map();
+    for (const item of report.results || []) {
+      const first = (item.sources || [])[0] || { source: "GARBAGE", connector_id: "local" };
+      const key = first.connector_id || first.source;
+      if (!groups.has(key)) groups.set(key, { first, items: [] });
+      const details = Object.entries(item.details || {})
+        .filter(([, value]) => value !== "" && value !== null && value !== undefined && typeof value !== "object")
+        .map(([name, value]) => `${DATA_LABELS[name] ?? name}${DATA_LABELS[name] === "" ? "" : ": "}${value}`)
+        .join(" · ");
+      groups.get(key).items.push({
+        result_type: item.type,
+        label: RESULT_LABELS[item.type] || item.type,
+        value: String(item.value ?? ""),
+        pivot: item.type === "search-link" ? "" : String(item.value ?? "").slice(0, 300),
+        detail: [item.subject ? `de ${item.subject}` : "", details].filter(Boolean).join(" · "),
+        url: item.type === "search-link" ? item.value : first.url || "",
+      });
+    }
+    return [...groups.entries()]
+      .map(([key, { first, items }]) => ({
+        key: `c-${key}`,
+        id: first.connector_id || "",
+        name: first.connector_id ? connectorName(first.connector_id, first.source) : first.source,
+        description: first.connector_id ? connectorDescription(first.connector_id, "") : "",
+        url: items.find((item) => item.url)?.url || "",
+        items,
+      }))
+      .sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name));
   }
 
   /* ---------------------------------------------------------------- */
@@ -1004,7 +837,7 @@
   /* ---------------------------------------------------------------- */
 
   function freshUi() {
-    return { expanded: new Set(), open: new Set(), filters: {}, rawExpanded: new Set(), sourcesOpen: false, rawOpen: false };
+    return { expanded: new Set(), open: new Set(), openCards: new Set(), seenCards: new Set(), filters: {}, rawExpanded: new Set(), sourcesOpen: false, rawOpen: false };
   }
 
   /* Coverage computed on the client when a run carries no dossier. */
@@ -1048,9 +881,11 @@
     let pollToken = 0;
     let detectTimer = null;
     let ui = freshUi();
+    document.body.classList.add("search-dark");
     G.cleanupFns.push(() => {
       pollToken += 1;
       clearTimeout(detectTimer);
+      document.body.classList.remove("search-dark");
     });
 
     const input = el("input", {
@@ -1060,13 +895,14 @@
       autocomplete: "off",
       spellcheck: "false",
       "aria-label": "Artefato para consultar",
+      placeholder: "domínio, IP, URL, e-mail, hash, CNPJ, username, telefone…",
       maxlength: "2000",
     });
     const detectedNode = el("span", { class: "query-detected", "aria-live": "polite" });
     const caseSelect = el(
       "select",
       { class: "input compact-select query-case", "aria-label": "Associar a uma investigação" },
-      el("option", { value: "" }, "Sem investigação"),
+      el("option", { value: "" }, "sem investigação"),
       ...investigations.map((item) => el("option", { value: item.id }, item.name)),
     );
     const cacheToggle = el("input", { type: "checkbox", checked: true, id: "multisearch-cache" });
@@ -1082,11 +918,11 @@
     );
     const runButton = el(
       "button",
-      { class: "button button-primary query-run", type: "submit" },
-      el("span", { "data-icon": "search", "aria-hidden": "true" }),
-      "Consultar",
+      { class: "search-bar-run", type: "submit", "aria-label": "Pesquisar", title: "Pesquisar" },
+      G.icon("search", { size: 24 }),
     );
     const resultArea = el("div", { class: "multisearch-results" });
+    const leadNode = el("p", { class: "search-lead", "aria-live": "polite" }, "Pesquise um domínio, IP, URL, e-mail, hash, CNPJ, username ou telefone: todas as fontes compatíveis respondem aqui.");
 
     async function detect() {
       const value = input.value.trim();
@@ -1207,46 +1043,46 @@
       }
     }
 
-    function header(run, dossier) {
+    /* The line above the bar ("3 fontes encontraram resultados…") and the
+       strip under it: attention flags, progress and the run's actions. */
+    function summary(run, dossier, found) {
       const progress = run.progress || { total: run.sources.length, pending: dossier.coverage?.pending || 0 };
       const running = run.status === "running" && progress.pending > 0;
       const answered = progress.total - progress.pending;
-      const fill = el("span", { class: "dossier-progress-fill" });
-      fill.style.width = `${Math.round((answered / Math.max(1, progress.total)) * 100)}%`;
-      const facts = (dossier.facts || []).filter((fact) => fact && fact.value);
       const flags = dossier.flags || [];
       const caseId = caseSelect.value || run.investigation_id || "";
+      leadNode.textContent = running
+        ? `${answered} de ${progress.total} fontes responderam · ${count(found, "fonte encontrou", "fontes encontraram")} resultados até agora`
+        : `${count(found, "fonte encontrou", "fontes encontraram")} resultados pra sua pesquisa`;
+      const fill = el("span", { class: "dossier-progress-fill" });
+      fill.style.width = `${Math.round((answered / Math.max(1, progress.total)) * 100)}%`;
       return el(
         "header",
-        { class: "dossier-head" },
+        { class: "search-summary" },
         el(
           "div",
-          { class: "dossier-head-top" },
-          el("span", { class: "dossier-type" }, dossier.type_label || TYPE_LABELS[run.query_type] || run.query_type),
+          { class: "search-summary-top" },
+          el(
+            "h2",
+            { class: "search-summary-title", tabindex: "-1", "data-focus-key": "title" },
+            el("span", { class: "search-summary-type" }, dossier.type_label || TYPE_LABELS[run.query_type] || run.query_type),
+            el("span", { class: "search-summary-value" }, dossier.title || run.query_value),
+          ),
           el(
             "div",
-            { class: "dossier-actions" },
-            button("Adicionar ao grafo", () => addToGraph(run), { variant: "button-primary" }),
-            button("Exportar JSON", () => downloadJson(`garbage-intel-${shortId(run.id)}.json`, run)),
+            { class: "search-summary-actions" },
+            button("Pôr tudo no grafo", () => addToGraph(run), { variant: "button-ghost" }),
+            button("Exportar JSON", () => downloadJson(`garbage-intel-${shortId(run.id)}.json`, run), { variant: "button-ghost" }),
             button("Registrar no caso", () => recordRun(run), {
-              variant: caseId ? "button-primary" : "button-secondary",
+              variant: caseId ? "button-secondary" : "button-ghost",
               disabled: !run.results.length,
             }),
           ),
         ),
-        el("h2", { class: "dossier-title", tabindex: "-1", "data-focus-key": "title" }, dossier.title || run.query_value),
-        dossier.subtitle ? el("p", { class: "dossier-subtitle" }, dossier.subtitle) : null,
-        facts.length
-          ? el(
-              "dl",
-              { class: "dossier-facts" },
-              ...facts.map((fact) => el("div", { class: "dossier-fact" }, el("dt", {}, fact.label), el("dd", {}, fact.value))),
-            )
-          : null,
         flags.length
           ? el(
               "ul",
-              { class: "dossier-flags", "aria-label": "Pontos de atenção" },
+              { class: "dossier-flags search-flags", "aria-label": "Pontos de atenção" },
               ...flags.map((flag) => {
                 const [glyph, label] = FLAG_LEVEL[flag.level] || FLAG_LEVEL.info;
                 return el(
@@ -1264,17 +1100,16 @@
               "div",
               { class: "dossier-progress", role: "status" },
               el("span", { class: "dossier-progress-track", "aria-hidden": "true" }, fill),
-              el("span", {}, `${answered} de ${progress.total} fontes responderam…`),
-              progress.pending <= 3
-                ? el(
-                    "span",
-                    { class: "dossier-muted" },
-                    `aguardando ${run.sources
+              el(
+                "span",
+                {},
+                progress.pending <= 3
+                  ? `aguardando ${run.sources
                       .filter((item) => item.status === "pending")
                       .map((item) => connectorName(item.connector_id, connectorsById[item.connector_id]?.name))
-                      .join(", ")}`,
-                  )
-                : null,
+                      .join(", ")}`
+                  : `${progress.pending} fontes ainda consultando…`,
+              ),
             )
           : run.status === "interrupted"
             ? el("p", { class: "dossier-progress", role: "status" }, "A consulta foi interrompida antes de todas as fontes responderem.")
@@ -1361,36 +1196,6 @@
         el("p", { class: "dossier-coverage-line" }, ...line, el("span", { class: "dossier-sep", "aria-hidden": "true" }, "·"), toggle),
         tableHost,
       );
-    }
-
-    function rawData(run) {
-      const host = el("div", { class: "dossier-raw-body" });
-      const fill = () => {
-        if (host.childElementCount) return;
-        const rowHandlers = {
-          pivot: handlers.pivot,
-          entity: (row) => handlers.entity({ ...row, run_value: run.query_value, run_id: run.id }),
-        };
-        host.append(resultGroups(run, connectorsById, rowHandlers, ui));
-        G.hydrateIcons(host);
-      };
-      const details = el(
-        "details",
-        { class: "dossier-raw", open: ui.rawOpen },
-        el(
-          "summary",
-          { "data-focus-key": "raw-summary" },
-          el("span", {}, "Dados brutos por fonte"),
-          el("span", { class: "dossier-count" }, G.formatNumber(run.results.length)),
-        ),
-        host,
-      );
-      details.addEventListener("toggle", () => {
-        ui.rawOpen = details.open;
-        if (details.open) fill();
-      });
-      if (ui.rawOpen) fill();
-      return details;
     }
 
     /* What stands in for the sections when there is nothing to show. */
@@ -1521,30 +1326,174 @@
       ];
     }
 
-    function showRun(run) {
-      const dossier = run.dossier || fallbackDossier(run);
-      const sections = dossier.sections || [];
-      const blocks = sections.map((section) => dossierSection(section, { ui, pivot: handlers.pivot, add: (item) => addToGraph(run, item) }));
-      if (dossier.map && Number.isFinite(Number(dossier.map.lat)) && Number.isFinite(Number(dossier.map.lon))) {
-        const anchor = sections.findIndex((section) => ["location", "place", "network", "company", "contact"].includes(section.id));
-        const at = sections.findIndex((section) => ["location", "place"].includes(section.id));
-        blocks.splice((at >= 0 ? at : anchor >= 0 ? anchor : 0) + 1, 0, dossierMap(dossier.map, Boolean(connectorData.network_allowed)));
+    function graphPayload(item, sourceName) {
+      return {
+        value: String(item.pivot || item.value).slice(0, 300),
+        label: String(item.label || RESULT_LABELS[item.result_type] || item.result_type || "").slice(0, 120),
+        section: sourceName.slice(0, 120),
+        sources: sourceName.slice(0, 200),
+        hint: String(item.detail || "").slice(0, 500),
+      };
+    }
+
+    /* A card's graph button: its results (up to 25) join the graph, then
+       the graph opens on the last one. */
+    async function addSourceToGraph(run, source, node) {
+      node.disabled = true;
+      const caseId = caseSelect.value || run.investigation_id || null;
+      let added = null;
+      try {
+        for (const item of source.items.slice(0, 25)) {
+          added = await api("/api/graph/add", {
+            method: "POST",
+            body: JSON.stringify({ run_id: run.id, item: graphPayload(item, source.name), investigation_id: caseId }),
+          });
+        }
+        if (!added) return;
+        G.state.graphFocus = added.entity_id;
+        G.state.graphRoot = added.root_id;
+        toast(`${count(Math.min(25, source.items.length), "resultado", "resultados")} de ${source.name} no grafo.`);
+        G.go("graph", added.investigation_id || undefined);
+      } catch (error) {
+        toast(error.message, "error");
+      } finally {
+        node.disabled = false;
       }
+    }
+
+    /* One result from the details list: joins the graph, the page stays. */
+    async function addItemToGraph(run, item, sourceName) {
+      try {
+        await api("/api/graph/add", {
+          method: "POST",
+          body: JSON.stringify({ run_id: run.id, item: graphPayload(item, sourceName), investigation_id: caseSelect.value || run.investigation_id || null }),
+        });
+        toast(`${String(item.value).slice(0, 80)} foi para o grafo.`);
+      } catch (error) {
+        toast(error.message, "error");
+      }
+    }
+
+    let shownRun = null;
+    function showRun(run) {
+      shownRun = run;
+      const dossier = run.dossier || fallbackDossier(run);
+      const sources = runSources(run, connectorsById);
+      ui.enterIndex = 0;
+      const live = liveBlock(run);
+      const cards = sources.map((source) =>
+        sourceCard(source, {
+          ui,
+          pivot: handlers.pivot,
+          redraw: () => showRun(shownRun),
+          entity: (item) => handlers.entity({ ...item, run_value: run.query_value, run_id: run.id }),
+          graph: (_, node) => addSourceToGraph(run, source, node),
+          graphItem: (item) => addItemToGraph(run, item, source.name),
+        }),
+      );
       keepFocus(() => {
         resultArea.replaceChildren(
           el(
             "article",
-            { class: "dossier", "aria-label": `Resultado para ${run.query_value}` },
-            header(run, dossier),
+            { class: "search-run", "aria-label": `Resultado para ${run.query_value}` },
+            summary(run, dossier, sources.length),
             ...configurationNotice(run),
-            liveBlock(run),
-            blocks.length ? el("div", { class: "dossier-grid" }, ...blocks) : emptyAnswer(run, dossier),
+            cards.length || live ? el("div", { class: "src-grid" }, ...cards, live) : emptyAnswer(run, dossier),
             coverageLine(run, dossier),
-            run.results.length ? rawData(run) : null,
           ),
         );
         G.hydrateIcons(resultArea);
       });
+    }
+
+    /* Cascade (depth 1 to 3): the OSINT investigation runs in the
+       background and its results arrive here as the same cards. */
+    let shownCascade = null;
+    function showCascade(report) {
+      shownCascade = report;
+      const sources = cascadeSources(report);
+      ui.enterIndex = 0;
+      const progress = report.progress || {};
+      const running = report.status === "running";
+      const total = progress.sources_total || 0;
+      const answered = total - (progress.sources_pending || 0);
+      leadNode.textContent = running
+        ? `${answered} de ${total} consultas da cascata responderam · ${count(sources.length, "fonte encontrou", "fontes encontraram")} resultados até agora`
+        : `${count(sources.length, "fonte encontrou", "fontes encontraram")} resultados pra sua pesquisa`;
+      const fill = el("span", { class: "dossier-progress-fill" });
+      fill.style.width = `${Math.round((answered / Math.max(1, total)) * 100)}%`;
+      const cards = sources.map((source) =>
+        sourceCard(source, {
+          ui,
+          pivot: handlers.pivot,
+          redraw: () => showCascade(shownCascade),
+          graph: () => {
+            location.hash = `#/osint/${report.id}/graph`;
+          },
+        }),
+      );
+      keepFocus(() => {
+        resultArea.replaceChildren(
+          el(
+            "article",
+            { class: "search-run", "aria-label": `Cascata para ${report.target_value}` },
+            el(
+              "header",
+              { class: "search-summary" },
+              el(
+                "div",
+                { class: "search-summary-top" },
+                el(
+                  "h2",
+                  { class: "search-summary-title", tabindex: "-1", "data-focus-key": "title" },
+                  el("span", { class: "search-summary-type" }, `Cascata · ${TYPE_LABELS[report.target_type] || report.target_type}`),
+                  el("span", { class: "search-summary-value" }, report.target_value),
+                ),
+                el(
+                  "div",
+                  { class: "search-summary-actions" },
+                  el("a", { class: "button button-ghost button-small", href: `#/osint/${report.id}/graph` }, "Grafo da cascata"),
+                  el("a", { class: "button button-ghost button-small", href: `#/osint/${report.id}` }, "Investigação completa"),
+                ),
+              ),
+              running
+                ? el(
+                    "div",
+                    { class: "dossier-progress", role: "status" },
+                    el("span", { class: "dossier-progress-track", "aria-hidden": "true" }, fill),
+                    el("span", {}, "resultados parciais; a cascata segue os indicadores relacionados"),
+                  )
+                : null,
+            ),
+            cards.length
+              ? el("div", { class: "src-grid" }, ...cards)
+              : running
+                ? el("p", { class: "dossier-waiting" }, "As respostas aparecem aqui conforme as fontes respondem.")
+                : el("div", { class: "dossier-empty", role: "status" }, el("h3", {}, "Nenhuma fonte encontrou dados"), el("p", {}, `A cascata não achou registros sobre ${report.target_value}.`)),
+            (report.suppressed || []).length
+              ? el("p", { class: "dossier-coverage-line" }, `${count(report.suppressed.length, "resultado omitido", "resultados omitidos")} pela política de dados pessoais.`)
+              : null,
+          ),
+        );
+        G.hydrateIcons(resultArea);
+      });
+    }
+
+    async function followCascade(id, token) {
+      while (token === pollToken) {
+        let report;
+        try {
+          report = await api(`/api/osint/investigations/${encodeURIComponent(id)}`);
+        } catch (error) {
+          if (token === pollToken) resultArea.replaceChildren(G.inlineError(error.message));
+          return;
+        }
+        if (token !== pollToken) return;
+        if (!input.value.trim()) input.value = report.target_value;
+        showCascade(report);
+        if (report.status !== "running") return;
+        await new Promise((resolve) => window.setTimeout(resolve, 2500));
+      }
     }
 
     function showMessage(title, description) {
@@ -1594,7 +1543,12 @@
           };
           if (detected.cascade) body.options.max_depth = Number(depthSelect.value) || 1;
           const created = await api("/api/osint/investigations", { method: "POST", body: JSON.stringify(body) });
-          G.go("osint", created.id);
+          const target = `#/multisearch/c/${created.id}`;
+          if (location.hash !== target) history.pushState(null, "", target);
+          state.currentParams = ["c", created.id];
+          ui = freshUi();
+          runButton.disabled = false;
+          await followCascade(created.id, ++pollToken);
         } catch (error) {
           resultArea.replaceChildren(G.inlineError(error.message));
         } finally {
@@ -1615,6 +1569,7 @@
       }
       const token = ++pollToken;
       runButton.disabled = true;
+      leadNode.textContent = `Consultando ${count(compatible.length, "fonte", "fontes")}…`;
       resultArea.replaceChildren(
         el(
           "div",
@@ -1649,46 +1604,11 @@
         if (fromPivot) resultArea.querySelector(".dossier-title")?.focus({ preventScroll: true });
         runButton.disabled = false;
         await follow(run, token);
-        if (token === pollToken) renderHistory();
       } catch (error) {
         if (token === pollToken) resultArea.replaceChildren(G.inlineError(error.message));
       } finally {
         runButton.disabled = false;
       }
-    }
-
-    const historyHost = el("div");
-    const historyPanel = panel(
-      {
-        title: "Consultas recentes",
-        actions: [
-          el("a", { class: "button button-secondary button-small", href: "#/osint" }, "Investigações em cascata"),
-          el("a", { class: "button button-ghost button-small", href: "#/sniper/history" }, "Histórico do Sniper"),
-        ],
-      },
-      historyHost,
-    );
-    historyPanel.hidden = true;
-    async function renderHistory() {
-      const data = await api("/api/intel/runs?limit=15").catch(() => ({ items: [] }));
-      // Nothing to list yet: the search bar stands alone.
-      historyPanel.hidden = !data.items.length;
-      historyHost.replaceChildren(
-        table({
-          columns: [
-            { label: "ARTEFATO", render: (row) => el("code", {}, row.query_value) },
-            { label: "TIPO", render: (row) => badge(TYPE_LABELS[row.query_type] || row.query_type, "neutral") },
-            { label: "RESULTADOS", cellClass: "numeric-col", render: (row) => G.formatNumber(row.result_count) },
-            { label: "QUANDO", render: (row) => G.relativeTime(row.started_at) },
-          ],
-          rows: data.items,
-          emptyMessage: "Nenhuma consulta ainda.",
-          onRowClick: (row) => go("multisearch", row.id),
-        }),
-        data.items.length > 1
-          ? el("p", { class: "field-hint" }, el("a", { class: "table-link", href: "#/compare" }, "Comparar duas consultas lado a lado"))
-          : null,
-      );
     }
 
     input.addEventListener("input", () => {
@@ -1704,7 +1624,7 @@
     const form = el(
       "form",
       {
-        class: "query-bar",
+        class: "search-bar",
         role: "search",
         onSubmit: (event) => {
           event.preventDefault();
@@ -1712,24 +1632,31 @@
           input.focus();
         },
       },
-      el("div", { class: "query-field" }, el("span", { class: "query-icon", "aria-hidden": "true" }, G.icon("search", { size: 18 })), input, detectedNode),
-      caseSelect,
-      depthSelect,
+      el("span", { class: "search-bar-icon", "aria-hidden": "true" }, G.icon("search", { size: 22 })),
+      el("div", { class: "search-bar-field" }, input, detectedNode),
       el(
-        "label",
-        { class: "query-cache", for: "multisearch-cache", "data-tooltip": "Reutilizar respostas recentes das fontes" },
-        cacheToggle,
-        el("span", {}, "Cache"),
+        "div",
+        { class: "search-bar-options" },
+        caseSelect,
+        depthSelect,
+        el(
+          "label",
+          { class: "search-bar-cache", for: "multisearch-cache", "data-tooltip": "Reutilizar respostas recentes das fontes" },
+          cacheToggle,
+          el("span", {}, "Cache"),
+        ),
       ),
       runButton,
     );
 
     root.append(
       ...[
-        pageHeader({
-          title: "Pesquisa multifonte",
-          description: "Um artefato, todas as fontes compatíveis. Escolha uma cascata para seguir os indicadores relacionados.",
-        }),
+        el(
+          "div",
+          { class: "search-lead-row" },
+          leadNode,
+          el("a", { class: "search-lead-link", href: "#/activity" }, G.icon("clock", { size: 16 }), "Pesquisas recentes"),
+        ),
         connectorData.network_allowed
           ? null
           : el(
@@ -1738,14 +1665,17 @@
               el("span", {}, "Rede desativada: só fontes locais."),
               button("Ativar rede", () => enableNetwork(() => G.refreshView())),
             ),
-        el("section", { class: "query-panel" }, form),
+        form,
         resultArea,
-        historyPanel,
       ].filter(Boolean),
     );
     G.hydrateIcons(root);
-    renderHistory();
 
+    if (params[0] === "c" && /^[\w-]{6,64}$/.test(params[1] || "")) {
+      if (depthSelect.value === "0") depthSelect.value = "1";
+      followCascade(params[1], ++pollToken).catch(() => {});
+      return;
+    }
     const runId = params[0] && /^[0-9a-f-]{36}$/i.test(params[0]) ? params[0] : null;
     if (runId) {
       try {
@@ -1772,6 +1702,7 @@
   G.renderIntelKeys = renderIntelKeys;
   G.connectorLabel = (id) => connectorName(id, id);
   G.resultTypeLabel = (type) => RESULT_LABELS[type] || type;
+  G.typeLabel = (type) => TYPE_LABELS[type] || type;
   G.sourceStatusLabel = (status) => (STATUS_TEXT[status] || [status])[0];
   G.sourceStatusTone = (status) => (STATUS_TEXT[status] || [status, "neutral"])[1];
   G.connectorDescription = (id, fallback) => connectorDescription(id, fallback);

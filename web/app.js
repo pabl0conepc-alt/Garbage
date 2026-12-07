@@ -53,9 +53,6 @@ G.NAV = [
     items: [
       { view: "multisearch", label: "Pesquisa multifonte", tab: "Pesquisa", icon: "radar", module: "intel-orchestrator" },
       { view: "graph", label: "Grafo de relacionamentos", tab: "Grafo", icon: "graph", module: "relationship-graph" },
-      { view: "monitors", label: "Monitoramento", tab: "Monitoramento", icon: "pulse", module: "monitoring" },
-      { view: "ai", label: "Investigador IA", tab: "Investigador IA", icon: "radar", module: "intel-orchestrator" },
-      { view: "indicators", label: "Pesquisa de inteligência", tab: "Indicadores", icon: "indicators", module: "indicator-engine" },
     ],
   },
   {
@@ -67,24 +64,6 @@ G.NAV = [
       { view: "evidence", label: "Gerenciador de evidências", tab: "Evidências", icon: "evidence", module: "evidence" },
       { view: "sources", label: "Gerenciador de fontes", tab: "Fontes", icon: "sources", module: "source-manager" },
       { view: "registry", label: "Cadastro autorizado", tab: "Cadastro", icon: "entities", module: "person-registry" },
-      { view: "files", label: "Análise de arquivos", tab: "Arquivos", icon: "files", module: "file-intelligence" },
-      { view: "git", label: "Git e histórico", tab: "Git", icon: "files", module: "file-intelligence" },
-      { view: "endpoint", label: "Inventário de endpoints", tab: "Endpoints", icon: "files", module: "file-intelligence" },
-      { view: "dbAudit", label: "Auditoria de banco", tab: "Banco", icon: "files", module: "file-intelligence" },
-      { view: "firmware", label: "Firmware", tab: "Firmware", icon: "files", module: "file-intelligence" },
-    ],
-  },
-  {
-    key: "w3",
-    label: "Análises W3",
-    icon: "radar",
-    items: [
-      { view: "w3Acq", label: "Aquisição / forense", tab: "Aquisição", icon: "evidence" },
-      { view: "w3Macos", label: "Artefatos de host", tab: "Host", icon: "files" },
-      { view: "w3CloudAudit", label: "Nuvem / infra", tab: "Nuvem", icon: "globe" },
-      { view: "w3Sbom", label: "Superfície de ataque", tab: "Ataque", icon: "activity" },
-      { view: "w3Malware", label: "Resposta", tab: "Resposta", icon: "radar" },
-      { view: "w3Privacy", label: "Privacidade / governança", tab: "Privacidade", icon: "settings" },
     ],
   },
   {
@@ -100,23 +79,31 @@ G.NAV = [
     ],
   },
   {
-    key: "threats",
-    label: "Ameaças",
-    icon: "kev",
+    // Tudo o que não é OSINT: monitoramento, CTI, ameaças, forense (W3) e relatórios.
+    key: "security",
+    label: "Segurança",
+    icon: "shield",
     items: [
+      { view: "monitors", label: "Monitoramento", tab: "Monitoramento", icon: "pulse", module: "monitoring" },
+      { view: "indicators", label: "Pesquisa de inteligência", tab: "Indicadores", icon: "indicators", module: "indicator-engine" },
+      { view: "ai", label: "Investigador IA", tab: "Investigador IA", icon: "radar", module: "intel-orchestrator" },
       { view: "attack", label: "MITRE ATT&CK", tab: "MITRE ATT&CK", icon: "matrix", module: "attack-matrix" },
       { view: "actors", label: "Atores de ameaça", tab: "Atores", icon: "radar", module: "attack-matrix" },
       { view: "feeds", label: "Feeds CTI", tab: "Feeds CTI", icon: "feed", module: "taxii-feeds" },
       { view: "ctiBundle", label: "Pacotes CTI", tab: "Pacotes CTI", icon: "feed", module: "cti-export" },
       { view: "nmap", label: "Nmap offline", tab: "Nmap", icon: "feed", module: "file-intelligence" },
       { view: "kev", label: "CISA KEV", tab: "CISA KEV", icon: "kev", module: "cisa-kev" },
-    ],
-  },
-  {
-    key: "reports",
-    label: "Relatórios",
-    icon: "reports",
-    items: [
+      { view: "w3Acq", label: "Aquisição / forense", tab: "Aquisição", icon: "evidence" },
+      { view: "w3Macos", label: "Artefatos de host", tab: "Host", icon: "files" },
+      { view: "w3CloudAudit", label: "Nuvem / infra", tab: "Nuvem", icon: "globe" },
+      { view: "w3Sbom", label: "Superfície de ataque", tab: "Ataque", icon: "activity" },
+      { view: "w3Malware", label: "Resposta", tab: "Resposta", icon: "radar" },
+      { view: "w3Privacy", label: "Privacidade / governança", tab: "Privacidade", icon: "settings" },
+      { view: "files", label: "Análise de arquivos", tab: "Arquivos", icon: "files", module: "file-intelligence" },
+      { view: "git", label: "Git e histórico", tab: "Git", icon: "files", module: "file-intelligence" },
+      { view: "endpoint", label: "Inventário de endpoints", tab: "Endpoints", icon: "files", module: "file-intelligence" },
+      { view: "dbAudit", label: "Auditoria de banco", tab: "Banco", icon: "files", module: "file-intelligence" },
+      { view: "firmware", label: "Firmware", tab: "Firmware", icon: "files", module: "file-intelligence" },
       { view: "reports", label: "Central de relatórios", tab: "Relatórios", icon: "reports", module: "report-center" },
     ],
   },
@@ -159,26 +146,26 @@ G.EXTRA_VIEWS = [
   // screens stay reachable for results and history.
   { view: "osint", label: "Investigação em cascata", tab: "Cascata", icon: "radar", module: "osint-investigation", group: "Pesquisa", home: "multisearch" },
   { view: "sniper", label: "Sniper — pesquisa em cascata", tab: "Sniper", icon: "radar", module: "sniper", group: "Pesquisa", home: "multisearch" },
-  { view: "w3Part", label: "Partições", icon: "list", group: "Análises W3", home: "w3Acq" },
-  { view: "w3Win", label: "Artefatos Windows", icon: "files", group: "Análises W3", home: "w3Acq" },
-  { view: "w3Unix", label: "Artefatos Unix", icon: "files", group: "Análises W3", home: "w3Acq" },
-  { view: "w3Browser", label: "Navegadores", icon: "files", group: "Análises W3", home: "w3Macos" },
-  { view: "w3Mobile", label: "Dispositivos móveis", icon: "files", group: "Análises W3", home: "w3Macos" },
-  { view: "w3Documents", label: "Documentos", icon: "files", group: "Análises W3", home: "w3Macos" },
-  { view: "w3ContainerAudit", label: "Contêineres", icon: "globe", group: "Análises W3", home: "w3CloudAudit" },
-  { view: "w3NetworkReview", label: "Revisão de rede", icon: "globe", group: "Análises W3", home: "w3CloudAudit" },
-  { view: "w3ProtocolReview", label: "Revisão de protocolos", icon: "globe", group: "Análises W3", home: "w3CloudAudit" },
-  { view: "w3VulnContext", label: "Contexto de vulnerabilidades", icon: "activity", group: "Análises W3", home: "w3Sbom" },
-  { view: "w3VulnLifecycle", label: "Ciclo de vulnerabilidades", icon: "activity", group: "Análises W3", home: "w3Sbom" },
-  { view: "w3SupplyChain", label: "Cadeia de suprimentos", icon: "activity", group: "Análises W3", home: "w3Sbom" },
-  { view: "w3CodeAudit", label: "Auditoria de código", icon: "activity", group: "Análises W3", home: "w3Sbom" },
-  { view: "w3IacAudit", label: "Auditoria de IaC", icon: "activity", group: "Análises W3", home: "w3Sbom" },
-  { view: "w3ReverseStatic", label: "Análise estática reversa", icon: "activity", group: "Análises W3", home: "w3Sbom" },
-  { view: "w3Detection", label: "Detecções", icon: "radar", group: "Análises W3", home: "w3Malware" },
-  { view: "w3Hunt", label: "Caçada", icon: "radar", group: "Análises W3", home: "w3Malware" },
-  { view: "w3Incident", label: "Incidentes", icon: "radar", group: "Análises W3", home: "w3Malware" },
-  { view: "w3Governance", label: "Governança", icon: "settings", group: "Análises W3", home: "w3Privacy" },
-  { view: "w3Reliability", label: "Confiabilidade", icon: "activity", group: "Análises W3", home: "w3Privacy" },
+  { view: "w3Part", label: "Partições", icon: "list", group: "Segurança", home: "w3Acq" },
+  { view: "w3Win", label: "Artefatos Windows", icon: "files", group: "Segurança", home: "w3Acq" },
+  { view: "w3Unix", label: "Artefatos Unix", icon: "files", group: "Segurança", home: "w3Acq" },
+  { view: "w3Browser", label: "Navegadores", icon: "files", group: "Segurança", home: "w3Macos" },
+  { view: "w3Mobile", label: "Dispositivos móveis", icon: "files", group: "Segurança", home: "w3Macos" },
+  { view: "w3Documents", label: "Documentos", icon: "files", group: "Segurança", home: "w3Macos" },
+  { view: "w3ContainerAudit", label: "Contêineres", icon: "globe", group: "Segurança", home: "w3CloudAudit" },
+  { view: "w3NetworkReview", label: "Revisão de rede", icon: "globe", group: "Segurança", home: "w3CloudAudit" },
+  { view: "w3ProtocolReview", label: "Revisão de protocolos", icon: "globe", group: "Segurança", home: "w3CloudAudit" },
+  { view: "w3VulnContext", label: "Contexto de vulnerabilidades", icon: "activity", group: "Segurança", home: "w3Sbom" },
+  { view: "w3VulnLifecycle", label: "Ciclo de vulnerabilidades", icon: "activity", group: "Segurança", home: "w3Sbom" },
+  { view: "w3SupplyChain", label: "Cadeia de suprimentos", icon: "activity", group: "Segurança", home: "w3Sbom" },
+  { view: "w3CodeAudit", label: "Auditoria de código", icon: "activity", group: "Segurança", home: "w3Sbom" },
+  { view: "w3IacAudit", label: "Auditoria de IaC", icon: "activity", group: "Segurança", home: "w3Sbom" },
+  { view: "w3ReverseStatic", label: "Análise estática reversa", icon: "activity", group: "Segurança", home: "w3Sbom" },
+  { view: "w3Detection", label: "Detecções", icon: "radar", group: "Segurança", home: "w3Malware" },
+  { view: "w3Hunt", label: "Caçada", icon: "radar", group: "Segurança", home: "w3Malware" },
+  { view: "w3Incident", label: "Incidentes", icon: "radar", group: "Segurança", home: "w3Malware" },
+  { view: "w3Governance", label: "Governança", icon: "settings", group: "Segurança", home: "w3Privacy" },
+  { view: "w3Reliability", label: "Confiabilidade", icon: "activity", group: "Segurança", home: "w3Privacy" },
 ];
 
 /* One registry feeds labels, groups, tabs and the command palette, so an
@@ -341,6 +328,18 @@ const ICON_PATHS = {
   overview: "M5.7 3.5h2.6a2.2 2.2 0 0 1 2.2 2.2v3.6a2.2 2.2 0 0 1 -2.2 2.2h-2.6a2.2 2.2 0 0 1 -2.2 -2.2v-3.6a2.2 2.2 0 0 1 2.2 -2.2zM15.7 3.5h2.6a2.2 2.2 0 0 1 2.2 2.2v.6a2.2 2.2 0 0 1 -2.2 2.2h-2.6a2.2 2.2 0 0 1 -2.2 -2.2v-.6a2.2 2.2 0 0 1 2.2 -2.2zM15.7 11.5h2.6a2.2 2.2 0 0 1 2.2 2.2v4.6a2.2 2.2 0 0 1 -2.2 2.2h-2.6a2.2 2.2 0 0 1 -2.2 -2.2v-4.6a2.2 2.2 0 0 1 2.2 -2.2zM5.7 14.5h2.6a2.2 2.2 0 0 1 2.2 2.2v1.6a2.2 2.2 0 0 1 -2.2 2.2h-2.6a2.2 2.2 0 0 1 -2.2 -2.2v-1.6a2.2 2.2 0 0 1 2.2 -2.2z",
   investigations: "M20.5 10.5V9.4a2 2 0 0 0-2-2h-5.2a2 2 0 0 1-1.5-.7l-.9-1.1A2 2 0 0 0 9.4 5H5.5a2 2 0 0 0-2 2v10.5a2 2 0 0 0 2 2H11M13.3 15.8a3 3 0 1 0 6 0a3 3 0 1 0 -6 0zM18.5 18 20.5 20",
   activity: "M3.5 12a8.5 8.5 0 1 0 2.5-6M6 2.9V6h3.1M12 7.8v4.4l3 1.9",
+  mail: "M5.5 5.5h13a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-13a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2zM4 7l8 6l8 -6",
+  bank: "M3.5 9.5 12 4.5l8.5 5M5 9.5h14M6.5 12v5.5M10 12v5.5M14 12v5.5M17.5 12v5.5M4 20h16",
+  pin: "M12 21s-6.5-6.1-6.5-11a6.5 6.5 0 1 1 13 0c0 4.9-6.5 11-6.5 11zM9.8 10a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0z",
+  link: "M10.2 13.8a3.6 3.6 0 0 0 5.1 0l3.1-3.1a3.6 3.6 0 0 0 -5.1 -5.1l-1 1M13.8 10.2a3.6 3.6 0 0 0 -5.1 0l-3.1 3.1a3.6 3.6 0 0 0 5.1 5.1l1 -1",
+  external: "M13.5 4.5h6v6M19.5 4.5l-8 8M17.5 13.5v4a2 2 0 0 1 -2 2h-9a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2h4",
+  server: "M5.5 4h13a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1 -1.5 1.5h-13A1.5 1.5 0 0 1 4 8.5v-3A1.5 1.5 0 0 1 5.5 4zM5.5 14h13a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1 -1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-3A1.5 1.5 0 0 1 5.5 14zM7.5 7h.01M7.5 17h.01",
+  shield: "M12 3.5l7 2.8v5.2c0 4.3-3 7.7-7 9c-4-1.3-7-4.7-7-9V6.3zM9.2 12l2 2l3.8-4",
+  phone: "M8 3.5h8a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1 -1.5 1.5H8A1.5 1.5 0 0 1 6.5 19V5A1.5 1.5 0 0 1 8 3.5zM11 17.5h2",
+  code: "M8.5 7.5 4 12l4.5 4.5M15.5 7.5 20 12l-4.5 4.5M13.5 5l-3 14",
+  star: "M12 3.8l2.5 5.1 5.6.8-4.05 3.95.95 5.6L12 16.6l-5 2.65.95-5.6L3.9 9.7l5.6-.8z",
+  crosshair: "M5 12a7 7 0 1 0 14 0a7 7 0 1 0 -14 0zM12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z",
+  lock: "M7 10.5V8a5 5 0 0 1 10 0v2.5M6.5 10.5h11a1.5 1.5 0 0 1 1.5 1.5v6.5a1.5 1.5 0 0 1 -1.5 1.5h-11A1.5 1.5 0 0 1 5 18.5V12a1.5 1.5 0 0 1 1.5 -1.5z",
   entities: "M12 3.2l7.3 4.1v8.4L12 20.8l-7.3-4.1V7.3zM4.9 7.5 12 11.6l7.1-4.1M12 11.6v9",
   indicators: "M5.8 12a6.2 6.2 0 1 0 12.4 0a6.2 6.2 0 1 0 -12.4 0zM10.6 12a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0zM12 2.8v2.8M12 18.4v2.8M2.8 12h2.8M18.4 12h2.8",
   files: "M13.5 3.5H7a2.5 2.5 0 0 0-2.5 2.5v12A2.5 2.5 0 0 0 7 20.5h10a2.5 2.5 0 0 0 2.5-2.5V9.5zM13.5 3.5V8a1.5 1.5 0 0 0 1.5 1.5h4.5M8.5 13.5h7M8.5 17h4",
@@ -1850,7 +1849,9 @@ function handleHistoryNavigation() {
   });
 }
 
-function go(...parts) {
+function go(...given) {
+  // A missing optional id (go("graph", undefined)) adds no segment.
+  const parts = given.filter((part) => part !== undefined && part !== null);
   // An optional trailing "?..." is the query string, not a path segment.
   const queryAt = parts.findIndex((part) => typeof part === "string" && part.startsWith("?"));
   const query = queryAt === -1 ? "" : parts[queryAt].slice(1);
@@ -1885,16 +1886,22 @@ async function route() {
   viewRoot.dataset.view = view;
   viewRoot.dataset.detail = params.length ? "true" : "false";
   setLoading(true);
-  viewRoot.replaceChildren();
+  // Each navigation renders into its own frame. A slower render from an
+  // earlier navigation (boot + click, a double click) then fills a frame no
+  // longer on screen instead of adding a second copy of the view.
+  const frame = document.createElement("div");
+  frame.className = "view-frame";
+  viewRoot.replaceChildren(frame);
   try {
     const tabHost = document.querySelector("#area-tabs-host");
     if (tabHost) {
       tabHost.dataset.view = view;
       tabHost.replaceChildren(...[areaTabs(view, params)].filter(Boolean));
     }
-    await G.views[view](viewRoot, params);
+    await G.views[view](frame, params);
   } catch (error) {
-    viewRoot.replaceChildren(
+    if (!frame.isConnected) return;
+    frame.replaceChildren(
       errorState({
         title: "Não foi possível carregar esta tela",
         message: error.message,
@@ -1902,10 +1909,12 @@ async function route() {
       }),
     );
   } finally {
-    setLoading(false);
-    viewRoot.focus({ preventScroll: true });
-    window.requestAnimationFrame(() => viewRoot.classList.add("is-ready"));
+    if (frame.isConnected) setLoading(false);
   }
+  // A newer navigation owns the screen now: leave focus and scroll to it.
+  if (!frame.isConnected) return;
+  viewRoot.focus({ preventScroll: true });
+  window.requestAnimationFrame(() => viewRoot.classList.add("is-ready"));
   window.scrollTo({ top: 0, behavior: "auto" });
   viewRoot.scrollTop = 0;
 }
