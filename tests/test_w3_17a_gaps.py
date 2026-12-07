@@ -16,9 +16,10 @@ from __future__ import annotations
 import ast
 import inspect
 import pathlib
+import sys
 import unittest
 
-from garbage_intel import capa_import, malware_triage as mt, static_triage as st
+from garbage_intel import capa_import, static_triage as st
 from garbage_intel.modules import fuzzy_hash
 
 from tests.test_w3_17a import PE
@@ -27,7 +28,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 IDS = [f"G-{number:04d}" for number in range(801, 818)]
 W3_DOC = (ROOT / "docs" / "W3_17A.md").read_text(encoding="utf-8")
 AUDIT_DOC = ROOT / "docs" / "W10_GAP_17A.md"
-MT_SOURCE = (ROOT / "garbage_intel" / "malware_triage.py").read_text(encoding="utf-8")
 ST_SOURCE = (ROOT / "garbage_intel" / "static_triage.py").read_text(encoding="utf-8")
 
 # Public entry points of the W3-17A module and the catalogue idea each one
@@ -88,26 +88,26 @@ def _capa_report(rule: str = "synthetic/rule") -> dict:
 
 def _results():
     """One deterministic synthetic result per implemented entry point."""
-    imported = mt.import_floss_json({"strings": [{"value": "text", "offset": 4}]})
-    parsed = mt.parse_pe_imports(PE)
+    imported = st.import_floss_json({"strings": [{"value": "text", "offset": 4}]})
+    parsed = st.parse_pe_imports(PE)
     tlsh = "T1E143029E878CCCD02DDB0B2488B3F246EBFC7966754E8B9B26BDC9594F064F75424602"
     return [
         imported,
-        mt.associate_offsets_with_sections(imported, [{"name": ".rdata", "start": 0, "end": 16}]),
-        mt.classify_strings(["plain", "4142434445464748"]),
-        mt.detect_packer_markers(b"UPX0"),
-        mt.separate_packer_marker({"name": "UPX", "marker": "UPX0"}),
-        mt.import_malwarebazaar_metadata({"reference": "operator-note"}),
-        mt.import_public_sample_metadata({"reference": "operator-note"}),
-        mt.fuzzy_distance_report(tlsh, tlsh),
-        mt.detect_magic_family(b"MZ"),
-        mt.audit_declared_extensions([{"name": "a.exe", "data": b"MZ"}]),
-        mt.parse_pe_resources(PE),
-        mt.extract_build_metadata(PE),
-        mt.analyze_timestamp_anomalies([0], as_of=1700000000),
+        st.associate_offsets_with_sections(imported, [{"name": ".rdata", "start": 0, "end": 16}]),
+        st.classify_strings(["plain", "4142434445464748"]),
+        st.detect_packer_markers(b"UPX0"),
+        st.separate_packer_marker({"name": "UPX", "marker": "UPX0"}),
+        st.import_malwarebazaar_metadata({"reference": "operator-note"}),
+        st.import_public_sample_metadata({"reference": "operator-note"}),
+        st.fuzzy_distance_report(tlsh, tlsh),
+        st.detect_magic_family(b"MZ"),
+        st.audit_declared_extensions([{"name": "a.exe", "data": b"MZ"}]),
+        st.parse_pe_resources(PE),
+        st.extract_build_metadata(PE),
+        st.analyze_timestamp_anomalies([0], as_of=1700000000),
         parsed,
-        mt.classify_sensitive_imports(parsed),
-        mt.group_apis_by_subsystem(parsed),
+        st.classify_sensitive_imports(parsed),
+        st.group_apis_by_subsystem(parsed),
     ]
 
 
@@ -133,8 +133,8 @@ class DocumentationCoverageTests(unittest.TestCase):
                 self.assertIn(identifier, W3_DOC)
                 self.assertIn(identifier, audit)
 
-    def test_public_docstrings_cite_their_ids_in_both_modules(self):
-        for module in (mt, st):
+    def test_public_docstrings_cite_their_ids(self):
+        for module in (st,):
             for name, expected in REQUIRED_IDS.items():
                 doc = inspect.getdoc(getattr(module, name)) or ""
                 for identifier in expected:
@@ -145,23 +145,23 @@ class DocumentationCoverageTests(unittest.TestCase):
         for identifier, (module, function) in SKIPPED_HOMES.items():
             with self.subTest(identifier=identifier):
                 self.assertTrue(hasattr(module, function))
-                self.assertNotIn(f"def {function}(", MT_SOURCE)
                 self.assertNotIn(f"def {function}(", ST_SOURCE)
 
 
 class OfflineBoundaryTests(unittest.TestCase):
     def test_module_imports_only_stdlib_and_read_only_siblings(self):
-        tree = ast.parse(MT_SOURCE)
+        tree = ast.parse(ST_SOURCE)
         imported = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 imported.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 imported.add((node.module or "").split(".")[0])
-        self.assertLessEqual(imported, ALLOWED_IMPORTS, imported - ALLOWED_IMPORTS)
+        allowed = set(sys.stdlib_module_names) | {"errors", "modules"}
+        self.assertLessEqual(imported, allowed, imported - allowed)
 
     def test_no_file_network_or_process_calls(self):
-        tree = ast.parse(MT_SOURCE)
+        tree = ast.parse(ST_SOURCE)
         used = {
             node.func.id for node in ast.walk(tree)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -173,20 +173,6 @@ class OfflineBoundaryTests(unittest.TestCase):
         for result in _results():
             _walk_flags(result, violations)
         self.assertEqual(violations, [])
-
-    def test_unified_module_keeps_the_same_g080x_behaviour(self):
-        args = [
-            ([{"dll": "KERNEL32.DLL", "functions": [{"name": "RegSetValueExW"}]}],),
-            ([{"dll": "CUSTOM.DLL", "functions": [{"name": "CreateFileW"}]}],),
-            ({"strings": [{"value": "a", "offset": 4}, {"value": "b"}]},),
-        ]
-        for pair in ((mt.classify_sensitive_imports, st.classify_sensitive_imports),
-                     (mt.group_apis_by_subsystem, st.group_apis_by_subsystem),
-                     (mt.import_floss_json, st.import_floss_json)):
-            for values in args:
-                with self.subTest(function=pair[0].__name__, values=values[:1]):
-                    self.assertEqual(pair[0](*values), pair[1](*values))
-
 
 class NominalScenarioTests(unittest.TestCase):
     def test_g0801_imports_capa_report(self):
@@ -208,83 +194,83 @@ class NominalScenarioTests(unittest.TestCase):
         self.assertEqual(result["counts"]["removed"], 1)
 
     def test_g0804_links_declared_offsets_without_inventing_any(self):
-        report = mt.import_floss_json({"strings": [{"value": "txt", "offset": "0x10"}]})
-        linked = mt.associate_offsets_with_sections(
+        report = st.import_floss_json({"strings": [{"value": "txt", "offset": "0x10"}]})
+        linked = st.associate_offsets_with_sections(
             report, [{"name": ".rdata", "start": 0, "end": 32}]
         )
         self.assertEqual(linked["strings"][0]["sections"], [".rdata"])
-        self.assertEqual(mt.import_floss_json([{"value": "txt"}])["strings"][0]["offsets"], [])
+        self.assertEqual(st.import_floss_json([{"value": "txt"}])["strings"][0]["offsets"], [])
 
     def test_g0805_classifies_text_without_decoding(self):
-        result = mt.classify_strings(["abc", "4142434445464748"])
+        result = st.classify_strings(["abc", "4142434445464748"])
         self.assertEqual(result["groups"]["ascii"], ["abc"])
         self.assertEqual(result["groups"]["hex"], ["4142434445464748"])
         self.assertFalse(result["decode_attempted"])
 
     def test_g0806_finds_signatures_only(self):
-        result = mt.detect_packer_markers(b"UPX0")
+        result = st.detect_packer_markers(b"UPX0")
         self.assertEqual(result["markers"][0]["name"], "UPX")
         self.assertEqual(result["checked_signatures"], 13)
 
     def test_g0807_separates_marker_from_intent(self):
-        result = mt.separate_packer_marker({"name": "UPX", "marker": "UPX0"})
+        result = st.separate_packer_marker({"name": "UPX", "marker": "UPX0"})
         self.assertIsNone(result["intent"])
         self.assertEqual(result["intent_inference"], "not_inferred")
 
     def test_g0808_requires_reference_and_stays_offline(self):
-        result = mt.import_malwarebazaar_metadata({"reference": "note", "sha256": "a" * 64})
+        result = st.import_malwarebazaar_metadata({"reference": "note", "sha256": "a" * 64})
         self.assertEqual(result["entries"][0]["hashes"]["sha256"], "a" * 64)
         self.assertFalse(result["entries"][0]["network_access"])
 
     def test_g0809_transcribes_public_metadata_without_fetching(self):
-        result = mt.import_public_sample_metadata([{"reference": "note", "source": "public"}])
+        result = st.import_public_sample_metadata([{"reference": "note", "source": "public"}])
         self.assertEqual(result["entries"][0]["source"], "public")
         self.assertFalse(result["downloaded"])
 
     def test_g0810_reuses_existing_digest_algorithms(self):
         digests = fuzzy_hash.similarity_digests(b"alpha beta gamma delta")
-        report = mt.fuzzy_distance_report(digests, digests)
+        report = st.fuzzy_distance_report(digests, digests)
         self.assertEqual(report["parameters"]["engine"], "garbage_intel.modules.fuzzy_hash")
         self.assertFalse(report["parameters"]["sample_executed"])
 
     def test_g0811_shows_distances_limits_and_errors(self):
         tlsh = "T1E143029E878CCCD02DDB0B2488B3F246EBFC7966754E8B9B26BDC9594F064F75424602"
-        report = mt.fuzzy_distance_report(tlsh, tlsh)
+        report = st.fuzzy_distance_report(tlsh, tlsh)
         self.assertEqual(report["tlsh"]["value"], 0)
         self.assertTrue(report["close"]["tlsh"])
-        self.assertIn("error", mt.fuzzy_distance_report("bad", "bad")["tlsh"])
+        self.assertIn("error", st.fuzzy_distance_report("bad", "bad")["tlsh"])
 
     def test_g0812_detects_magic_and_flags_disguise(self):
-        result = mt.audit_declared_extensions([{"name": "a.exe", "data": b"%PDF-1.7"}])
+        result = st.audit_declared_extensions([{"name": "a.exe", "data": b"%PDF-1.7"}])
         self.assertTrue(result["items"][0]["mismatch"])
-        self.assertEqual(mt.detect_magic_family(b"MZ")["families"], ["pe"])
+        self.assertEqual(st.detect_magic_family(b"MZ")["families"], ["pe"])
 
     def test_g0813_reads_resources_without_loading_manifest_xml(self):
-        result = mt.parse_pe_resources(PE)
+        result = st.parse_pe_resources(PE)
         self.assertEqual(result["version_info"]["file_version"], "1.2.3.4")
         self.assertFalse(result["manifests"][0]["xml_loaded"])
 
     def test_g0814_never_infers_creation_date(self):
-        result = mt.extract_build_metadata(PE)
+        result = st.extract_build_metadata(PE)
         self.assertEqual(result["timestamp"]["raw"], 1600000000)
         self.assertFalse(result["creation_date_inferred"])
 
     def test_g0815_explains_anomalies_without_accusation(self):
-        result = mt.analyze_timestamp_anomalies([0], as_of=1700000000)
+        result = st.analyze_timestamp_anomalies([0], as_of=1700000000)
         kinds = {item["kind"] for item in result["items"][0]["anomalies"]}
         self.assertIn("zero_timestamp", kinds)
         self.assertTrue(all(item["explanation"] for item in result["items"][0]["anomalies"]))
         self.assertFalse(result["is_confirmation"])
 
     def test_g0816_classifies_imported_apis_as_indicators(self):
-        result = mt.classify_sensitive_imports(mt.parse_pe_imports(PE))
+        result = st.classify_sensitive_imports(st.parse_pe_imports(PE))
         self.assertEqual(result["groups"]["registry"], ["RegOpenKeyExW"])
         self.assertTrue(all(match["is_indicator_only"] for match in result["matches"]))
 
     def test_g0817_groups_known_dlls_and_leaves_unknowns_ungrouped(self):
-        result = mt.group_apis_by_subsystem(mt.parse_pe_imports(PE))
+        result = st.group_apis_by_subsystem(st.parse_pe_imports(PE))
         self.assertEqual(result["subsystems"]["base_system"]["dlls"], ["KERNEL32.DLL"])
-        other = mt.group_apis_by_subsystem(
+        other = st.group_apis_by_subsystem(
             [{"dll": "UNKNOWN.DLL", "functions": [{"name": "CreateFileW"}]}]
         )
         self.assertEqual(other["ungrouped"][0]["reason"], "dll_sem_subsistema_documentado")
@@ -292,7 +278,7 @@ class NominalScenarioTests(unittest.TestCase):
 
 class RegressionTests(unittest.TestCase):
     def test_g0804_truncation_is_reported_as_a_warning(self):
-        report = mt.import_floss_json(
+        report = st.import_floss_json(
             {"strings": [{"value": f"s{index}"} for index in range(600)]}
         )
         self.assertEqual(report["total"], 500)
@@ -304,7 +290,7 @@ class RegressionTests(unittest.TestCase):
 
     def test_g0816_api_in_two_categories_appears_in_both(self):
         imports = [{"dll": "advapi32.dll", "functions": [{"name": "RegSetValueExW"}]}]
-        for module in (mt, st):
+        for module in (st,):
             with self.subTest(module=module.__name__):
                 result = module.classify_sensitive_imports(imports)
                 self.assertEqual(result["groups"]["registry"], ["RegSetValueExW"])
@@ -313,12 +299,12 @@ class RegressionTests(unittest.TestCase):
 
     def test_g0817_all_documented_functionalities_are_exposed(self):
         imports = [{"dll": "advapi32.dll", "functions": [{"name": "RegSetValueExW"}]}]
-        result = mt.group_apis_by_subsystem(imports)
+        result = st.group_apis_by_subsystem(imports)
         self.assertEqual(
             result["subsystems"]["security_and_registry"]["declared_functionalities"],
             ["persistence", "registry"],
         )
-        unknown = mt.group_apis_by_subsystem(
+        unknown = st.group_apis_by_subsystem(
             [{"dll": "UNKNOWN.DLL", "functions": [{"name": "RegSetValueExW"}]}]
         )
         self.assertEqual(
@@ -326,7 +312,7 @@ class RegressionTests(unittest.TestCase):
         )
 
     def test_g0812_pe_magic_is_decodable_and_detected(self):
-        for module in (mt, st):
+        for module in (st,):
             with self.subTest(module=module.__name__):
                 for signature in module.MAGIC_SIGNATURES:
                     bytes.fromhex(signature["pattern"])

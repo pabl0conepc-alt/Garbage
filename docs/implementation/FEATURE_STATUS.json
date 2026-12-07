@@ -63,7 +63,7 @@
     "58726-58806"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/static_triage.py:1209` and `garbage_intel/malware_triage.py:1168` (`analyze_timestamp_anomalies`); `garbage_intel/temporal_hunt.py:543`; `tests/test_w3_17a.py:353`, `tests/test_w3_19b.py:29`",
+   "evidence": "`garbage_intel/static_triage.py:1209` (`analyze_timestamp_anomalies`); `garbage_intel/temporal_hunt.py:543`; `tests/test_w3_17a.py:353`, `tests/test_w3_19b.py:29`",
    "notes": "Anomaly/change detection on temporal data with explicit explanations."
   },
   "Anomalias — explicar séries temporais": {
@@ -513,7 +513,7 @@
     "50869-50949"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/malware_triage.py:351` (`classify_strings`, FLOSS strings by encoding), `:1403` (`classify_sensitive_imports`); `garbage_intel/capa_import.py:192-242` (preserves `namespace`, `attack`, `confidence`, no classifier); `docs/W3_17A.md:14,25`",
+   "evidence": "`garbage_intel/static_triage.py:406` (`classify_strings`, FLOSS strings by encoding), `:1443` (`classify_sensitive_imports`); `garbage_intel/capa_import.py:192-242` (preserves `namespace`, `attack`, `confidence`, no classifier); `docs/W3_17A.md:14,25`",
    "notes": "Classifiers exist for strings and PE imports only; capa capabilities are preserved, not classified into a taxonomy."
   },
   "Capacidades de malware — comparar features estáticas": {
@@ -583,7 +583,7 @@
     "51274-51354"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/reverse_static.py:3829` (`index_strings`: section/offset index); `tests/test_w3_16b.py:515`; `garbage_intel/static_triage.py:4408` (`static_indicator_catalog`); `tests/test_w3_17c.py:261`; `garbage_intel/malware_triage.py:256` (`associate_offsets_with_sections`)",
+   "evidence": "`garbage_intel/reverse_static.py:3829` (`index_strings`: section/offset index); `tests/test_w3_16b.py:515`; `garbage_intel/static_triage.py:4408` (`static_indicator_catalog`); `tests/test_w3_17c.py:261`; `garbage_intel/static_triage.py:312` (`associate_offsets_with_sections`)",
    "notes": "String-level and catalog indexes exist; no index keyed by CAPA rule/namespace/ATT&CK with stable lookup for static features."
   },
   "Capacidades de malware — inventariar features estáticas": {
@@ -2213,7 +2213,7 @@
     "48844-48924"
    ],
    "proposal_count": 81,
-   "evidence": "`garbage_intel/modules/file_intel.py:1888` (`similar_file_analyses`, TLSH/ssdeep/pHash ranking); `garbage_intel/malware_triage.py:565` (`fuzzy_distance_report`, G-0811); `garbage_intel/modules/correlation.py:20` (`correlate_indicators`); `docs/W3_17A.md:19-20`; `tests/test_fuzzy_hash.py:189`, `tests/test_geoint.py:75`, `tests/test_w3_17a.py:282`",
+   "evidence": "`garbage_intel/modules/file_intel.py:1888` (`similar_file_analyses`, TLSH/ssdeep/pHash ranking); `garbage_intel/static_triage.py:616` (`fuzzy_distance_report`, G-0811); `garbage_intel/modules/correlation.py:20` (`correlate_indicators`); `docs/W3_17A.md:19-20`; `tests/test_fuzzy_hash.py:189`, `tests/test_geoint.py:75`, `tests/test_w3_17a.py:282`",
    "notes": "File-level similarity/indicator correlation primitives exist and are tested (byte-level and visual only, `garbage_intel/modules/file_intel.py:1938`); no dedicated ELF/PE/Mach-O correlation flow with per-field provenance across the nine backlog output formats. Correlation is of files, not people — no policy issue."
   },
   "Executáveis — detectar alterações ELF/PE/Mach-O": {
@@ -6663,7 +6663,7 @@
     "36370-36450"
    ],
    "proposal_count": 81,
-   "evidence": "Same plan docs as #15; `garbage_intel/static_triage.py:1169`/`garbage_intel/malware_triage.py:1169` detect timestamp anomalies in executables, not video frames; no video-change detector found.",
+   "evidence": "Same plan docs as #15; `garbage_intel/static_triage.py:1209` detect timestamp anomalies in executables, not video frames; no video-change detector found.",
    "notes": "Adjacent anomaly detection is unrelated to frame streams; operation remains part of the planned `media-forensics` module."
   },
   "Vídeo — explicar frames e timestamps": {

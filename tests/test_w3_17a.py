@@ -8,7 +8,7 @@ import struct
 import unittest
 
 from garbage_intel.errors import ValidationError
-from garbage_intel.malware_triage import (
+from garbage_intel.static_triage import (
     analyze_timestamp_anomalies,
     associate_offsets_with_sections,
     audit_declared_extensions,
