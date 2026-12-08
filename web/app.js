@@ -53,6 +53,7 @@ G.NAV = [
     items: [
       { view: "multisearch", label: "Pesquisa multifonte", tab: "Pesquisa", icon: "radar", module: "intel-orchestrator" },
       { view: "graph", label: "Grafo de relacionamentos", tab: "Grafo", icon: "graph", module: "relationship-graph" },
+      { view: "catalog", label: "Catálogo de funções", tab: "Catálogo", icon: "list" },
     ],
   },
   {

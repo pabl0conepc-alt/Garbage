@@ -217,6 +217,31 @@
     ready: ["Pronto", "success"],
   };
 
+  /* Phone mentions: quoted-text search of the number across public
+     sources, via POST /api/intel/phone-mentions. Runs once per value,
+     only after the main run finishes, and only for phone artifacts.
+     It never identifies the line owner: it only shows where the quoted
+     number was cited (title/URL/snippet) or "Sem ocorrência". */
+  const PHONE_MENTION_SOURCES = [
+    "qwant", "grep.app", "bluesky", "temphone", "brave-search", "crossref",
+    "exa", "gdelt-news", "google-cse", "hackernews", "openalex", "tavily", "wikipedia",
+  ];
+  const PHONE_MENTION_NAMES = {
+    qwant: "Qwant",
+    "grep.app": "grep.app",
+    bluesky: "Bluesky",
+    temphone: "TemPhone",
+    "brave-search": "Brave Search",
+    crossref: "Crossref",
+    exa: "Exa",
+    "gdelt-news": "GDELT (notícias)",
+    "google-cse": "Google (busca personalizada)",
+    hackernews: "Hacker News",
+    openalex: "OpenAlex",
+    tavily: "Tavily",
+    wikipedia: "Wikipedia",
+  };
+
   const TYPE_LABELS = {
     domain: "Domínio", ipv4: "IPv4", ipv6: "IPv6", cidr: "CIDR", url: "URL", email: "E-mail",
     md5: "MD5", sha1: "SHA-1", sha256: "SHA-256", asn: "ASN", cve: "CVE",
@@ -1326,6 +1351,135 @@
       ];
     }
 
+    function phoneMentionBadge(source) {
+      const items = source.items || [];
+      if (source.status === "ok") {
+        return items.length ? badge(count(items.length, "menção", "menções"), "success") : badge("Sem ocorrência", "neutral");
+      }
+      if (source.status === "empty") return badge("Sem ocorrência", "neutral");
+      if (source.status === "error") return badge("Erro", "danger");
+      if (source.status === "key-missing") return badge("Chave não configurada", "neutral");
+      if (source.status === "network-disabled") return badge("Rede desativada", "warning");
+      return badge(source.status || "Indisponível", "neutral");
+    }
+
+    function phoneMentionSource(source) {
+      const items = source.items || [];
+      const name = PHONE_MENTION_NAMES[source.id] || source.name || source.id;
+      const body = [];
+      if (source.status === "error") {
+        body.push(el("p", { class: "source-row-error" }, source.error ? G.translateError(source.error) : "Erro na consulta."));
+      } else if (!items.length) {
+        body.push(el("p", { class: "dossier-muted" }, "Sem ocorrência"));
+      } else {
+        body.push(
+          el(
+            "ul",
+            { class: "dossier-list" },
+            ...items.map((item) =>
+              el(
+                "li",
+                {},
+                item.url
+                  ? el("a", { href: item.url, target: "_blank", rel: "noopener noreferrer" }, item.title || item.url)
+                  : el("span", {}, item.title || "Sem título"),
+                item.snippet ? el("p", { class: "dossier-muted" }, item.snippet) : null,
+              ),
+            ),
+          ),
+        );
+      }
+      return el(
+        "section",
+        { class: "dossier-block phone-mention-source", "aria-label": name },
+        el("div", {}, el("h3", { class: "dossier-block-title" }, name), phoneMentionBadge(source)),
+        ...body,
+      );
+    }
+
+    function phoneMentionsContent(mentions) {
+      const subtitle =
+        "Busca pelo número entre aspas em fontes públicas. Mostra onde o número foi citado — não identifica o dono da linha.";
+      if (mentions.busy && !mentions.result && !mentions.error) {
+        return [
+          panel(
+            { title: "Menções ao número na web" },
+            el("p", { class: "dossier-muted" }, subtitle),
+            loadingBlock("Buscando menções ao número…"),
+          ),
+        ];
+      }
+      if (mentions.error && !mentions.result) {
+        return [
+          panel(
+            { title: "Menções ao número na web" },
+            el("p", { class: "dossier-muted" }, subtitle),
+            G.inlineError(mentions.error),
+            ...PHONE_MENTION_SOURCES.map((id) =>
+              el(
+                "section",
+                { class: "dossier-block phone-mention-source", "aria-label": PHONE_MENTION_NAMES[id] },
+                el("div", {}, el("h3", { class: "dossier-block-title" }, PHONE_MENTION_NAMES[id]), badge("Indisponível", "neutral")),
+                el("p", { class: "dossier-muted" }, "Sem ocorrência"),
+              ),
+            ),
+          ),
+        ];
+      }
+      const result = mentions.result || {};
+      const order = (id) => {
+        const index = PHONE_MENTION_SOURCES.indexOf(id);
+        return index === -1 ? PHONE_MENTION_SOURCES.length : index;
+      };
+      const sources = [...(result.sources || [])].sort((a, b) => order(a.id) - order(b.id));
+      return [
+        panel(
+          { title: "Menções ao número na web" },
+          el("p", { class: "dossier-muted" }, subtitle),
+          result.quoted ? el("p", {}, "Busca por ", el("code", {}, result.quoted), " em fontes públicas.") : null,
+          ...sources.map((source) => phoneMentionSource(source)),
+        ),
+      ];
+    }
+
+    /* Kept per value so the panel survives the redraws of showRun. */
+    function phoneMentionsBlock(run) {
+      if (run.query_type !== "phone" || run.status === "running") return null;
+      const mentions = ((state.phoneMentions ||= {}))[run.query_value] ||= {
+        started: false, busy: false, result: null, error: "",
+      };
+      const host = el("section", { class: "phone-mentions", "aria-label": "Menções ao número na web" });
+      const draw = () => host.replaceChildren(...phoneMentionsContent(mentions));
+      if (!mentions.started) {
+        mentions.started = true;
+        mentions.busy = true;
+        draw();
+        // The number goes in the POST body, never in the URL, so it
+        // does not land in logs.
+        api("/api/intel/phone-mentions", { method: "POST", body: JSON.stringify({ number: run.query_value }) })
+          .then((result) => {
+            if (result && result.ok) {
+              mentions.result = result;
+              mentions.error = "";
+            } else {
+              mentions.result = null;
+              mentions.error = (result && result.error) || "Resposta inválida do servidor.";
+            }
+          })
+          .catch((error) => {
+            mentions.result = null;
+            mentions.error = error.message;
+          })
+          .finally(() => {
+            mentions.busy = false;
+            draw();
+          });
+      } else {
+        draw();
+      }
+      return host;
+    }
+
     function graphPayload(item, sourceName) {
       return {
         value: String(item.pivot || item.value).slice(0, 300),
@@ -1400,6 +1554,8 @@
             ...configurationNotice(run),
             cards.length || live ? el("div", { class: "src-grid" }, ...cards, live) : emptyAnswer(run, dossier),
             coverageLine(run, dossier),
+            phoneMentionsBlock(run),
+            run.results.length ? rawData(run) : null,
           ),
         );
         G.hydrateIcons(resultArea);

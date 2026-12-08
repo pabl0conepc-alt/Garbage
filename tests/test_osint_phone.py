@@ -276,6 +276,54 @@ class ValidPossibleTests(unittest.TestCase):
             phone.phone_valid_possible(None)
 
 
+class SearchLinksTests(unittest.TestCase):
+    def test_tres_buscadores_tres_formatos(self):
+        links = phone.phone_search_links(BR_MOBILE)
+        self.assertEqual(len(links), 9)
+        for engine in ("google", "bing", "duckduckgo"):
+            for label in ("formatado", "digitos", "e164"):
+                url = links[f"{engine}_{label}"]
+                self.assertTrue(url.startswith("https://"), url)
+                self.assertIn("%22", url, url)
+        self.assertIn("11987654321", links["google_digitos"])
+        self.assertIn("5511987654321", links["google_e164"])
+        self.assertIn("google", links["google_formatado"])
+
+    def test_numero_invalido_levanta_erro(self):
+        with self.assertRaises(ValidationError):
+            phone.phone_search_links("abc")
+
+
+class CompanyLookupTests(unittest.TestCase):
+    def test_br_aplica_e_explica_limite(self):
+        info = phone.phone_company_lookup(BR_MOBILE)
+        self.assertTrue(info["applies"])
+        self.assertTrue(info["url"].endswith("qualempresameligou.com.br"))
+        self.assertIn("CNPJ", info["returns"])
+        self.assertIn("CPF", info["returns"])
+
+    def test_fora_br_nao_aplica(self):
+        info = phone.phone_company_lookup(US_NUMBER)
+        self.assertFalse(info["applies"])
+        self.assertIn("Brasil", info["reason"])
+
+
+class OwnerHintsTests(unittest.TestCase):
+    def test_agrega_tudo_com_limites(self):
+        hints = phone.phone_owner_hints(BR_MOBILE)
+        self.assertEqual(hints["e164"], "+5511987654321")
+        for key in ("valid", "type", "country", "carrier", "search_links",
+                    "messenger_links", "company_lookup", "name_paths", "hard_limit"):
+            self.assertIn(key, hints)
+        self.assertEqual(len(hints["name_paths"]), 5)
+        for path in hints["name_paths"]:
+            self.assertIn("path", path)
+            self.assertIn("reveals", path)
+            self.assertIn("limit", path)
+        self.assertIn("LGPD", hints["hard_limit"])
+        self.assertEqual(len(hints["search_links"]), 9)
+
+
 class OfflineTests(unittest.TestCase):
     def test_fetch_padrao_e_o_do_projeto(self):
         self.assertIs(phone.FETCH, net.fetch)
@@ -293,6 +341,9 @@ class OfflineTests(unittest.TestCase):
             phone.phone_link_builders(BR_MOBILE)
             phone.phone_format_national(BR_MOBILE)
             phone.phone_valid_possible(BR_MOBILE)
+            phone.phone_search_links(BR_MOBILE)
+            phone.phone_company_lookup(BR_MOBILE)
+            phone.phone_owner_hints(BR_MOBILE)
         finally:
             phone.FETCH = old
         exploding.assert_not_called()

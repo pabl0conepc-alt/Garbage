@@ -175,7 +175,8 @@ class FrontendContractTests(unittest.TestCase):
         # + 1 rota de leitura /api/system/egress = 373
         # + 9 rotas aditivas /api/git/* (somente leitura).
         # + 13 rotas /api/osint/* e 12 rotas /api/registry/* = 398.
-        self.assertEqual(len(ROUTES), 398)
+        # + 8 rotas /api/catalog/* = 406.
+        self.assertEqual(len(ROUTES), 406)
         w3 = [route for route in ROUTES if route[1].pattern.startswith("^/api/w3/")]
         self.assertEqual(len(w3), 107)
         self.assertEqual(len({route[2] for route in w3}), 107)

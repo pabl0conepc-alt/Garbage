@@ -254,6 +254,9 @@ _STATIC_FILES = {
     "views-monitors.js": "text/javascript; charset=utf-8",
     "views-sniper.js": "text/javascript; charset=utf-8",
     "views-osint.js": "text/javascript; charset=utf-8",
+    # Catálogo de funções (2.947 candidatas + 152 OSINT + 287 fontes), servido
+    # pelas rotas /api/catalog/* somente leitura.
+    "views-catalog.js": "text/javascript; charset=utf-8",
     # ETAPA 002/T009: Git screen, served only after the module guard passes in
     # the client. The route surface itself is read-only.
     "views-git.js": "text/javascript; charset=utf-8",
@@ -1728,6 +1731,176 @@ def _w3_route(
         return
     del limit  # o limite do corpo já foi aplicado por _dispatch/_body
     handler._json(200, _w3_execute(spec[1], payload))
+
+
+# --- Catálogo público (/api/catalog/*) ---------------------------------------
+# Leitura pura sobre os catálogos estáticos do projeto; sem banco, sem rede e
+# sem guarda de módulo (os dados já são públicos dentro da estação). Os
+# catálogos são importados sob demanda para não pesar a importação do api.py
+# (o candidates_catalog puxa ~190 módulos). A lista enriquecida de
+# candidatas (2.947 itens, com summary e prioridade) é montada uma só vez e
+# reutilizada entre requisições.
+
+_CATALOG_GROUPS = ("A", "B", "C", "D", "E", "F", "G", "H", "I", "J")
+_CATALOG_PRIORITIES = ("alta", "media", "baixa")
+_CATALOG_CANDIDATES: list[dict[str, str]] | None = None
+
+
+def _catalog_first_line(docstring: str | None) -> str:
+    """Primeira linha não vazia da docstring, ou "" se não houver."""
+    if not docstring:
+        return ""
+    for line in docstring.splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return ""
+
+
+def _catalog_candidates() -> list[dict[str, str]]:
+    """Lista enriquecida das 2.947 candidatas (cache em memória, montada 1x)."""
+    global _CATALOG_CANDIDATES
+    if _CATALOG_CANDIDATES is None:
+        from .modules import candidates_catalog, catalog_data
+
+        functions: dict[str, Any] = {}
+        for group_modules in candidates_catalog.GROUPS.values():
+            for _, (module, names) in group_modules.items():
+                for name in names:
+                    functions[name] = getattr(module, name)
+        items: list[dict[str, str]] = []
+        for group, module, name in candidates_catalog.list_all():
+            func = functions[name]
+            items.append(
+                {
+                    "name": name,
+                    "module": module,
+                    "group": group,
+                    "priority": catalog_data.CANDIDATE_PRIORITIES[name],
+                    "summary": _catalog_first_line(func.__doc__),
+                    "docstring": (func.__doc__ or "").strip(),
+                }
+            )
+        _CATALOG_CANDIDATES = items
+    return _CATALOG_CANDIDATES
+
+
+def _catalog_osint() -> list[dict[str, str]]:
+    """Lista enriquecida das 152 funções novas de OSINT."""
+    from .modules import osint_catalog
+
+    items: list[dict[str, str]] = []
+    for entry in osint_catalog.list_new_functions():
+        func = osint_catalog.get_function(entry["name"])
+        docstring = (func.__doc__ or "").strip() if func is not None else ""
+        items.append(
+            {
+                "name": entry["name"],
+                "module": entry["module"],
+                "group": entry["group"],
+                "summary": _catalog_first_line(docstring),
+                "docstring": docstring,
+            }
+        )
+    return items
+
+
+def _catalog_sources_all() -> list[dict[str, Any]]:
+    """286 fontes ligadas + 1 mapeada, no formato da API.
+
+    Ligadas: as 161 da primeira onda (osint_sources_registry) mais as 125
+    da segunda onda (osint_sources2_registry — 124 fontes da seção 19, com
+    o Senado Federal em duas entradas). Nome que já existe na primeira
+    onda não é repetido. Mapeada: o que resta em
+    catalog_data.MAPPED_SOURCES (só "Relays públicos Nostr").
+    """
+    from .modules import catalog_data, osint_sources2_registry, osint_sources_registry
+
+    items: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for entry in osint_sources_registry.list_sources():
+        seen_names.add(entry["name"].casefold())
+        items.append(
+            {
+                "name": entry["name"],
+                "source_key": entry["source_key"],
+                "area": entry["module"],
+                "url": entry["url"],
+                "needs_key": bool(entry["needs_key"]),
+                "status": "ligada",
+                "summary": "",
+            }
+        )
+    for entry in osint_sources2_registry.list_sources():
+        if entry["name"].casefold() in seen_names:
+            continue
+        seen_names.add(entry["name"].casefold())
+        items.append(
+            {
+                "name": entry["name"],
+                "source_key": entry["source_key"],
+                "area": entry["module"],
+                "url": entry["url"],
+                "needs_key": bool(entry["needs_key"]),
+                "status": "ligada",
+                "summary": "",
+            }
+        )
+    for entry in catalog_data.MAPPED_SOURCES:
+        items.append(
+            {
+                "name": str(entry["name"]),
+                "source_key": "",
+                "area": str(entry["area"]),
+                "url": str(entry["url"]),
+                "needs_key": bool(entry["needs_key"]),
+                "status": "mapeada",
+                "summary": str(entry["summary"]),
+            }
+        )
+    return items
+
+
+def _catalog_match(query_text: str, *fields: str) -> bool:
+    """Busca case-insensitive por substring em qualquer dos campos."""
+    if not query_text:
+        return True
+    needle = query_text.casefold()
+    return any(needle in (field or "").casefold() for field in fields)
+
+
+def _catalog_page(
+    items: list[dict[str, Any]],
+    query: dict[str, list[str]],
+    *,
+    default_limit: int | None,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Recorta a lista com limit/offset; default_limit None devolve tudo."""
+    offset = _query_int(query, "offset", 0)
+    if _query_text(query, "limit", ""):
+        limit = _query_int(query, "limit", MAX_LIST_LIMIT)
+    elif default_limit is None:
+        limit = len(items)
+    else:
+        limit = default_limit
+    return items[offset : offset + limit], limit, offset
+
+
+def _catalog_choice(
+    query: dict[str, list[str]],
+    key: str,
+    allowed: tuple[str, ...],
+    aliases: dict[str, str] | None = None,
+) -> str:
+    """Valida um parâmetro de query contra os valores permitidos (400 se inválido)."""
+    value = _query_text(query, key, "").strip()
+    if aliases and value in aliases:
+        value = aliases[value]
+    if value and value not in allowed:
+        raise ValidationError(
+            f"{key} must be one of: {', '.join(allowed)}"
+        )
+    return value
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -3235,6 +3408,179 @@ class RequestHandler(BaseHTTPRequestHandler):
     def api_osint_catalog(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
         self._module("osint-investigation")
         self._json(200, osint.describe(self.database_path))
+
+    # --- Catálogo público (/api/catalog/*) -----------------------------------
+    # Leitura pura sobre os catálogos estáticos; sem banco e sem guarda de
+    # módulo. As rotas de detalhe devolvem 404 (NOT_FOUND) quando o nome não
+    # existe; filtros inválidos devolvem 400 (VALIDATION_ERROR).
+
+    def api_catalog_stats(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        from .modules import catalog_data, osint_sources2_registry, osint_sources_registry
+
+        groups: dict[str, int] = {group: 0 for group in _CATALOG_GROUPS}
+        for item in _catalog_candidates():
+            groups[item["group"]] += 1
+        self._json(
+            200,
+            {
+                "ok": True,
+                "candidates": len(_catalog_candidates()),
+                "osint": len(_catalog_osint()),
+                "sources": len(osint_sources_registry.list_sources())
+                + len(osint_sources2_registry.list_sources()),
+                "sources_mapped": len(catalog_data.MAPPED_SOURCES),
+                "groups": groups,
+            },
+        )
+
+    def api_catalog_candidates(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        group = _catalog_choice(query, "group", _CATALOG_GROUPS)
+        priority = _catalog_choice(
+            query, "priority", _CATALOG_PRIORITIES, aliases={"média": "media"}
+        )
+        search = _query_text(query, "q", "")
+        items = [
+            {
+                "name": item["name"],
+                "module": item["module"],
+                "group": item["group"],
+                "priority": item["priority"],
+                "summary": item["summary"],
+            }
+            for item in _catalog_candidates()
+            if (not group or item["group"] == group)
+            and (not priority or item["priority"] == priority)
+            and _catalog_match(search, item["name"], item["module"], item["summary"])
+        ]
+        page, limit, offset = _catalog_page(items, query, default_limit=50)
+        self._json(
+            200,
+            {"ok": True, "total": len(items), "limit": limit, "offset": offset, "items": page},
+        )
+
+    def api_catalog_candidate_get(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        name = match.group(1)
+        for item in _catalog_candidates():
+            if item["name"] == name:
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "function": {
+                            "name": item["name"],
+                            "module": item["module"],
+                            "group": item["group"],
+                            "priority": item["priority"],
+                            "summary": item["summary"],
+                            "docstring": item["docstring"],
+                        },
+                    },
+                )
+                return
+        raise NotFoundError(f"candidate function not found: {name}")
+
+    def api_catalog_osint(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        module = _query_text(query, "module", "").strip()
+        search = _query_text(query, "q", "")
+        items = [
+            {"name": item["name"], "module": item["module"], "summary": item["summary"]}
+            for item in _catalog_osint()
+            if (not module or module.casefold() in item["module"].casefold())
+            and _catalog_match(search, item["name"], item["module"], item["summary"])
+        ]
+        page, _, _ = _catalog_page(items, query, default_limit=None)
+        self._json(200, {"ok": True, "total": len(items), "items": page})
+
+    def api_catalog_osint_get(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        name = match.group(1)
+        for item in _catalog_osint():
+            if item["name"] == name:
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "function": {
+                            "name": item["name"],
+                            "module": item["module"],
+                            "group": item["group"],
+                            "summary": item["summary"],
+                            "docstring": item["docstring"],
+                        },
+                    },
+                )
+                return
+        raise NotFoundError(f"osint function not found: {name}")
+
+    def api_catalog_sources(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        status = _catalog_choice(
+            query, "status", ("ligada", "mapeada", "todas")
+        ) or "ligada"
+        area = _query_text(query, "area", "").strip()
+        search = _query_text(query, "q", "")
+        items = [
+            {
+                "name": item["name"],
+                "area": item["area"],
+                "url": item["url"],
+                "needs_key": item["needs_key"],
+                "status": item["status"],
+            }
+            for item in _catalog_sources_all()
+            if (status == "todas" or item["status"] == status)
+            and (not area or item["area"].casefold() == area.casefold())
+            and _catalog_match(search, item["name"], item["area"], item["summary"])
+        ]
+        page, _, _ = _catalog_page(items, query, default_limit=None)
+        self._json(200, {"ok": True, "total": len(items), "items": page})
+
+    def api_catalog_source_get(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        name = unquote(match.group(1)).strip()
+        wanted = name.casefold()
+        for item in _catalog_sources_all():
+            if item["name"].casefold() == wanted or (
+                item["source_key"] and item["source_key"].casefold() == wanted
+            ):
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "source": {
+                            "name": item["name"],
+                            "area": item["area"],
+                            "url": item["url"],
+                            "needs_key": item["needs_key"],
+                            "status": item["status"],
+                            "summary": item["summary"],
+                        },
+                    },
+                )
+                return
+        raise NotFoundError(f"source not found: {name}")
+
+    def api_catalog_phone(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        # POST so the number never appears in the request log line.
+        from .modules.osint_phone2_aggregator import phone2_full_hints
+
+        if not isinstance(payload, dict):
+            raise ValidationError("o corpo precisa ser um objeto JSON")
+        _reject_unknown_fields(payload, {"number"}, "phone fields")
+        number = payload.get("number")
+        if not isinstance(number, str) or not number.strip():
+            raise ValidationError("informe o número no campo number")
+        self._json(200, {"ok": True, "phone": phone2_full_hints(number.strip())})
+
+    def api_intel_phone_mentions(self, match: re.Match[str], query: dict[str, list[str]], payload: object) -> None:
+        # POST so the number never appears in the request log line.
+        from .modules.phone_mentions import phone_mentions
+
+        if not isinstance(payload, dict):
+            raise ValidationError("o corpo precisa ser um objeto JSON")
+        _reject_unknown_fields(payload, {"number"}, "phone fields")
+        number = payload.get("number")
+        if not isinstance(number, str) or not number.strip():
+            raise ValidationError("informe o número no campo number")
+        result = phone_mentions(number.strip(), database=self.database_path)
+        self._json(200, {"ok": True, **result})
 
     def api_osint_detect(self, match: re.Match[str], query: dict[str, list[str]], payload: Any) -> None:
         # POST so the value never appears in the request log line.
@@ -5641,6 +5987,15 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str, int], ...] = (
     ("PUT", re.compile(r"^/api/intel/connectors/([a-z0-9][a-z0-9-]{1,62})$"), "api_intel_connector_put", MAX_BODY_BYTES),
     ("POST", re.compile(rf"^/api/intel/runs/{_ID_PATTERN}/cancel$"), "api_intel_run_cancel", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/osint/catalog$"), "api_osint_catalog", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/catalog/stats$"), "api_catalog_stats", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/catalog/candidates$"), "api_catalog_candidates", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/catalog/candidates/([a-z0-9_]+)$"), "api_catalog_candidate_get", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/catalog/osint$"), "api_catalog_osint", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/catalog/osint/([a-z0-9_]+)$"), "api_catalog_osint_get", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/catalog/sources$"), "api_catalog_sources", MAX_BODY_BYTES),
+    ("GET", re.compile(r"^/api/catalog/sources/(.+)$"), "api_catalog_source_get", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/catalog/phone$"), "api_catalog_phone", MAX_BODY_BYTES),
+    ("POST", re.compile(r"^/api/intel/phone-mentions$"), "api_intel_phone_mentions", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/osint/detect$"), "api_osint_detect", MAX_BODY_BYTES),
     ("GET", re.compile(r"^/api/osint/investigations$"), "api_osint_list", MAX_BODY_BYTES),
     ("POST", re.compile(r"^/api/osint/investigations$"), "api_osint_create", MAX_BODY_BYTES),

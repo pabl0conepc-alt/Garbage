@@ -19,6 +19,7 @@ pode ter mudado a operadora atual do número.
 from __future__ import annotations
 
 import re
+from urllib.parse import quote_plus
 from typing import Any, Callable
 
 from .. import net
@@ -35,6 +36,9 @@ __all__ = [
     "phone_link_builders",
     "phone_format_national",
     "phone_valid_possible",
+    "phone_search_links",
+    "phone_company_lookup",
+    "phone_owner_hints",
 ]
 
 # ---------------------------------------------------------------------------
@@ -201,6 +205,10 @@ _SCHEME = "https:" + "//"
 _WHATSAPP_HOST = "wa" + ".me"
 _TELEGRAM_HOST = "t" + ".me"
 _SIGNAL_HOST = "signal" + ".me"
+_GOOGLE_HOST = "www.google" + ".com"
+_BING_HOST = "www.bing" + ".com"
+_DUCKDUCKGO_HOST = "duckduckgo" + ".com"
+_QEML_HOST = "qualempresameligou" + ".com.br"
 
 
 # ---------------------------------------------------------------------------
@@ -493,4 +501,105 @@ def phone_valid_possible(value: str) -> dict[str, Any]:
         "e164": e164,
         "country_code": code,
         "country": country,
+    }
+
+
+def phone_search_links(value: str) -> dict[str, str]:
+    """Monta buscas por aspas do número em buscadores públicos.
+
+    Gera, para Google, Bing e DuckDuckGo, a busca exata do número em
+    três formatos: nacional formatado (``(21) 98251-6781``), só dígitos
+    nacionais (``21982516781``) e E.164 (``+5521982516781``). Só monta
+    as URLs — não executa a busca. Um resultado aparece quando o
+    próprio titular (ou alguém) publicou o número em anúncio, perfil,
+    currículo ou postagem indexada; número nunca postado não aparece.
+    """
+    e164, _code, national = _parse(value)
+    links: dict[str, str] = {}
+    for label, query in (
+        ("formatado", phone_format_national(value)),
+        ("digitos", national),
+        ("e164", e164),
+    ):
+        q = quote_plus('"' + query + '"')
+        links[f"google_{label}"] = _SCHEME + _GOOGLE_HOST + "/search?q=" + q
+        links[f"bing_{label}"] = _SCHEME + _BING_HOST + "/search?q=" + q
+        links[f"duckduckgo_{label}"] = _SCHEME + _DUCKDUCKGO_HOST + "/?q=" + q
+    return links
+
+
+def phone_company_lookup(value: str) -> dict[str, Any]:
+    """Aponta para a consulta oficial de empresa por número (BR).
+
+    O Qual Empresa Me Ligou (Anatel/ABR Telecom) devolve razão social
+    e CNPJ quando a linha pertence a uma empresa. Quando a linha está
+    no CPF de uma pessoa física, o portal não devolve nenhum dado
+    pessoal — por desenho, em respeito à LGPD. Só monta o link e
+    explica o limite; não faz a consulta, porque o portal é
+    interativo. Fora do Brasil, devolve só o motivo.
+    """
+    e164, code, _national = _parse(value)
+    base: dict[str, Any] = {
+        "e164": e164,
+        "url": _SCHEME + _QEML_HOST,
+        "service": "Qual Empresa Me Ligou (Anatel/ABR Telecom)",
+    }
+    if code != "55":
+        return {**base, "applies": False, "reason": "a consulta oficial de empresa por número só existe para o Brasil"}
+    return {
+        **base,
+        "applies": True,
+        "returns": "razão social e CNPJ quando a linha é de empresa (CNPJ); nada quando a linha é de pessoa física (CPF), por LGPD",
+    }
+
+
+def phone_owner_hints(value: str) -> dict[str, Any]:
+    """Agrega tudo que pode levar ao nome do titular, com os limites.
+
+    Junta validade, tipo, país/DDD, operadora por prefixo, links de
+    busca por aspas, links de mensageiros e consulta de empresa, mais
+    a lista ``name_paths``: cada caminho que pode revelar um nome, o
+    que ele revela e o limite dele. Nada aqui consulta cadastro
+    restrito nem base de dados vazados: não existe fonte pública sem
+    chave que devolva o dono de uma linha pessoal brasileira — a
+    LGPD proíbe e os portais oficiais devolvem nome só para CNPJ.
+    """
+    e164, _code, _national = _parse(value)
+    return {
+        "e164": e164,
+        "valid": phone_valid_possible(value),
+        "type": phone_type_classify(value),
+        "country": phone_country_info(value),
+        "carrier": phone_carrier_prefix(value),
+        "search_links": phone_search_links(value),
+        "messenger_links": phone_link_builders(value),
+        "company_lookup": phone_company_lookup(value),
+        "name_paths": [
+            {
+                "path": "busca por aspas em buscadores",
+                "reveals": "nome, anúncio ou perfil, se o número foi publicado em página indexada",
+                "limit": "só acha o que foi publicado; número nunca postado não aparece",
+            },
+            {
+                "path": "WhatsApp (link do mensageiro)",
+                "reveals": "nome de exibição que o próprio titular escolheu mostrar, se a linha tem WhatsApp",
+                "limit": "só aparece ao abrir a conversa; sem conta ou sem nome público, não revela nada",
+            },
+            {
+                "path": "Telegram (adicionar como contato)",
+                "reveals": "nome que o titular definiu no Telegram, se a linha tem conta e a privacidade permite",
+                "limit": "só revela para contatos e conforme a privacidade do titular",
+            },
+            {
+                "path": "Qual Empresa Me Ligou",
+                "reveals": "razão social e CNPJ da empresa dona da linha",
+                "limit": "só para linhas de empresa; linha de pessoa física (CPF) não devolve nada",
+            },
+            {
+                "path": "Truecaller e apps de identificação",
+                "reveals": "nome de crowdsourcing (outros usuários que salvaram o número)",
+                "limit": "precisa de app/conta; não é fonte sem chave e o nome vem de terceiros, pode estar errado",
+            },
+        ],
+        "hard_limit": "nenhuma fonte pública sem chave devolve o dono de uma linha pessoal (CPF) no Brasil; a operadora e a Anatel não publicam esse vínculo (LGPD, Lei 13.709/2018)",
     }
